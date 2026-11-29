@@ -5,8 +5,45 @@
 #include <stdio.h>
 #include <string.h>
 
+static void adaptive_black_l1(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m = task3_fixture(&bytes);
+    struct dvbridge_policy p = {.revision=1, .mode=DVBRIDGE_MODE_ENHANCED_DV,
+        .adaptive=DVBRIDGE_ADAPTIVE_B_FP16,
+        .tv={2300,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+    struct dvbridge_color color;
+    struct pl_color_space target;
+    struct dvbridge_hdr10_metadata signal;
+    m->num_ext_blocks=1;
+    AVDOVIDmData *l1=av_dovi_get_ext(m,0);
+    *l1=(AVDOVIDmData){.level=1};
+    assert(dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    assert(color.color.hdr.max_pq_y==0 && color.color.hdr.avg_pq_y==0);
+    av_dovi_get_header(m)->disable_residual_flag=0;
+    AVDOVIDataMapping *mapping=av_dovi_get_mapping(m);
+    mapping->nlq_method_idc=AV_DOVI_NLQ_LINEAR_DZ;
+    for(unsigned j=0;j<3;j++) { mapping->nlq[j].nlq_offset=512; mapping->nlq[j].linear_deadzone_slope=1; }
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    assert(dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,true));
+    assert(color.dovi.nlq_active);
+    l1->l1.avg_pq=1;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,true));
+    l1->l1.avg_pq=0; l1->l1.min_pq=1;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,true));
+    l1->l1.min_pq=0; l1->l1.max_pq=4096;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,true));
+    l1->l1.max_pq=0;
+    m->num_ext_blocks=2; *av_dovi_get_ext(m,1)=*l1;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,true));
+    m->num_ext_blocks=0;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,true));
+    av_free(m);
+}
+
 int main(void)
 {
+    adaptive_black_l1();
     size_t bytes;
     AVDOVIMetadata *m = task3_fixture(&bytes);
     void *original = av_memdup(m, bytes);

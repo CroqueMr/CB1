@@ -14,7 +14,8 @@ static enum dvbridge_dv_policy_status finish(struct dvbridge_renderer*r)
 }
 int main(int argc,char **argv)
 {
-    const bool fel=argc==2 && !strcmp(argv[1],"--fel");
+    const bool black=argc==2 && !strcmp(argv[1],"--fel-black");
+    const bool fel=black || (argc==2 && !strcmp(argv[1],"--fel"));
     const bool placed=argc==2 && !strcmp(argv[1],"--placed");
     assert(argc==1 || fel || placed);
     const unsigned height=placed?1920:2160;
@@ -87,6 +88,52 @@ int main(int argc,char **argv)
     pl_fmt f=pl_find_named_fmt(g.gl->gpu,"rgba8");
     pl_tex target=pl_tex_create(g.gl->gpu,pl_tex_params(.w=3840,.h=2160,.format=f,.renderable=true));assert(target);
     GLuint fbo;pl_opengl_unwrap(g.gl->gpu,target,NULL,NULL,&fbo);
+    if(black){
+        /* A full-raster black BL with a paired, neutral FEL and authored L1=0. */
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1};
+        pl_tex_clear(g.gl->gpu,source.planes[0].texture,(float[4]){0,0,0,1});
+        pl_tex_clear(g.gl->gpu,source.planes[1].texture,(float[4]){32768.f/65535,32768.f/65535,0,1});
+        struct dvbridge_retirement_owner*owner=dvbridge_retirement_owner_create(g.gl->gpu);assert(owner);
+        struct dvbridge_renderer*r=dvbridge_renderer_create_with_owner(owner);assert(r);
+        struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_ENHANCED_DV,
+            .adaptive=DVBRIDGE_ADAPTIVE_B_FP16,.tv={5000,DVBRIDGE_PANEL_UNSET,DVBRIDGE_GAMUT_P3_D65}};
+        struct dvbridge_identity id={77,1,1};
+        enum dvbridge_dv_policy_status black_status=r->fragment_quad?
+            dvbridge_render_dv_policy_prepare_packed(r,&policy,&id,&source,m,bytes,0,0,geometry,target,false,NULL):
+            dvbridge_render_dv_policy_prepare(r,&policy,&id,&source,m,bytes,0,0,geometry);
+        assert(black_status==DVBRIDGE_DV_READY);
+        assert(finish(r)==DVBRIDGE_DV_READY);
+        const struct dvbridge_dv_policy_output*out=dvbridge_render_dv_policy_output(r);assert(out);
+        assert(out->value.expansion_reason==CB1_DVE_DARK_SCENE);
+        assert(out->value.output_generation==DVBRIDGE_SOURCE_METADATA && out->bytes==bytes && !memcmp(m,out->output_metadata,bytes));
+        assert(dvbridge_render_dv_policy_resolve(r,target,fbo,false));
+        /* The identity plan must retain the native reconstruction. Compare
+         * the same route, including the hardware direct-pack path if present. */
+        struct dvbridge_renderer*standard=dvbridge_renderer_create(g.gl->gpu);assert(standard);
+        if(r->fragment_quad){
+            pl_tex control=pl_tex_create(g.gl->gpu,&target->params);assert(control);
+            assert(dvbridge_render_packed(standard,&source,m,bytes,0,0,geometry,control,false));
+            GLuint control_fbo;pl_opengl_unwrap(g.gl->gpu,control,NULL,NULL,&control_fbo);
+            unsigned char actual[4],expected[4];
+            glBindFramebuffer(GL_FRAMEBUFFER,fbo);glReadPixels(2000,1000,1,1,GL_RGBA,GL_UNSIGNED_BYTE,actual);
+            glBindFramebuffer(GL_FRAMEBUFFER,control_fbo);glReadPixels(2000,1000,1,1,GL_RGBA,GL_UNSIGNED_BYTE,expected);
+            glBindFramebuffer(GL_FRAMEBUFFER,0);assert(!memcmp(actual,expected,sizeof(actual)));
+            pl_tex_destroy(g.gl->gpu,&control);
+        }else{
+            assert(dvbridge_render_rgb(standard,&source,m,bytes,0,0,geometry));
+            pl_tex rgb=dvbridge_render_dv_policy_rgb(r);assert(rgb);
+            float actual[4],expected[4];
+            reference_read(g.gl->gpu,rgb,2000,1000,1,1,actual);
+            reference_read(g.gl->gpu,dvbridge_render_texture(standard),2000,1000,1,1,expected);
+            for(unsigned c=0;c<3;c++)assert(fabs(actual[c]-expected[c])<=1.0/65535);
+        }
+        dvbridge_renderer_destroy(standard);
+        puts("FEL black L1: native pixels and metadata retained; no highlight lift");
+        assert(dvbridge_render_dv_policy_commit(r,&id,target,out->resolve_serial));
+        dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
+        dvbridge_renderer_destroy(r);assert(dvbridge_retirement_owner_destroy(&owner));
+        goto cleanup;
+    }
     size_t n=3840u*2160u*4;uint8_t*a=malloc(n),*b=malloc(n);assert(a&&b);
     for(unsigned colour=0;colour<2;colour++){
         av_dovi_get_ext(m,1)->l2.trim_chroma_weight=colour?2300:2048;
@@ -133,7 +180,9 @@ int main(int argc,char **argv)
         }
         av_free(meta);
     }
-    free(a);free(b);pl_tex_destroy(g.gl->gpu,&target);
+    free(a);free(b);
+cleanup:
+    pl_tex_destroy(g.gl->gpu,&target);
     for(unsigned p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&source.planes[p].texture);
     if(fel)for(unsigned p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&enhancement.planes[p].texture);
     av_free(m);reference_gpu_destroy(&g);puts("PASS Adaptive paired transfer");

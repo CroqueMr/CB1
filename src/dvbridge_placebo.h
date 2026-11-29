@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <libplacebo/colorspace.h>
+#include <libplacebo/gpu.h>
 #include <libavutil/pixfmt.h>
 #include "dvbridge_policy.h"
 
@@ -21,6 +22,8 @@ static inline struct pl_color_space cb1_hlg_reference_color(enum pl_color_transf
 }
 #define DVBRIDGE_CHROMA_MAP_API 1
 enum pl_chroma_location dvbridge_map_chroma(enum AVChromaLocation location);
+/* Adaptive uses exact RGBA component depth with an ordered float32 host layout. */
+pl_fmt dvbridge_adaptive_input_format(pl_gpu gpu, int depth);
 
 struct dvbridge_color {
     struct pl_color_space color;
