@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Split and hardware-decode the enhancement layer; pair surfaces by exact presentation time. */
 #include "dvbridge_fel.h"
-#include "dvbridge_metadata_bounds.h"
+#include "dvbridge_mel_packet.h"
 #include <libavcodec/bsf.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_vaapi.h>
@@ -87,6 +87,7 @@ struct fel_packet {
 
 struct dvbridge_fel {
     AVBSFContext *split;
+    AVDOVIPacketParser *mel_parser;
     AVCodecContext *decoder;
     struct fel_packet packets[MEL_PACKET_MAX];
     AVFrame *frames[QUEUE_MAX];
@@ -220,6 +221,7 @@ void dvbridge_fel_reset(struct dvbridge_fel *f)
 {
     if (!f)
         return;
+    av_hevc_packet_dovi_parser_free(&f->mel_parser);
     clear_queues(f);
     f->synchronizing = true;
     f->anchor_pts = AV_NOPTS_VALUE;
@@ -246,6 +248,7 @@ void dvbridge_fel_destroy(struct dvbridge_fel *f)
 {
     if (!f)
         return;
+    av_hevc_packet_dovi_parser_free(&f->mel_parser);
     clear_queues(f);
     av_parser_close(f->base_order.parser);
     av_parser_close(f->enhancement_order.parser);
@@ -675,6 +678,8 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
         goto fail;
     if (f->packed_identity_lost)
         return true;
+    const bool mel = f->synchronizing &&
+        dvbridge_packet_no_residual(&f->mel_parser, f->split->par_in, packet);
     AVPacket *copy = av_packet_clone(packet);
     if (!copy)
         goto fail;
@@ -716,10 +721,18 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
         }
         const int64_t previous_maximum = f->enhancement_order.maximum;
         if (f->num_packets >= QUEUE_MAX || copy->size <= 0 ||
-            (size_t)copy->size > PACKET_BYTES_MAX - f->packet_bytes ||
-            !picture_identity(&f->enhancement_order, copy, &f->packets[f->num_packets].order)) {
+            (size_t)copy->size > PACKET_BYTES_MAX - f->packet_bytes) {
             av_packet_free(&copy);
             goto fail;
+        }
+        if (!picture_identity(&f->enhancement_order, copy, &f->packets[f->num_packets].order)) {
+            av_packet_free(&copy);
+            // An unanchored MEL picture has no residual to reconstruct. Do
+            // not certify an EL identity from this failure or skip a FEL AU.
+            if (!f->synchronizing || !mel)
+                goto fail;
+            f->epoch_uncertain = true;
+            continue;
         }
         received_enhancement = true;
         /* Reordered layers cannot corroborate an epoch with independent
@@ -759,6 +772,7 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
             }
             f->anchor_pts = packet->pts;
             f->synchronizing = false;
+            av_hevc_packet_dovi_parser_free(&f->mel_parser);
         }
         f->packets[f->num_packets].access = ep->key_frame == 1 ? FEL_KEY : FEL_NONKEY;
         /* Unlike IDR, CRA carries its POC. Accept the immediate successor of
@@ -783,7 +797,8 @@ bool dvbridge_fel_drain(struct dvbridge_fel *f, const char **reason)
     if (!f)
         return false;
     if (f->synchronizing) {
-        if (!f->failed && f->unpaired_mel == MEL_VERIFIED && !f->enhancement_order.seen) {
+        if (!f->failed && f->unpaired_mel == MEL_VERIFIED &&
+            (!f->source_timed || !f->enhancement_order.seen)) {
             f->draining = f->eof = true;
             return true;
         }
@@ -931,7 +946,7 @@ static int take_packed(struct dvbridge_fel *f, int64_t pts, AVFrame **frame, boo
         return take_lost(f, pts, frame, no_residual);
     if (f->eof && f->recovering)
         return -1;
-    if (f->synchronizing && !f->enhancement_order.seen)
+    if (f->synchronizing && !no_residual)
         f->unpaired_mel = MEL_REQUIRES_EL;
     if (f->synchronizing || (f->anchor_pts != AV_NOPTS_VALUE && pts < f->anchor_pts))
         return 2; /* Preroll before a recoverable EL picture, not a substitute. */
@@ -993,9 +1008,18 @@ int dvbridge_fel_take_mel(struct dvbridge_fel *f, int64_t pts, AVFrame **frame,
     const bool no_residual = header->disable_residual_flag == 1 || dvbridge_dv_is_mel(metadata);
     if (f->source_timed)
         return take_source(f, pts, frame, no_residual);
-    if (no_residual && !f->failed && !f->draining && f->synchronizing &&
-        f->base_order.seen && !f->enhancement_order.seen && f->unpaired_mel != MEL_REQUIRES_EL) {
-        /* This picture is progress even though there is no EL to anchor. */
+    if (no_residual && !f->failed && !f->draining &&
+        (f->synchronizing || (f->anchor_pts != AV_NOPTS_VALUE && pts < f->anchor_pts)) &&
+        f->base_order.seen && f->unpaired_mel != MEL_REQUIRES_EL) {
+        /* Own RPU proves this decoded BL needs no EL. Retire only its
+         * identity, without certifying any unsynchronised enhancement AU. */
+        for (unsigned i = 0; i < f->num_times; ++i) {
+            if (f->times[i].pts != pts) continue;
+            --f->num_times;
+            memmove(f->times + i, f->times + i + 1,
+                    (f->num_times - i) * sizeof(*f->times));
+            break;
+        }
         f->preroll_packets = 0;
         f->unpaired_mel = MEL_VERIFIED;
         return 3;

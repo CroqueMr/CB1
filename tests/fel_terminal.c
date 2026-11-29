@@ -74,6 +74,21 @@ static void unanchored_mel(void)
         assert(!dvbridge_fel_drain(fel, NULL));
         mapping->nlq[0].nlq_offset = 0;
     }
+    // A packed MEL may contain EL packets without an independently usable
+    // key. MEL output does not promote them to verified FEL identities.
+    dvbridge_fel_reset(fel);
+    base->pts = base->dts = 2500;
+    assert(dvbridge_fel_submit(fel, base));
+    fel->enhancement_order.seen = true;
+    assert(dvbridge_fel_take_mel(fel, 2500, &frame, metadata, size) == 3 && !frame);
+    assert(fel->synchronizing && !fel->num_packets && fel->anchor_pts == AV_NOPTS_VALUE);
+    base->pts = base->dts = 2501;
+    assert(dvbridge_fel_submit(fel, base));
+    mapping->nlq[0].nlq_offset = 1;
+    assert(dvbridge_fel_take_mel(fel, 2501, &frame, metadata, size) == 2 && !frame);
+    assert(!dvbridge_fel_drain(fel, NULL));
+    mapping->nlq[0].nlq_offset = 0;
+
     dvbridge_fel_reset(fel);
     base->pts = base->dts = 3000;
     assert(dvbridge_fel_submit(fel, base));
