@@ -3,6 +3,7 @@
 #include "dvbridge_fel.h"
 #include "dvbridge_mel_packet.h"
 #include <libavcodec/bsf.h>
+#include <libavutil/common.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_vaapi.h>
 #include <limits.h>
@@ -22,35 +23,61 @@ enum unpaired_mel { MEL_UNVERIFIED, MEL_VERIFIED, MEL_REQUIRES_EL };
 struct picture_order {
     AVCodecParserContext *parser;
     AVCodecContext *context;
-    int64_t offset, maximum;
-    bool seen;
+    int64_t offset, maximum, contiguous;
+    uint64_t pending;
+    bool seen, prefix_proven;
 };
 
 /* dovi_split preserves the EL configuration's NAL framing, independently
- * of the BL input. Inspect the first VCL header in the declared format. */
-static int vcl_type(const AVPacket *packet, const AVCodecContext *parameters)
+ * of the BL input. Optionally verify exactly one picture in the packet. */
+static int picture_nal_type(const AVPacket *packet, const AVCodecContext *parameters,
+                            unsigned *pictures)
 {
+    int first = -1;
+    if (pictures)
+        *pictures = 0;
     if (parameters->extradata_size >= 23 && parameters->extradata[0] == 1) {
         const int length_size = (parameters->extradata[21] & 3) + 1;
-        for (int i = 0; i <= packet->size - length_size;) {
+        int i = 0;
+        for (; i <= packet->size - length_size;) {
             uint32_t length = 0;
             for (int j = 0; j < length_size; ++j)
                 length = (length << 8) | packet->data[i++];
             if (length < 2 || length > (uint32_t)(packet->size - i))
                 return -1;
             int type = (packet->data[i] >> 1) & 63;
-            if (type < 32)
-                return type;
+            if (type < 32) {
+                if (!pictures)
+                    return type;
+                if (length < 3)
+                    return -1;
+                if (first < 0)
+                    first = type;
+                *pictures += packet->data[i+2] >> 7;
+            }
             i += length;
         }
-        return -1;
+        return i == packet->size ? first : -1;
     }
     for (int i=0;i+4<packet->size;++i)
         if (!packet->data[i] && !packet->data[i+1] && packet->data[i+2]==1) {
             int type=(packet->data[i+3]>>1)&63;
-            if (type<32) return type;
+            if (type < 32) {
+                if (!pictures)
+                    return type;
+                if (i+5 >= packet->size)
+                    return -1;
+                if (first < 0)
+                    first = type;
+                *pictures += packet->data[i+5] >> 7;
+            }
         }
-    return -1;
+    return first;
+}
+
+static int vcl_type(const AVPacket *packet, const AVCodecContext *parameters)
+{
+    return picture_nal_type(packet, parameters, NULL);
 }
 
 static bool picture_identity(struct picture_order *order, const AVPacket *packet, int64_t *identity)
@@ -77,7 +104,43 @@ static bool picture_identity(struct picture_order *order, const AVPacket *packet
     return true;
 }
 
-enum fel_packet_access { FEL_NONKEY, FEL_KEY, FEL_CONTINUOUS_CRA };
+/* Track a complete packed prefix from a shared IDR. A bounded reorder
+ * window detects holes and duplicates without requiring equal decode order. */
+static void track_picture(struct picture_order *order, int64_t identity)
+{
+    if (!order->prefix_proven)
+        return;
+    const uint64_t distance = (uint64_t)identity - (uint64_t)order->contiguous;
+    if (identity <= order->contiguous || distance > 64) {
+        order->prefix_proven = false;
+        return;
+    }
+    const uint64_t bit = UINT64_C(1) << (distance - 1);
+    if (order->pending & bit) {
+        order->prefix_proven = false;
+        return;
+    }
+    order->pending |= bit;
+    while (order->pending & 1) {
+        ++order->contiguous;
+        order->pending >>= 1;
+    }
+}
+
+static bool complete_paired_prefix(const struct picture_order *base,
+                                   const struct picture_order *enhancement,
+                                   int64_t previous_el_maximum)
+{
+    /* Both counters start at the same shared IDR. Count distinct BL
+     * identities, including ones ahead of its display-order frontier. */
+    return base->prefix_proven && enhancement->prefix_proven &&
+        !enhancement->pending && enhancement->contiguous == previous_el_maximum &&
+        base->contiguous <= enhancement->contiguous &&
+        (uint64_t)enhancement->contiguous - (uint64_t)base->contiguous ==
+            av_popcount64(base->pending);
+}
+
+enum fel_packet_access { FEL_NONKEY, FEL_KEY, FEL_CONTINUOUS_KEY };
 
 struct fel_packet {
     AVPacket *packet;
@@ -236,7 +299,8 @@ void dvbridge_fel_reset(struct dvbridge_fel *f)
         else
             f->failed = true;
         order->offset = order->maximum = 0;
-        order->seen = false;
+        order->seen = order->prefix_proven = false;
+        order->pending = 0;
     }
     if (f->split)
         av_bsf_flush(f->split);
@@ -318,6 +382,7 @@ static void recover(struct dvbridge_fel *f)
         av_log(f->decoder, AV_LOG_WARNING,
                "FEL decode: damaged enhancement data; waiting for a shared random-access picture\n");
     f->recovering = true;
+    f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
     f->anchor_pts = AV_NOPTS_VALUE;
     f->harvesting = true;
     f->sent_eof = false;
@@ -436,7 +501,8 @@ static bool pump(struct dvbridge_fel *f)
             ++match;
         /* With reordered BL, an EL epoch starting on a nonkey BL is ambiguous:
          * a lost terminal EL AU can make its max+1 counter one picture early.
-         * A CRA continuing the verified POC sequence did not start such an epoch.
+         * A continuous CRA or a proven complete prefix before an independent
+         * IDR does not have this ambiguity.
          * Never decode an ambiguous IDR into a previous BL's exact-time slot. */
         if (!f->source_timed && f->packets[0].access == FEL_KEY && match < f->num_times &&
             !f->times[match].key && f->base_order.context->has_b_frames > 0) {
@@ -673,6 +739,7 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
     if (!f || !f->split || !packet || f->failed || f->draining || f->source_timed ||
         packet->size <= 0 || packet->pts == AV_NOPTS_VALUE)
         return false;
+    const int64_t previous_base_maximum = f->base_order.maximum;
     if (!picture_identity(&f->base_order, packet, &base_identity) ||
         !remember_base(f, base_identity, packet->pts, true))
         goto fail;
@@ -697,8 +764,10 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
             av_packet_free(&copy);
             if (result != AVERROR(EAGAIN))
                 goto fail;
-            if (!received_enhancement)
+            if (!received_enhancement) {
                 f->epoch_uncertain = true;
+                f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
+            }
             if (f->synchronizing) {
                 f->num_times = 0;
                 if (++f->preroll_packets > 1024) {
@@ -709,6 +778,10 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
                 }
             }
             return true;
+        }
+        if (received_enhancement) {
+            av_packet_free(&copy);
+            goto fail;
         }
         if ((f->num_packets >= QUEUE_MAX || (size_t)copy->size > PACKET_BYTES_MAX - f->packet_bytes) &&
             !pump(f)) {
@@ -732,6 +805,7 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
             if (!f->synchronizing || !mel)
                 goto fail;
             f->epoch_uncertain = true;
+            f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
             continue;
         }
         received_enhancement = true;
@@ -753,7 +827,18 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
             recover(f);
             continue;
         }
+        unsigned bl_pictures, el_pictures;
+        const int el_type = picture_nal_type(copy, f->enhancement_order.context, &el_pictures);
+        const int bl_type = picture_nal_type(packet, f->base_order.context, &bl_pictures);
+        const bool single_pair = bl_type >= 0 && el_type >= 0 && bl_pictures == 1 && el_pictures == 1;
+        const bool el_starts_idr = el_type == 19 || el_type == 20;
+        const bool bl_starts_idr = bl_type == 19 || bl_type == 20;
+        const bool independent_idr = !common_key && el_starts_idr && single_pair &&
+            ep->output_picture_number == 0 && !f->epoch_uncertain &&
+            complete_paired_prefix(&f->base_order, &f->enhancement_order, previous_maximum);
         if (common_key || el_idr) {
+            if (f->epoch_uncertain || f->packets[f->num_packets].order != base_identity)
+                f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
             if (f->packets[f->num_packets].order != base_identity)
                 av_log(f->decoder, AV_LOG_WARNING,
                        "FEL decode: verified key reanchors enhancement picture %lld to base %lld\n",
@@ -774,14 +859,31 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
             f->synchronizing = false;
             av_hevc_packet_dovi_parser_free(&f->mel_parser);
         }
+        if (single_pair && common_key && el_starts_idr && bl_starts_idr) {
+            f->base_order.contiguous = f->enhancement_order.contiguous = base_identity;
+            f->base_order.pending = f->enhancement_order.pending = 0;
+            f->base_order.prefix_proven = f->enhancement_order.prefix_proven = true;
+        } else {
+            /* A closed IDR cannot supply a hole in the preceding GOP later. */
+            if (!single_pair)
+                f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
+            if (bl_starts_idr && f->base_order.contiguous != previous_base_maximum)
+                f->base_order.prefix_proven = false;
+            if (el_starts_idr && f->enhancement_order.contiguous != previous_maximum)
+                f->enhancement_order.prefix_proven = false;
+            track_picture(&f->base_order, base_identity);
+            track_picture(&f->enhancement_order, f->packets[f->num_packets].order);
+        }
         f->packets[f->num_packets].access = ep->key_frame == 1 ? FEL_KEY : FEL_NONKEY;
+        if (independent_idr && f->base_order.prefix_proven && f->enhancement_order.prefix_proven)
+            f->packets[f->num_packets].access = FEL_CONTINUOUS_KEY;
         /* Unlike IDR, CRA carries its POC. Accept the immediate successor of
          * the established EL sequence; the BL timestamp still comes from
          * the picture-order map, independently of this packet's decode order. */
         if (ep->key_frame == 1 && !common_key && ep->output_picture_number > 0 &&
             previous_maximum < INT64_MAX && f->packets[f->num_packets].order == previous_maximum + 1 &&
-            vcl_type(copy, f->enhancement_order.context) == 21 /* CRA_NUT */)
-            f->packets[f->num_packets].access = FEL_CONTINUOUS_CRA;
+            el_type == 21 /* CRA_NUT */)
+            f->packets[f->num_packets].access = FEL_CONTINUOUS_KEY;
         f->packet_bytes += copy->size;
         f->packets[f->num_packets++].packet = copy;
     }
