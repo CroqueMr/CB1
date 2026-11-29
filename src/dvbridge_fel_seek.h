@@ -7,6 +7,7 @@
 #include <libavutil/time.h>
 #include <limits.h>
 #include <stdbool.h>
+#include "dvbridge_mel_packet.h"
 
 struct dvbridge_seek_key { int64_t pts, position; };
 
@@ -57,6 +58,11 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         AVCodecContext *bc = avcodec_alloc_context3(NULL), *ec = avcodec_alloc_context3(NULL);
         AVPacket *packet = av_packet_alloc(), *el = av_packet_alloc();
         int64_t base_key = AV_NOPTS_VALUE;
+        /* Only the first, local packed-stream probe may prove a MEL-only
+         * random-access interval. Do not infer MEL from the container flag. */
+        int64_t mel_anchor = AV_NOPTS_VALUE;
+        bool mel_probe = enhancement < 0 && windows[attempt] == 0;
+        AVDOVIPacketParser *mel_parser = NULL;
         // Independently interleaved tracks may deliver several keys ahead.
         enum { seek_key_history = 128 };
         struct dvbridge_seek_key keys[2][seek_key_history];
@@ -131,13 +137,38 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
             if (packet->stream_index != video) { av_packet_unref(packet); continue; }
             int64_t pts = packet->pts;
             if (pts == AV_NOPTS_VALUE) { av_packet_unref(packet); break; }
-            if (pts > target) { av_packet_unref(packet); break; }
+            if (pts > target && mel_anchor == AV_NOPTS_VALUE) { av_packet_unref(packet); break; }
             uint8_t *out; int size;
             bp->output_picture_number = INT_MIN;
             if (av_parser_parse2(bp,bc,&out,&size,packet->data,packet->size,
                                  pts,packet->dts,packet->pos) != packet->size ||
                 !size || bp->output_picture_number == INT_MIN)
                 break;
+            if (mel_probe) {
+                // A later BL key closes the preceding decode-order interval.
+                // Require its own RPU too; unknown or residual-bearing pictures
+                // leave the established shared-anchor path in charge.
+                if (!dvbridge_packet_no_residual(&mel_parser, stream->codecpar, packet)) {
+                    mel_probe = false;
+                    mel_anchor = AV_NOPTS_VALUE;
+                } else if (mel_anchor == AV_NOPTS_VALUE) {
+                    if (bp->key_frame == 1 && pts <= target)
+                        mel_anchor = pts;
+                    else
+                        mel_probe = false;
+                } else if (bp->key_frame == 1 && pts > target) {
+                    found = mel_anchor;
+                    av_log(format, AV_LOG_DEBUG,
+                           "DV MEL: RPU-verified local BL seek anchor %lld\n", (long long)found);
+                    av_packet_unref(packet);
+                    break;
+                }
+            }
+            if (pts > target) {
+                av_packet_unref(packet);
+                if (mel_anchor == AV_NOPTS_VALUE) break;
+                continue;
+            }
             if (bp->key_frame == 1) base_key = pts;
             if (av_bsf_send_packet(split, packet) < 0) break;
             while (av_bsf_receive_packet(split, el) >= 0) {
@@ -152,9 +183,12 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
                 av_packet_unref(el);
             }
             av_packet_unref(packet);
-            if (windows[attempt] == 0 || pts == target || (prefix && found != AV_NOPTS_VALUE)) break;
+            if ((windows[attempt] == 0 && (found != AV_NOPTS_VALUE || !mel_probe)) ||
+                (pts == target && mel_anchor == AV_NOPTS_VALUE) ||
+                (prefix && found != AV_NOPTS_VALUE)) break;
         }
 cleanup:
+        av_hevc_packet_dovi_parser_free(&mel_parser);
         av_packet_free(&packet); av_packet_free(&el);
         av_parser_close(bp); av_parser_close(ep);
         avcodec_free_context(&bc); avcodec_free_context(&ec); av_bsf_free(&split); av_bsf_free(&base);

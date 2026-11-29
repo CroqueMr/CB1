@@ -86,7 +86,7 @@ def verify(root, dependency_roots=None, prefix=None):
                       'src/dvbridge_gl_frame.c', 'src/dvbridge_gl_frame.h',
                       'src/dvbridge_dmabuf.c', 'src/dvbridge_dmabuf.h',
                       'src/dvbridge_cache.c', 'src/dvbridge_cache.h',
-                      'src/dvbridge_fel.c', 'src/dvbridge_fel.h', 'src/dvbridge_fel_seek.h', 'src/dvbridge_fel_vpp.c', 'src/dvbridge_fel_vpp.h',
+                      'src/dvbridge_fel.c', 'src/dvbridge_fel.h', 'src/dvbridge_fel_seek.h', 'src/dvbridge_mel_packet.h', 'src/dvbridge_fel_vpp.c', 'src/dvbridge_fel_vpp.h',
                       'src/dvbridge_placebo.c', 'src/dvbridge_placebo.h',
                       'src/dvbridge_render.c', 'src/dvbridge_render.h', 'src/dvbridge_gl_pack.c', 'src/dvbridge_gl_pack.h',
                       'src/dvbridge_core.c', 'src/dvbridge_core.h',
