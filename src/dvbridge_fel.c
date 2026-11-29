@@ -137,7 +137,7 @@ static bool complete_paired_prefix(const struct picture_order *base,
         !enhancement->pending && enhancement->contiguous == previous_el_maximum &&
         base->contiguous <= enhancement->contiguous &&
         (uint64_t)enhancement->contiguous - (uint64_t)base->contiguous ==
-            av_popcount64(base->pending);
+            (uint64_t)av_popcount64(base->pending);
 }
 
 enum fel_packet_access { FEL_NONKEY, FEL_KEY, FEL_CONTINUOUS_KEY };
