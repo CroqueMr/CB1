@@ -51,9 +51,10 @@ static void statistics(const char *mode)
     /* PQ scene analysis now has its own explicit curve contract, not CIE-Y. */
     assert(!colour.color.hdr.max_pq_y && !colour.color.hdr.avg_pq_y);
     memcpy(m,copy,bytes);
-    /* Existing non-Expert admission stays strict. */
+    /* Adaptive admits authored black L1, but missing or unordered L1 remains invalid. */
     p.mode=DVBRIDGE_MODE_ENHANCED_DV;
-    assert(dvbridge_reference_map(&colour,&target,&signal,&p,m,bytes,false)==!strcmp(mode,"l3"));
+    assert(dvbridge_reference_map(&colour,&target,&signal,&p,m,bytes,false)==
+        (!strcmp(mode,"l3") || !strcmp(mode,"zero")));
     if(!strcmp(mode,"l3"))assert(dvbridge_creative_resolve(&plan,m,bytes,&p)==DVBRIDGE_CREATIVE_INVALID);
     assert(!memcmp(m,copy,bytes));
     av_free(copy);av_free(m);
