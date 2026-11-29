@@ -1,4 +1,9 @@
-# CB1
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/cb1-engine-header-anthracite.png">
+    <img src="docs/images/cb1-engine-header-light.png" alt="CB1 — Dolby Vision processing engine. Master Reference, Full FEL, Native LLDV and HDR10+." width="100%">
+  </picture>
+</p>
 
 CB1 is an open-source Dolby Vision processing engine with HDR10 and HDR10+ output.
 **CB1 1.0** is a C11 static library linked into the player's render path, without
