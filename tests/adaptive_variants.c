@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cb1_dv_enhanced.h"
+#include "dvbridge_placebo.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -7,8 +8,28 @@
 
 static uint16_t wire(double n)
 {double x=pow(n/10000,2610.0/16384);return lround(4095*pow((3424.0/4096+2413.0/128*x)/(1+2392.0/128*x),2523.0/32));}
+static void exact_reconstruction_format(void)
+{
+    const enum pl_fmt_caps caps=PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_BLITTABLE;
+    struct pl_fmt_t fp32={.name="fp32",.type=PL_FMT_FLOAT,.caps=caps,.num_components=4,
+        .component_depth={32,32,32,32},.texel_size=16,.host_bits={32,32,32,32},.sample_order={0,1,2,3}};
+    struct pl_fmt_t fp16=fp32;fp16.name="fp16";
+    for(int c=0;c<4;c++)fp16.component_depth[c]=16;
+    struct pl_fmt_t mixed=fp16,missing_cap=fp16,opaque=fp16,unordered=fp16,padded=fp16,wrong_host=fp16;
+    mixed.component_depth[3]=32;missing_cap.caps=PL_FMT_CAP_SAMPLEABLE;opaque.opaque=true;
+    unordered.sample_order[0]=2;unordered.sample_order[2]=0;padded.texel_size=20;wrong_host.host_bits[3]=16;
+    pl_fmt formats[]={&fp32,&mixed,&missing_cap,&opaque,&unordered,&padded,&wrong_host,&fp16};
+    struct pl_gpu_t gpu={.formats=formats,.num_formats=8};
+    assert(pl_find_fmt(&gpu,PL_FMT_FLOAT,4,16,32,caps)==&fp32);
+    assert(dvbridge_adaptive_input_format(&gpu,16)==&fp16);
+    assert(dvbridge_adaptive_input_format(&gpu,32)==&fp32);
+    gpu.num_formats=7;
+    assert(!dvbridge_adaptive_input_format(&gpu,16));
+}
+
 int main(void)
 {
+    exact_reconstruction_format();
     struct cb1_dv_enhanced_source s={.master=1000,.l1_present=true,
         .analysis={0,wire(800),wire(30)}};
     struct dvbridge_policy p={.revision=1,.mode=DVBRIDGE_MODE_ENHANCED_DV,
@@ -53,6 +74,9 @@ int main(void)
     assert(cb1_dv_enhanced_build(&b,&s,&p)==CB1_DVE_IDENTITY && b.reason==CB1_DVE_NO_ANALYSIS);
     s.l1_present=true;s.analysis[0]=4095;
     assert(cb1_dv_enhanced_build(&b,&s,&p)==CB1_DVE_INVALID);
+    s.analysis[0]=s.analysis[1]=s.analysis[2]=0;s.family=0;s.count=0;
+    assert(cb1_dv_enhanced_build(&b,&s,&p)==CB1_DVE_IDENTITY && b.reason==CB1_DVE_DARK_SCENE);
+    for(unsigned k=0;k<257;k++)assert(b.extra[k]==0);
     p.mode=DVBRIDGE_MODE_STANDARD;
     assert(dvbridge_policy_validate(&p)==DVBRIDGE_POLICY_INVALID_VALUE);
     puts("PASS Adaptive A isolation, B without trims, black/peak limits, temporal slew and precision policy");

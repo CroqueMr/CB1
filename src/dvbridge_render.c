@@ -3828,9 +3828,8 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
     unsigned reconstruction_height=native_grid?geometry.source_height:2160;
     if(r->enhanced_linear && (policy->adaptive==DVBRIDGE_ADAPTIVE_B_FP16 || native_grid)){
         int depth=policy->adaptive==DVBRIDGE_ADAPTIVE_B_FP16?16:32;
-        pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,depth,32,
-            PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_BLITTABLE);
-        if(!fmt || fmt->component_depth[0]!=depth || !pl_tex_recreate(r->gpu,&r->enhanced_input,
+        pl_fmt fmt=dvbridge_adaptive_input_format(r->gpu,depth);
+        if(!fmt || !pl_tex_recreate(r->gpu,&r->enhanced_input,
             pl_tex_params(.w=reconstruction_width,.h=reconstruction_height,.format=fmt,
                 .renderable=true,.sampleable=true,.blit_dst=true)))
             return DVBRIDGE_DV_UNSUPPORTED;

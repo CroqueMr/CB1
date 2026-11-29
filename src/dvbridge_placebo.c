@@ -12,6 +12,26 @@ enum pl_chroma_location dvbridge_map_chroma(enum AVChromaLocation location)
     return pl_chroma_from_av(location);
 }
 
+pl_fmt dvbridge_adaptive_input_format(pl_gpu gpu, int depth)
+{
+    const enum pl_fmt_caps caps = PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_BLITTABLE;
+    /* pl_find_fmt accepts a minimum depth; the reconstruction requires exactly
+     * 16 or 32 meaningful bits per component, regardless of format ranking. */
+    for (int i = 0; i < gpu->num_formats; ++i) {
+        pl_fmt fmt = gpu->formats[i];
+        if (fmt->type != PL_FMT_FLOAT || fmt->num_components != 4 ||
+            (fmt->caps & caps) != caps || fmt->opaque ||
+            fmt->texel_size != 4 * sizeof(float) || !pl_fmt_is_ordered(fmt))
+            continue;
+        bool exact = true;
+        for (int c = 0; c < 4; ++c)
+            exact &= fmt->component_depth[c] == depth && fmt->host_bits[c] == 32;
+        if (exact)
+            return fmt;
+    }
+    return NULL;
+}
+
 bool dvbridge_hdr10_target(struct pl_color_space *out, const void *metadata, size_t bytes)
 {
     if (!out || !metadata || (uintptr_t)metadata % _Alignof(AVDOVIMetadata) ||
@@ -160,7 +180,8 @@ bool dvbridge_reference_map(struct dvbridge_color *out, struct pl_color_space *n
         if (e->level == 1) { if (l1) return false; l1 = e; }
         if (e->level == 6) { if (l6) return false; l6 = e; }
     }
-    if (!l1 || !l1->l1.max_pq || l1->l1.max_pq > 4095 ||
+    /* An ordered all-zero L1 is valid for an authored black frame. */
+    if (!l1 || l1->l1.max_pq > 4095 ||
          l1->l1.min_pq > l1->l1.avg_pq || l1->l1.avg_pq > l1->l1.max_pq)
         return false;
     if (l6) {
