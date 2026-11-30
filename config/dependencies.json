@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/f7d8a9b9a0a80c7f21fd1c44849b92e3bcca847f.tar.gz",
-    "archive": "libplacebo-f7d8a9b9a0a80c7f21fd1c44849b92e3bcca847f.tar.gz",
-    "archive_sha256": "0fa8f705f1a02dd8c9ebc6861d61ec45b935ffff9e0c210536147bdaa2fa608d",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/58cb63dd1c5d8ef4998aa524cb435077883e8c03.tar.gz",
+    "archive": "libplacebo-58cb63dd1c5d8ef4998aa524cb435077883e8c03.tar.gz",
+    "archive_sha256": "e6527260400aac2b538358bfed71f0576b238db152329b9900806dfa52940106",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -53,10 +53,11 @@
       "pl_dovi_metadata.cb1_native_bounds and cb1_nlq_max (default off, matched processing ABI 10)",
       "pl_render_params.cb1_dovi_reference (default null, contract 1, matched processing ABI 10)",
       "pl_color_map_args.cb1_tone_map (Expert opt-in; PL_CB1_EXPERT_TONE_ABI; rebuild all consumers)",
-      "pl_dovi_metadata.cb1_normalized_codes (explicit CB1 adapter; upstream integer code values remain the default)"
+      "pl_dovi_metadata.cb1_normalized_codes (explicit CB1 adapter; upstream integer code values remain the default)",
+      "pl_opengl_create_with_gles_compute (explicit opt-in to core GLES compute; default constructor and parameters ABI unchanged)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "f7d8a9b9a0a80c7f21fd1c44849b92e3bcca847f"
+    "fork_revision": "58cb63dd1c5d8ef4998aa524cb435077883e8c03"
   },
   "patches": {
     "patches/libplacebo/libplacebo-9919-player-led-host.patch": "a6de071a3a0b8d9e4ce0e4e2dcb31dc5124838aaaf33948adc903346019cfb24",
@@ -92,13 +93,13 @@
     "patches/libplacebo/libplacebo-9918-expert-tone.patch": "17177ad4fb82c8fc21df417bfdf142e56d131c84f7501c2cf1c7baccd781b6ee"
   },
   "modified_sources": {
-    "libplacebo/src/opengl/gpu_pass.c": "d5f66c58fb05c4464870b5882f65bd3bf646303cd22b63b354fd9b7fa3b9bcff",
+    "libplacebo/src/opengl/gpu_pass.c": "7204811c0f5ef5ef7bd469f0bff7856960e20b2794b3593680cd15c72fc7971f",
     "ffmpeg/libavcodec/dovi_rpudec.c": "2a26ad8c1e309c431e776b25204df063e8c7a306266ad271782bfd1a4d085659",
     "ffmpeg/libavformat/isom_tags.c": "9e93c484c91d4f6e8c6f97c7cbe22058821685ef04f2a0347c316f82ed9dcf4b",
     "ffmpeg/libavutil/dovi_meta.h": "f860511cb8be3c992b4ef7da6747d8dc9670d64d276aeab3a7e6867112857a02",
-    "libplacebo/src/dispatch.c": "4908f31569636cab0873f9207b8430b1f92fc57c460dfff37cbcd4bb0ecde5d2",
-    "libplacebo/src/opengl/gpu.c": "d6ac9c993b23375154e18d482dec9dac92e8f427fac96c784dc8b7fe68174596",
-    "libplacebo/src/opengl/formats.c": "a009f08f71a7edaa8a4aee82a0fccb45f07e1a83f1ce5d7c1f94742e49455456",
+    "libplacebo/src/dispatch.c": "13911ddb985ee425d6c09f0006b626161eb7fbe0bbb9cd5e20440e5c5c709fe8",
+    "libplacebo/src/opengl/gpu.c": "fb94ef0781513c28db9903f4c7f5bb8553b759817a320f4a3e2f3d803ad1ab18",
+    "libplacebo/src/opengl/formats.c": "9dc956a19092a05d448f177496f805b8aeb901c3e1fb1f6c71fc7892cc631720",
     "libplacebo/src/include/libplacebo/renderer.h": "995732231af373f16e20637b7790e188ceb34ef89356f54d9a7245b04c558c40",
     "libplacebo/src/include/libplacebo/shaders/sampling.h": "f04810908f907a5a16320b18b9222b0b5006647e2f0a1f66d1002bcdc2ad4496",
     "libplacebo/src/include/libplacebo/shaders.h": "bdc29cddb6545d09ce4b2c6602237cbb5d50c5ac2c1c55cecf9fa4794086bb60",
@@ -124,6 +125,10 @@
     "libplacebo/src/colorspace.h": "be89c90273f853dc7cf3add68a96950fce52abf07a9926386bd25234449cbb5a",
     "libplacebo/src/gamut_mapping.c": "1f87d68549d20096e4c76e9b206a70e5c2b4755cb91b06b086ea034b0018843f",
     "libplacebo/src/include/libplacebo/utils/libav.h": "1a7e026d7b2bc1c11791b93c141a3451bb722fcd9a85c8388886acff027c81c6",
-    "libplacebo/src/opengl/gpu.h": "f8248ecfe3a6d1674f197f6c71dd890fcbbc0fd296bebebccfa6694e823ea881"
+    "libplacebo/src/opengl/gpu.h": "e3e13b9f0bf9119d865e3ff8cb450ed0ae34ca45d515a7f64c5046ade9f39dcb",
+    "libplacebo/src/include/libplacebo/opengl.h": "65bd73b1125972ca9cd56c4d4319f80800cceedb1994910248bbbc03944b475c",
+    "libplacebo/src/opengl/context.c": "87684c2a9a1136035d28a93fc7942a412cef31422c782b85cf1698bd0f40e063",
+    "libplacebo/src/opengl/stubs.c": "56055d40d30105c567df4807eae6167e09274ed9af95ff3e5a0cc6de42b8bfec",
+    "libplacebo/src/tests/test_gles_compute_optin.py": "01ef73269fa60fabd18e5e16cda4ad3d794b9011111d7f4b1ce118a39802452c"
   }
 }
