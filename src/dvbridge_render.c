@@ -116,6 +116,8 @@ struct player_led_compute {
 struct dvbridge_renderer {
     pl_gpu gpu;
     struct cb1_sdr_expansion *sdr_expansion;
+    struct cb1_sdr_l1_history sdr_l1_committed, sdr_l1_pending;
+    uint64_t sdr_source_epoch;
     pl_renderer renderer;
     pl_dispatch player_led_dispatch;
     struct player_led_compute player_led_compute;
@@ -873,6 +875,7 @@ void dvbridge_renderer_reset(struct dvbridge_renderer *r)
         return;
     dvbridge_render_dv_policy_cancel(r);
     r->dv_has_committed=false;
+    r->sdr_l1_committed=(struct cb1_sdr_l1_history){0};
     r->enhanced_has_committed=false;
     dvbridge_candidate_destroy(r->pending);
     r->pending = NULL;
@@ -2569,7 +2572,10 @@ bool dvbridge_render_commit(struct dvbridge_renderer *r)
     if (!r || !r->ready || r->policy_ready || r->dv.active)
         return false;
     bool ok = !r->pending || dvbridge_commit(r->context, r->pending);
-    if (ok) r->ready = r->direct_output = false;
+    if (ok) {
+        r->ready = r->direct_output = false;
+        r->sdr_l1_committed=(struct cb1_sdr_l1_history){0};
+    }
     return ok;
 }
 
@@ -2597,6 +2603,13 @@ bool dvbridge_render_hdr10_policy_rgb(struct dvbridge_renderer *r,
         return false;
     r->policy_pending.identity = *identity;
     return true;
+}
+
+void dvbridge_renderer_set_sdr_source_epoch(struct dvbridge_renderer *r,uint64_t epoch)
+{
+    if (!r || r->sdr_source_epoch==epoch) return;
+    r->sdr_source_epoch=epoch;
+    r->sdr_l1_committed=(struct cb1_sdr_l1_history){0};
 }
 
 enum cb1_ai_status dvbridge_prepare_sdr_expansion(struct dvbridge_renderer *r,
@@ -2801,6 +2814,7 @@ bool dvbridge_render_policy_commit(struct dvbridge_renderer *r,
         !target || target != r->policy_pending.final_target ||
         !dvbridge_identity_equal(identity,&r->policy_pending.identity)) return false;
     r->policy_committed=r->policy_pending; r->policy_has_committed=true;
+    r->sdr_l1_committed=(struct cb1_sdr_l1_history){0};
     dvbridge_render_policy_cancel(r);
     return true;
 }
@@ -3761,6 +3775,7 @@ void dvbridge_render_dv_policy_cancel(struct dvbridge_renderer *r)
     if(r->dv.active){r->dv.retiring=true;r->dv.ready=false;}
     r->ready=false;
     memset(&r->dv.output,0,sizeof(r->dv.output));
+    r->sdr_l1_pending=(struct cb1_sdr_l1_history){0};
     dvbridge_candidate_destroy(r->pending);r->pending=NULL;
 }
 
@@ -4417,6 +4432,7 @@ bool dvbridge_render_dv_policy_commit(struct dvbridge_renderer *r,
      * draw can still read image storage, which the ordered handoff protects. */
     bool handoff=r->dv.borrowed_storage && r->dv.enhanced_pixels && !r->dv.ai_source &&
         out->value.policy.adaptive!=DVBRIDGE_ADAPTIVE_A;
+    r->sdr_l1_committed=r->sdr_l1_pending;
     r->dv_committed=out->value;r->dv_has_committed=true;dvbridge_render_dv_policy_cancel(r);
     r->dv.ordered_handoff=handoff;return true;
 }
@@ -4680,10 +4696,24 @@ static struct dvbridge_candidate *ai_prepare_candidate(struct dvbridge_renderer 
     const AVDOVIMetadata *metadata,size_t bytes,const struct cb1_ai_result *prediction,
     struct dvbridge_geometry geometry)
 {
-    return dvbridge_prepare_output(r->context,metadata,bytes,prediction->pts,
-        carrier_geometry(geometry),false,
-        !r->dv_has_committed || r->dv_committed.identity.stream!=prediction->id.stream ||
-        r->dv_committed.identity.revision!=prediction->id.revision);
+    const struct dvbridge_geometry carrier=carrier_geometry(geometry);
+    bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=prediction->id.stream ||
+        r->dv_committed.identity.revision!=prediction->id.revision;
+    if ((prediction->source_flags&CB1_SOURCE_SDR_EXPANDED) && r->dv_has_committed &&
+        r->sdr_l1_committed.id.stream==prediction->id.stream) {
+        const struct dvbridge_geometry previous=carrier_geometry(r->dv_committed.geometry);
+        const AVDOVIDmData *l5=av_dovi_find_level(metadata,5);
+        const unsigned *m=r->dv_committed.margins;
+        /* Renderer/GUI rekeys do not mark a new scene when the actual carrier
+         * and active area stay unchanged. Core still owns PTS gaps and overlay edges. */
+        if (l5 && previous.width==carrier.width && previous.height==carrier.height &&
+            m[0]==l5->l5.left_offset && m[1]==l5->l5.right_offset &&
+            m[2]==l5->l5.top_offset && m[3]==l5->l5.bottom_offset)
+            force=false;
+    }
+    if (prediction->source_flags&CB1_SOURCE_SDR_EXPANDED)
+        force|=(prediction->source_flags&CB1_SOURCE_SCENE_REFRESH)!=0;
+    return dvbridge_prepare_output(r->context,metadata,bytes,prediction->pts,carrier,false,force);
 }
 
 static bool ai_enhanced_plan(struct cb1_dv_enhanced_plan *plan,
@@ -4835,6 +4865,13 @@ static pl_tex render_hdr10_ai(struct dvbridge_renderer *r,const struct dvbridge_
         fabs((double)g.width*g.source_height/g.source_width-g.height)>1.01)))return NULL;
     unsigned margins[4]={g.x,r->target_width-g.x-g.width,g.y,r->target_height-g.y-g.height};size_t bytes;
     const struct pl_color_space normalized_color=original_hlg?cb1_hlg_reference_color(PL_COLOR_TRC_PQ):source->color;
+    struct cb1_sdr_l1_history sdr_history={0};
+    struct cb1_ai_result signalled;
+    if (expanded) {
+        cb1_sdr_l1_stabilize(&r->sdr_l1_committed,prediction,g.source_width,g.source_height,
+                             &sdr_history,&signalled);
+        prediction=&signalled; /* raw measurement remains owned by the caller */
+    }
     AVDOVIMetadata *metadata=ai_output_metadata(prediction,&normalized_color,margins,&bytes);if(!metadata)return NULL;
     struct cb1_dv_enhanced_plan identity_plan;
     if(identity && (!ai_enhanced_plan(&identity_plan,metadata,bytes,prediction,&source->color,policy) ||
@@ -4875,6 +4912,7 @@ static pl_tex render_hdr10_ai(struct dvbridge_renderer *r,const struct dvbridge_
     s->packed_target=packed;s->packed_flip=flip;
     s->output.value.l1[0]=prediction->raw.l1_min;s->output.value.l1[1]=prediction->raw.l1_max;
     s->output.value.l1[2]=prediction->raw.l1_avg;s->ready=true;
+    r->sdr_l1_pending=sdr_history;
     r->packed=packed!=NULL;return packed?packed:s->output.intermediate;
 }
 

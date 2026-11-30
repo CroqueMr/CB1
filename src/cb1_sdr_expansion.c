@@ -215,6 +215,49 @@ static bool measure(struct cb1_sdr_expansion *s)
     return false;
 }
 
+/* The expansion curve itself is fixed. Filter only the synthesized display
+ * description, not the picture or the measured statistics. A real peak or
+ * black pixel is covered immediately; the extrema release slowly and the
+ * mean follows a continuous, time-based estimate rather than frame cadence.
+ * No lookahead or additional GPU work is needed. */
+void cb1_sdr_l1_stabilize(const struct cb1_sdr_l1_history *committed,
+    const struct cb1_ai_result *measured, int width, int height,
+    struct cb1_sdr_l1_history *pending, struct cb1_ai_result *signal)
+{
+    *signal=*measured;
+    *pending=(struct cb1_sdr_l1_history){.id=measured->id,.pts=measured->pts,
+        .l1={measured->raw.l1_min,measured->raw.l1_max,measured->raw.l1_avg},
+        .width=width,.height=height};
+    const double dt=measured->pts-committed->pts;
+    const bool same_source=committed->id.stream==measured->id.stream &&
+        committed->width==width && committed->height==height;
+    const bool repeat=same_source && committed->id.picture==measured->id.picture && dt==0;
+    const bool continuous=same_source && measured->id.picture>committed->id.picture &&
+        dt>0 && dt<=1.0;
+    if (!repeat && !continuous)
+        signal->source_flags|=CB1_SOURCE_SCENE_REFRESH;
+    if (repeat) {
+        /* A new render revision of the same source is not another sample. */
+        memcpy(pending->l1,committed->l1,sizeof(pending->l1));
+    } else if (continuous && measured->raw.l1_max && committed->l1[1]>0) {
+        const double alpha=-expm1(-dt/0.75);
+        for (unsigned i=0;i<3;++i)
+            pending->l1[i]=committed->l1[i]+alpha*(pending->l1[i]-committed->l1[i]);
+    }
+    /* Even an equal-PTS reprepare must cover the newly measured bounds. */
+    if (measured->raw.l1_max) {
+        pending->l1[0]=fmin(pending->l1[0],measured->raw.l1_min);
+        pending->l1[1]=fmax(pending->l1[1],measured->raw.l1_max);
+        pending->l1[2]=fmin(pending->l1[1],fmax(pending->l1[0],pending->l1[2]));
+    } else {
+        /* An entirely black source is described as black, including after a cut. */
+        memset(pending->l1,0,sizeof(pending->l1));
+    }
+    signal->raw.l1_min=(uint16_t)lround(pending->l1[0]);
+    signal->raw.l1_max=(uint16_t)lround(pending->l1[1]);
+    signal->raw.l1_avg=(uint16_t)lround(pending->l1[2]);
+}
+
 static unsigned pq_code(float q)
 {
     return (unsigned)lroundf(fminf(1, fmaxf(0, q))*4095);
