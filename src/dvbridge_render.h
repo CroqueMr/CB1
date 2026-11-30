@@ -11,7 +11,9 @@
 struct dvbridge_renderer;
 struct dvbridge_native_overlay;
 
-#define CB1_SDR_EXPANSION_API 2
+#define CB1_SDR_EXPANSION_API 3
+/* Decoder epoch identifies actual seeks, independently of renderer redraw revisions. */
+void dvbridge_renderer_set_sdr_source_epoch(struct dvbridge_renderer *renderer,uint64_t epoch);
 bool dvbridge_renderer_supports_sdr_expansion(struct dvbridge_renderer *renderer, bool dolby_vision);
 /* Prepare SDR once at source size, in display-referred PQ BT.2020. On PENDING,
  * retry the same identity/PTS with its source. NULL polls an already queued
