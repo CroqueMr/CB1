@@ -40,14 +40,15 @@ void dvbridge_renderer_set_l2_trims_disabled(struct dvbridge_renderer *renderer,
 #define DVBRIDGE_CMV40_API 1
 void dvbridge_renderer_set_cmv40(struct dvbridge_renderer *renderer,const struct cb1_cmv40_options *options);
 enum cb1_cmv40_status dvbridge_renderer_cmv40_status(const struct dvbridge_renderer *renderer);
-#define DVBRIDGE_SPATIAL_API 1
+#define DVBRIDGE_SPATIAL_API 2
+enum dvbridge_spatial_domain { DVBRIDGE_SPATIAL_COLOR, DVBRIDGE_SPATIAL_DOVI_CARRIER };
 /* Synchronous final fitting of an already processed, single-plane picture.
  * The player owns its native filter and the returned texture. Keep both alive
  * through the renderer's existing last-use fence; never pass packed DV bytes.
  * Floating storage requires 32 bits/channel in Master, at least 16 elsewhere.
  * Failure rejects this picture, without a second scaler or implicit retry. */
 typedef bool (*dvbridge_spatial_fit)(void *priv,const struct pl_frame *source,
-    const struct pl_frame *target,struct pl_frame *fitted);
+    const struct pl_frame *target,struct pl_frame *fitted,enum dvbridge_spatial_domain domain);
 void dvbridge_renderer_set_spatial_fit(struct dvbridge_renderer *renderer,
     dvbridge_spatial_fit fit,void *priv);
 

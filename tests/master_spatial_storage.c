@@ -11,9 +11,9 @@
 #include <string.h>
 
 struct fitting {pl_gpu gpu;pl_tex texture;unsigned bits,calls;};
-static bool fit(void *priv,const struct pl_frame *image,const struct pl_frame *target,struct pl_frame *out)
+static bool fit(void *priv,const struct pl_frame *image,const struct pl_frame *target,struct pl_frame *out,enum dvbridge_spatial_domain domain)
 {
-    struct fitting *f=priv;f->calls++;
+    struct fitting *f=priv;f->calls++;assert(domain==DVBRIDGE_SPATIAL_DOVI_CARRIER);
     pl_fmt format=pl_find_fmt(f->gpu,PL_FMT_FLOAT,4,f->bits,f->bits,
         PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE);assert(format && format->component_depth[0]==f->bits);
     assert(pl_tex_recreate(f->gpu,&f->texture,pl_tex_params(

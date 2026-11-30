@@ -989,7 +989,8 @@ void dvbridge_renderer_set_spatial_fit(struct dvbridge_renderer *r,
 }
 
 static bool fit_picture(struct dvbridge_renderer *r,const struct pl_frame *image,
-    const struct pl_frame *target,struct pl_frame *fitted,bool *applied,unsigned required_bits)
+    const struct pl_frame *target,struct pl_frame *fitted,bool *applied,unsigned required_bits,
+    enum dvbridge_spatial_domain domain)
 {
     *applied=false;
     if(!r->spatial_fit)return true;
@@ -1001,7 +1002,7 @@ static bool fit_picture(struct dvbridge_renderer *r,const struct pl_frame *image
     if(identity)return true;
     if(image->num_planes!=1 || !image->planes[0].texture || target->num_planes!=1 ||
        !target->planes[0].texture ||
-       !r->spatial_fit(r->spatial_priv,image,target,fitted))return false;
+       !r->spatial_fit(r->spatial_priv,image,target,fitted,domain))return false;
     if(fitted->num_planes!=1 || !fitted->planes[0].texture || fitted->rotation ||
        fitted->planes[0].texture->params.w!=target->planes[0].texture->params.w ||
        fitted->planes[0].texture->params.h!=target->planes[0].texture->params.h ||
@@ -1026,7 +1027,9 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
     bool spatial=false;
     /* P5 Standard shares the reference transport, not its exact storage contract. */
     unsigned required_bits=mask && mask->exact_reference?32:16;
-    if(!fit_picture(r,image,target,&fitted,&spatial,required_bits))return false;
+    enum dvbridge_spatial_domain domain=mask && mask->source_domain ?
+        DVBRIDGE_SPATIAL_DOVI_CARRIER : DVBRIDGE_SPATIAL_COLOR;
+    if(!fit_picture(r,image,target,&fitted,&spatial,required_bits,domain))return false;
     struct pl_hook spatial_hooks[8];
     const struct pl_hook *spatial_hook_ptrs[8];
     struct pl_render_params spatial_params;
