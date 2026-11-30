@@ -4,12 +4,12 @@
 #include "../src/dvbridge_render.c"
 
 #ifdef DVBRIDGE_SPATIAL_API
-struct witness { unsigned calls; int outcome; struct pl_frame input; pl_tex fitted; };
+struct witness { unsigned calls; int outcome; struct pl_frame input; pl_tex fitted; enum dvbridge_spatial_domain domain; };
 static bool fit(void *priv,const struct pl_frame *source,const struct pl_frame *target,
-                struct pl_frame *out)
+                struct pl_frame *out,enum dvbridge_spatial_domain domain)
 {
     struct witness *w=priv;
-    w->calls++;w->input=*source;
+    w->calls++;w->input=*source;w->domain=domain;
     if(!w->outcome)return false;
     *out=*source;
     out->planes[0].texture=w->fitted;
@@ -74,29 +74,30 @@ int main(void)
     struct witness w={.outcome=1,.fitted=&fitted};
     dvbridge_renderer_set_spatial_fit(&r,fit,&w);
     bool applied=true;
-    assert(fit_picture(&r,&source,&source,&out,&applied,32) && !applied && !w.calls);
-    assert(fit_picture(&r,&source,&target,&out,&applied,32) && applied && w.calls==1);
+    assert(fit_picture(&r,&source,&source,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR) && !applied && !w.calls);
+    assert(fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_DOVI_CARRIER) && applied && w.calls==1);
+    assert(w.domain==DVBRIDGE_SPATIAL_DOVI_CARRIER);
     assert(w.input.planes[0].texture==&input && out.planes[0].texture==&fitted);
     assert(out.repr.sys==source.repr.sys && out.color.transfer==PL_COLOR_TRC_PQ);
     w.outcome=0;
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32) && w.calls==2);
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR) && w.calls==2);
     w.outcome=2;
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32));
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR));
     w.outcome=3;
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32));
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR));
     w.outcome=1;fitted.params.w=1920;
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32));
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR));
     fitted.params.w=3840;
     fitted.params.format=&rgb8;
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32));
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR));
     fitted.params.format=&fp16;
-    assert(fit_picture(&r,&source,&target,&out,&applied,16) && applied);
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32));
+    assert(fit_picture(&r,&source,&target,&out,&applied,16,DVBRIDGE_SPATIAL_COLOR) && applied);
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR));
     fitted.params.format=&fp32;
     source.num_planes=2;
-    assert(!fit_picture(&r,&source,&target,&out,&applied,32));
+    assert(!fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR));
     dvbridge_renderer_set_spatial_fit(&r,NULL,NULL);
-    assert(fit_picture(&r,&source,&target,&out,&applied,32) && !applied);
+    assert(fit_picture(&r,&source,&target,&out,&applied,32,DVBRIDGE_SPATIAL_COLOR) && !applied);
     struct pl_tex_t gui={.params={.w=1920,.h=1080,.sampleable=true}};
     struct pl_tex_t degamma={.params={.w=256,.h=1,.sampleable=true}},pq=degamma;
     struct dvbridge_native_overlay overlay={.texture=&gui,.degamma=&degamma,.pq=&pq,
