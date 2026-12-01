@@ -910,9 +910,17 @@ void dvbridge_renderer_set_processing_optimizations(struct dvbridge_renderer *r,
     if (r) r->processing_optimizations = enabled;
 }
 
+void dvbridge_renderer_set_overlay_visibility(struct dvbridge_renderer *r, bool visible,
+                                               bool requires_full_raster)
+{
+    if (!r) return;
+    r->overlay_visible=visible;
+    dvbridge_set_overlay_visible(r->context, requires_full_raster);
+}
+
 void dvbridge_renderer_set_overlay_visible(struct dvbridge_renderer *r, bool visible)
 {
-    if (r) { r->overlay_visible=visible; dvbridge_set_overlay_visible(r->context, visible); }
+    dvbridge_renderer_set_overlay_visibility(r,visible,visible);
 }
 
 void dvbridge_renderer_destroy(struct dvbridge_renderer *r)

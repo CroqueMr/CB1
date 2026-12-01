@@ -1337,6 +1337,51 @@ static void resolutions(bool placement)
     puts("PASS Master 1080p, 720p and cropped sources");
 }
 
+static void subtitle_metadata(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=task3_fixture(&bytes);
+    assert(m);
+    av_dovi_get_color(m)->scene_refresh_flag=0;
+    m->num_ext_blocks=2;
+    AVDOVIDmData *l1=av_dovi_get_ext(m,0);
+    l1->level=1;
+    l1->l1=(AVDOVIDmLevel1){.min_pq=0,.max_pq=3079,.avg_pq=1200};
+    AVDOVIDmData *l5=av_dovi_get_ext(m,1);
+    l5->level=5;
+    l5->l5=(AVDOVIDmLevel5){.top_offset=280,.bottom_offset=280};
+    struct dvbridge_renderer renderer={.context=dvbridge_create()};
+    assert(renderer.context);
+    struct dvbridge_geometry geometry={3840,2160,0,0,3840,2160};
+    struct dvbridge_candidate *first=dvbridge_prepare_output(renderer.context,m,bytes,1.,geometry,false,false);
+    assert(first && dvbridge_commit(renderer.context,first));
+    dvbridge_candidate_destroy(first);
+    struct dvbridge_candidate *plain=dvbridge_prepare_output(renderer.context,m,bytes,1.04,geometry,false,false);
+    assert(plain);
+
+    dvbridge_renderer_set_overlay_visibility(&renderer,true,false);
+    assert(renderer.overlay_visible);
+    struct dvbridge_candidate *subtitle=dvbridge_prepare_output(renderer.context,m,bytes,1.04,geometry,false,false);
+    assert(subtitle);
+    unsigned plain_count,subtitle_count;
+    const uint32_t *plain_wire=dvbridge_packets(plain,&plain_count);
+    const uint32_t *subtitle_wire=dvbridge_packets(subtitle,&subtitle_count);
+    assert(plain_count==subtitle_count && !memcmp(plain_wire,subtitle_wire,plain_count*128*sizeof(*plain_wire)));
+
+    dvbridge_renderer_set_overlay_visible(&renderer,true);
+    struct dvbridge_candidate *menu=dvbridge_prepare_output(renderer.context,m,bytes,1.04,geometry,false,false);
+    assert(menu);
+    unsigned menu_count;
+    const uint32_t *menu_wire=dvbridge_packets(menu,&menu_count);
+    assert(plain_count!=menu_count || memcmp(plain_wire,menu_wire,plain_count*128*sizeof(*plain_wire)));
+
+    dvbridge_candidate_destroy(menu);
+    dvbridge_candidate_destroy(subtitle);
+    dvbridge_candidate_destroy(plain);
+    dvbridge_destroy(renderer.context);
+    av_free(m);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc>=3 && !strcmp(argv[1],"--case"));
@@ -1351,6 +1396,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"paired-quad")){expect_identity_quad=true;paired_reference_contract=true;transport(false,true);return 0;}
     if(!strcmp(argv[2],"resolutions")){resolutions(false);return 0;}
     if(!strcmp(argv[2],"scaled-quad")){scaled_quad_proof=true;resolutions(false);return 0;}
+    if(!strcmp(argv[2],"subtitle-metadata")){subtitle_metadata();return 0;}
     if(!strcmp(argv[2],"placement")){resolutions(true);return 0;}
     assert(!"Master Reference GPU route missing");
     return 1;
