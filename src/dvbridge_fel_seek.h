@@ -58,10 +58,11 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         AVCodecContext *bc = avcodec_alloc_context3(NULL), *ec = avcodec_alloc_context3(NULL);
         AVPacket *packet = av_packet_alloc(), *el = av_packet_alloc();
         int64_t base_key = AV_NOPTS_VALUE;
-        /* Only the first, local packed-stream probe may prove a MEL-only
-         * random-access interval. Do not infer MEL from the container flag. */
+        /* Any bounded local packed-stream probe may prove a MEL-only
+         * random-access interval. Never use the prefix or container flag
+         * to infer local residual-free admission. */
         int64_t mel_anchor = AV_NOPTS_VALUE;
-        bool mel_probe = enhancement < 0 && windows[attempt] == 0;
+        bool mel_probe = enhancement < 0 && !prefix;
         AVDOVIPacketParser *mel_parser = NULL;
         // Independently interleaved tracks may deliver several keys ahead.
         enum { seek_key_history = 128 };
@@ -157,7 +158,8 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
                     else
                         mel_probe = false;
                 } else if (bp->key_frame == 1 && pts > target) {
-                    found = mel_anchor;
+                    if (found == AV_NOPTS_VALUE || mel_anchor > found)
+                        found = mel_anchor;
                     av_log(format, AV_LOG_DEBUG,
                            "DV MEL: RPU-verified local BL seek anchor %lld\n", (long long)found);
                     av_packet_unref(packet);
