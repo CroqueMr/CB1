@@ -6,7 +6,7 @@
 #include <libavutil/dovi_meta.h>
 #include "synthetic_idr.h"
 
-static enum { MEL, FEL, MIXED, UNKNOWN, SHARED, UNPROVED_END } scenario;
+static enum { MEL, FEL, MIXED, UNKNOWN, SHARED, UNPROVED_END, RPU_CONTEXT } scenario;
 static int calls, reads;
 static int64_t start;
 static AVCodecParserContext *base_parser;
@@ -41,7 +41,7 @@ static int test_parse(AVCodecParserContext *parser, AVCodecContext *codec,
     (void)codec; (void)pts; (void)dts; (void)pos;
     if (!base_parser)
         base_parser = parser;
-    parser->key_frame = parser == base_parser ? (reads == 1 || reads == 4) :
+    parser->key_frame = parser == base_parser ? (reads == 1 || reads == 4 || (scenario == RPU_CONTEXT && reads == 5)) :
                                                (start == 0 || scenario == SHARED);
     parser->output_picture_number = 0;
     *out = (uint8_t *)data;
@@ -56,12 +56,13 @@ static int test_metadata(AVDOVIPacketParser **parser, const AVCodecParameters *p
     (void)parser; (void)par; (void)packet;
     size_t size;
     *metadata = NULL;
-    if (scenario == UNKNOWN && reads > 1)
+    if ((scenario == UNKNOWN && reads > 1) ||
+        (scenario == RPU_CONTEXT && start == 1199000))
         return AVERROR_INVALIDDATA;
     *metadata = av_dovi_metadata_alloc(&size);
     assert(*metadata);
     av_dovi_get_header(*metadata)->disable_residual_flag =
-        scenario == MEL || scenario == UNKNOWN || scenario == UNPROVED_END ||
+        scenario == MEL || scenario == UNKNOWN || scenario == UNPROVED_END || scenario == RPU_CONTEXT ||
         (scenario == MIXED && reads == 1);
     return (int)size;
 }
@@ -110,12 +111,14 @@ int main(void)
 
     // Seek to twenty minutes: prove a local MEL interval, but never invent a
     // shared key for FEL, mixed, incomplete or corrupt RPU evidence.
-    for (scenario = MEL; scenario <= UNPROVED_END; ++scenario) {
+    for (scenario = MEL; scenario <= RPU_CONTEXT; ++scenario) {
         calls = 0;
         int64_t position = -1;
         int64_t anchor = dvbridge_fel_seek_point_at(format, 0, 1200000, &position, NULL);
         const bool local = scenario == MEL || scenario == SHARED;
-        assert(anchor == (local ? 1199000 : 0));
+        assert(anchor == (local ? 1199000 : scenario == RPU_CONTEXT ? 1197000 : 0));
+        if (scenario == RPU_CONTEXT)
+            assert(calls == 3);
         if (local)
             assert(calls == 1);
     }
