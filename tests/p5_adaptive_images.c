@@ -16,7 +16,8 @@ int main(int argc,char **argv)
 {
     const bool black=argc==2 && !strcmp(argv[1],"--fel-black");
     const bool fel=black || (argc==2 && !strcmp(argv[1],"--fel"));
-    const bool placed=argc==2 && !strcmp(argv[1],"--placed");
+    const bool missing_mastering=argc==2 && !strcmp(argv[1],"--placed-unknown-mastering");
+    const bool placed=missing_mastering || (argc==2 && !strcmp(argv[1],"--placed"));
     assert(argc==1 || fel || placed);
     const unsigned height=placed?1920:2160;
     const struct dvbridge_geometry geometry={3840,height,0,placed?80:0,3840,height};
@@ -60,6 +61,8 @@ int main(int argc,char **argv)
         .trim_slope=2048,.trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
         .trim_saturation_gain=2048,.ms_weight=-1}};
     *av_dovi_get_ext(m,2)=(AVDOVIDmData){.level=5,.l5={.top_offset=placed?7:0,.bottom_offset=placed?13:0}};
+    if(missing_mastering)
+        *av_dovi_get_ext(m,m->num_ext_blocks++)=(AVDOVIDmData){.level=6,.l6={.max_cll=1000,.max_fall=400}};
     struct pl_frame source={.num_planes=2,.crop={0,0,3840,height},
         .repr={.bits={.sample_depth=16,.color_depth=10,.bit_shift=6}}};
     for(unsigned p=0;p<2;p++){

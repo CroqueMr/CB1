@@ -41,9 +41,46 @@ static void adaptive_black_l1(void)
     av_free(m);
 }
 
+static void adaptive_unknown_mastering(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m = task3_fixture(&bytes);
+    struct dvbridge_policy p = {.revision=1, .mode=DVBRIDGE_MODE_ENHANCED_DV,
+        .adaptive=DVBRIDGE_ADAPTIVE_B_FP16,
+        .tv={2300,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+    struct dvbridge_color color, absent;
+    struct pl_color_space target;
+    struct dvbridge_hdr10_metadata signal;
+    m->num_ext_blocks=1;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.min_pq=0,.avg_pq=1000,.max_pq=3000}};
+    assert(dvbridge_reference_map(&absent,&target,&signal,&p,m,bytes,false));
+    m->num_ext_blocks=2;
+    AVDOVIDmData *l6=av_dovi_get_ext(m,1);
+    /* Missing static mastering range must not reject an independently valid RPU. */
+    *l6=(AVDOVIDmData){.level=6,.l6={.max_cll=1000,.max_fall=400}};
+    void *original=av_memdup(m,bytes);assert(original);
+    assert(dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    assert(color.color.hdr.min_luma==absent.color.hdr.min_luma);
+    assert(color.color.hdr.max_luma==absent.color.hdr.max_luma);
+    assert(!memcmp(original,m,bytes));
+    av_free(original);
+    l6->l6.max_luminance=1000;l6->l6.min_luminance=50;
+    assert(dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    assert(color.color.hdr.max_luma==1000 && color.color.hdr.min_luma>0);
+    l6->l6.max_luminance=0;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    l6->l6.max_luminance=10001;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    l6->l6.min_luminance=0;l6->l6.max_luminance=0;
+    m->num_ext_blocks=3;*av_dovi_get_ext(m,2)=*l6;
+    assert(!dvbridge_reference_map(&color,&target,&signal,&p,m,bytes,false));
+    av_free(m);
+}
+
 int main(void)
 {
     adaptive_black_l1();
+    adaptive_unknown_mastering();
     size_t bytes;
     AVDOVIMetadata *m = task3_fixture(&bytes);
     void *original = av_memdup(m, bytes);
