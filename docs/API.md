@@ -130,7 +130,9 @@ runs before overlay composition, `dvbridge_active_area`, policy snapshots and
 the caller's RPU keep the source margins. A change from the presented state
 sets the scene-refresh flag, including on a paused, repeated picture. Invalid,
 truncated or duplicate L5 is still rejected before any output is produced. The
-default is off; HDR10 output is unaffected. Kodi sets it from GUI and subtitle
-visibility.
+default is off; HDR10 output is unaffected.
+`dvbridge_renderer_set_overlay_visibility` separates composited pixels from the
+full-raster metadata request. A subtitle-only composition can keep the mapped
+video margins in L5 and avoid a metadata refresh at each cue boundary.
 
 SDR policy preparation/resolve and original HLG AI ingress extend the existing owners; see [SDR and HLG contracts](SDR-HLG.md) for signatures, validation, metadata consumption and presentation rules.
