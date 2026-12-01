@@ -69,6 +69,7 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         struct dvbridge_seek_key keys[2][seek_key_history];
         unsigned key_count[2] = {0};
         unsigned passed = 0;
+        const unsigned demux_limit = prefix ? 1500u : 120000u;
         if (!bp || !ep || !bc || !ec || !packet || !el ||
             av_bsf_list_parse_str(enhancement < 0 ? "dovi_split=mode=el" : "hevc_mp4toannexb", &split) < 0 ||
             avcodec_parameters_copy(split->par_in, enhancement < 0 ? stream->codecpar :
@@ -90,7 +91,6 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         bp->flags = ep->flags = PARSER_FLAG_COMPLETE_FRAMES;
         /* Dense audio and subtitle tracks consume I/O, but supply no layer keys.
          * Keep a separate demux ceiling for streams of very small packets. */
-        const unsigned demux_limit = prefix ? 1500u : 120000u;
         for (unsigned count = 0, layer_packets = 0;
              count < demux_limit && layer_packets < 12000u && bytes < 256u*1024u*1024u &&
              (!prefix || bytes < prefix_bytes) && av_gettime_relative() < window_deadline; ++count) {
