@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const float sdr_dv_peak_nits = 600.f;
+
 /* An 8x8 reduction needs at most four passes for 3840x2160. */
 struct cb1_sdr_expansion {
     pl_gpu gpu;
@@ -138,7 +140,7 @@ static bool convert(pl_renderer renderer, const struct pl_frame *source, bool dv
         .source={.primaries=source->color.primaries, .transfer=source->color.transfer,
                  .hdr={.max_luma=PL_COLOR_SDR_WHITE, .min_luma=PL_COLOR_HDR_BLACK}},
         .target={.primaries=PL_COLOR_PRIM_BT_2020, .transfer=PL_COLOR_TRC_PQ,
-                 .hdr={.max_luma=dv ? 600 : 1000, .min_luma=PL_COLOR_HDR_BLACK}},
+                 .hdr={.max_luma=dv ? sdr_dv_peak_nits : 1000, .min_luma=PL_COLOR_HDR_BLACK}},
     };
     pl_matrix3x3 m = pl_get_color_mapping_matrix(pl_raw_primaries_get(curve.source.primaries),
         pl_raw_primaries_get(curve.target.primaries), PL_INTENT_RELATIVE_COLORIMETRIC);
@@ -215,18 +217,16 @@ static bool measure(struct cb1_sdr_expansion *s)
     return false;
 }
 
-/* The expansion curve itself is fixed. Filter only the synthesized display
- * description, not the picture or the measured statistics. A real peak or
- * black pixel is covered immediately; the extrema release slowly and the
- * mean follows a continuous, time-based estimate rather than frame cadence.
- * No lookahead or additional GPU work is needed. */
+/* SDR expansion describes a fixed virtual mastering display. Use the same
+ * synthetic L1 envelope for every picture, not an estimate of scene content.
+ * Otherwise a TV-led display can remap an unchanged patch as its surroundings
+ * change. Keep the actual measurements separate from the signalled guidance. */
 void cb1_sdr_l1_stabilize(const struct cb1_sdr_l1_history *committed,
     const struct cb1_ai_result *measured, int width, int height,
     struct cb1_sdr_l1_history *pending, struct cb1_ai_result *signal)
 {
     *signal=*measured;
     *pending=(struct cb1_sdr_l1_history){.id=measured->id,.pts=measured->pts,
-        .l1={measured->raw.l1_min,measured->raw.l1_max,measured->raw.l1_avg},
         .width=width,.height=height};
     const double dt=measured->pts-committed->pts;
     const bool same_source=committed->id.stream==measured->id.stream &&
@@ -236,26 +236,10 @@ void cb1_sdr_l1_stabilize(const struct cb1_sdr_l1_history *committed,
         dt>0 && dt<=1.0;
     if (!repeat && !continuous)
         signal->source_flags|=CB1_SOURCE_SCENE_REFRESH;
-    if (repeat) {
-        /* A new render revision of the same source is not another sample. */
-        memcpy(pending->l1,committed->l1,sizeof(pending->l1));
-    } else if (continuous && measured->raw.l1_max && committed->l1[1]>0) {
-        const double alpha=-expm1(-dt/0.75);
-        for (unsigned i=0;i<3;++i)
-            pending->l1[i]=committed->l1[i]+alpha*(pending->l1[i]-committed->l1[i]);
-    }
-    /* Even an equal-PTS reprepare must cover the newly measured bounds. */
-    if (measured->raw.l1_max) {
-        pending->l1[0]=fmin(pending->l1[0],measured->raw.l1_min);
-        pending->l1[1]=fmax(pending->l1[1],measured->raw.l1_max);
-        pending->l1[2]=fmin(pending->l1[1],fmax(pending->l1[0],pending->l1[2]));
-    } else {
-        /* An entirely black source is described as black, including after a cut. */
-        memset(pending->l1,0,sizeof(pending->l1));
-    }
-    signal->raw.l1_min=(uint16_t)lround(pending->l1[0]);
-    signal->raw.l1_max=(uint16_t)lround(pending->l1[1]);
-    signal->raw.l1_avg=(uint16_t)lround(pending->l1[2]);
+    // Black, fixed reference luminance of 100 nits, and the 600-nit curve ceiling.
+    signal->raw.l1_min=0;
+    signal->raw.l1_avg=(uint16_t)lroundf(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,100.f)*4095);
+    signal->raw.l1_max=(uint16_t)ceilf(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,sdr_dv_peak_nits)*4095);
 }
 
 static unsigned pq_code(float q)

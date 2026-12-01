@@ -8,7 +8,7 @@ struct cb1_sdr_expansion;
 /* Only delivered synthetic SDR->DV guidance advances this history. */
 struct cb1_sdr_l1_history {
     struct cb1_ai_identity id;
-    double pts, l1[3]; /* min, max, average, before wire quantization */
+    double pts;
     int width, height;
 };
 void cb1_sdr_l1_stabilize(const struct cb1_sdr_l1_history *committed,

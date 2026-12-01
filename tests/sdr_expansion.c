@@ -228,13 +228,15 @@ static void test_temporal_metadata(pl_gpu gpu,struct dvbridge_renderer *r)
     id.picture++;id.revision++;
     const struct measured_l1 bright=temporal_picture(gpu,r,id,dt,.95f,true,true);
     /* A fixed mid-tone patch remains identical despite changing surroundings.
-     * Its display metadata must not instantly follow the raw frame mean. */
+     * Its display metadata must remain fixed despite the raw frame mean. */
     assert(base.patch==bright.patch && bright.raw_avg>base.raw_avg+200);
     printf("SDR temporal raw avg %u -> %u, emitted %u -> %u; raw peak %u -> %u\n",
            base.raw_avg,bright.raw_avg,base.avg,bright.avg,base.raw_max,bright.raw_max);
     fflush(stdout);
-    assert(bright.avg-base.avg < (bright.raw_avg-base.raw_avg)/5);
+    assert(bright.min==base.min && bright.max==base.max && bright.avg==base.avg);
     assert(bright.max>=bright.raw_max); /* do not underreport a real peak */
+    assert(base.avg==lround(encode_pq(100)*4095) &&
+           base.max==ceil(encode_pq(600)*4095) && !base.min);
     assert(base.refresh==1 && bright.refresh==0); /* new render revision is not a scene cut */
     /* Reprepare the same decoded picture on a geometry-only revision. */
     id.revision++;
@@ -243,13 +245,13 @@ static void test_temporal_metadata(pl_gpu gpu,struct dvbridge_renderer *r)
     id.picture++;id.revision++;
     const struct measured_l1 after=temporal_picture(gpu,r,id,2*dt,.5f,false,true);
     assert(after.patch==base.patch && after.raw_max==base.raw_max);
-    assert(after.max>after.raw_max && bright.max-after.max<100);
+    assert(after.min==base.min && after.max==base.max && after.avg==base.avg);
     /* A cancelled candidate cannot influence the following delivered frame. */
     id.picture++;id.revision++;
     temporal_picture(gpu,r,id,3*dt,.95f,true,false);
     id.picture++;id.revision++;
     const struct measured_l1 recovered=temporal_picture(gpu,r,id,4*dt,.5f,false,true);
-    assert(recovered.avg<=after.avg && recovered.max<=after.max);
+    assert(recovered.avg==base.avg && recovered.max==base.max);
     /* Preserve L5/overlay visibility edges; only a no-op revision is ignored. */
     dvbridge_renderer_set_overlay_visible(r,true);
     id.picture++;id.revision++;
@@ -259,28 +261,28 @@ static void test_temporal_metadata(pl_gpu gpu,struct dvbridge_renderer *r)
     assert(temporal_picture(gpu,r,id,6*dt,.5f,false,true).refresh==1);
     id.picture++;id.revision++;
     const struct measured_l1 dark=temporal_picture(gpu,r,id,7*dt,-1.f,false,true);
-    assert(!dark.raw_max && !dark.min && !dark.max && !dark.avg && !dark.patch);
+    assert(!dark.raw_max && !dark.patch && dark.min==base.min && dark.max==base.max && dark.avg==base.avg);
     id.picture++;id.revision++;
     const struct measured_l1 from_black=temporal_picture(gpu,r,id,8*dt,.5f,false,true);
-    assert(from_black.avg==from_black.raw_avg && from_black.max==from_black.raw_max);
+    assert(from_black.avg==base.avg && from_black.max==base.max);
     /* A short forward seek changes the decoder epoch even at nearly equal PTS. */
     dvbridge_renderer_set_sdr_source_epoch(r,12);
     id.picture++;id.revision++;
     const struct measured_l1 short_seek=temporal_picture(gpu,r,id,9*dt,.95f,true,true);
-    assert(short_seek.avg==short_seek.raw_avg && short_seek.refresh==1);
+    assert(short_seek.avg==base.avg && short_seek.max==base.max && short_seek.refresh==1);
     /* A genuine source-time jump must discard all prior description history. */
     id.picture++;id.revision++;
     const struct measured_l1 seek=temporal_picture(gpu,r,id,10,.2f,false,true);
-    assert(seek.min==seek.raw_min && seek.max==seek.raw_max && seek.avg==seek.raw_avg && seek.refresh==1);
+    assert(seek.min==base.min && seek.max==base.max && seek.avg==base.avg && seek.refresh==1);
     dvbridge_renderer_reset(r);
     id.picture++;id.revision++;
     const struct measured_l1 reset=temporal_picture(gpu,r,id,10+dt,.95f,true,true);
-    assert(reset.avg==reset.raw_avg);
-    puts("SDR temporal metadata: stable patch, committed history, repeat, seek and reset passed");
+    assert(reset.avg==base.avg && reset.max==base.max && reset.refresh==1);
+    puts("SDR fixed guidance: stable patch, committed history, repeat, seek and reset passed");
 }
 
 
-/* The same elapsed video time must yield the same metadata at different fps. */
+/* Guidance stays fixed across sustained changes, cadence and black frames. */
 static unsigned temporal_cadence(unsigned fps)
 {
     struct cb1_sdr_l1_history committed={0},pending;
@@ -288,30 +290,20 @@ static unsigned temporal_cadence(unsigned fps)
         .l3_min=2048,.l3_max=2048,.l3_avg=2048},.source_flags=CB1_SOURCE_SDR_EXPANDED};
     struct cb1_ai_result signal;
     cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,&pending,&signal);
-    assert(signal.source_flags&CB1_SOURCE_SCENE_REFRESH);
+    const unsigned avg=signal.raw.l1_avg, max=signal.raw.l1_max;
+    assert(signal.source_flags&CB1_SOURCE_SCENE_REFRESH && !signal.raw.l1_min);
     committed=pending;
-    raw.raw.l1_min=0;raw.raw.l1_max=2851;raw.raw.l1_avg=2400;
     for (unsigned step=1;step<=3*fps;++step) {
-        raw.id.picture++;raw.id.revision++;
-        raw.pts=step/(double)fps;
+        raw.id.picture++;raw.id.revision++;raw.pts=step/(double)fps;
+        raw.raw.l1_min=0;raw.raw.l1_max=step%7 ? 2851 : 0;
+        raw.raw.l1_avg=step%7 ? 2400 : 0;
         cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,&pending,&signal);
         assert(!(signal.source_flags&CB1_SOURCE_SCENE_REFRESH));
-        assert(signal.raw.l1_min<=raw.raw.l1_min && signal.raw.l1_max>=raw.raw.l1_max);
-        assert(signal.raw.l1_avg>=committed.l1[2]-.5 && signal.raw.l1_avg<=raw.raw.l1_avg);
+        assert(!signal.raw.l1_min && signal.raw.l1_avg==avg && signal.raw.l1_max==max);
+        assert(signal.raw.l1_max>=raw.raw.l1_max);
         committed=pending;
     }
-    assert(signal.raw.l1_avg>=2370 && signal.raw.l1_avg<2400);
-    unsigned result=signal.raw.l1_avg;
-    /* Real source changes and reverse seeks reset immediately, unlike rekeys. */
-    raw.id.picture++; raw.pts-=2.;
-    raw.raw.l1_avg=1100;
-    cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,&pending,&signal);
-    assert(signal.raw.l1_avg==1100 && signal.source_flags&CB1_SOURCE_SCENE_REFRESH);
-    committed=pending;
-    raw.id.stream++;raw.id.picture=1;raw.pts=0;
-    cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,&pending,&signal);
-    assert(signal.raw.l1_avg==1100 && signal.source_flags&CB1_SOURCE_SCENE_REFRESH);
-    return result;
+    return avg;
 }
 
 int main(void)
@@ -403,7 +395,7 @@ int main(void)
             const struct dvbridge_dv_policy_output *prepared=dvbridge_render_dv_policy_output(renderer);
             assert(prepared && prepared->bytes && prepared->value.identity.picture==id.picture);
             const AVDOVIMetadata *m=prepared->output_metadata;
-            assert(av_dovi_find_level(m,1)->l1.max_pq==description.raw.l1_max &&
+            assert(av_dovi_find_level(m,1)->l1.max_pq>=description.raw.l1_max &&
                    av_dovi_find_level(m,3)->l3.max_pq_offset==2048 &&
                    !av_dovi_find_level(m,2) && !av_dovi_find_level(m,8));
             dvbridge_render_dv_policy_cancel(renderer);
@@ -426,7 +418,7 @@ int main(void)
     struct dvbridge_geometry geometry={w,h,0,0,w,h,w,h};
     assert(dvbridge_render_hdr10_ai_rgb(renderer,&standard,&dark,&output,&geometry));
     const struct dvbridge_dv_policy_output *packet=dvbridge_render_dv_policy_output(renderer);
-    assert(packet && !av_dovi_find_level(packet->output_metadata,1)->l1.max_pq);
+    assert(packet && av_dovi_find_level(packet->output_metadata,1)->l1.max_pq>0);
     dvbridge_render_dv_policy_cancel(renderer);
     glFinish();
     while(dvbridge_render_dv_policy_poll(renderer)==DVBRIDGE_DV_PENDING) {}
