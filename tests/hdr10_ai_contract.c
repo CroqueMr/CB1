@@ -14,8 +14,8 @@ int main(void)
     const char *expected[] = {
         "CB1-DVDVR.1.0", "CB1-DVHDR10B.1.0", "CB1-DVHDR10X.1.1",
         "CB1-DVDVA.1.0", NULL, NULL, NULL,
-        "CB1-HDR10DVR.1.0", "CB1-HDR10DVA.1.1", "CB1-DVDVMR.1.0", "CB1-DVDVAB.1.0",
-        "CB1-DVDVMRI.1.0", "CB1-DVHDR10P.1.0", "CB1-HDR10PDVR.1.0",
+        "CB1-HDR10DVR.1.0", "CB1-HDR10DVA.1.1", "CB1-DVDVMR.1.1", "CB1-DVDVAB.1.0",
+        "CB1-DVDVMRI.1.1", "CB1-DVHDR10P.1.0", "CB1-HDR10PDVR.1.0",
         "CB1-DVSDR.1.0", "CB1-HDR10SDR.1.0", "CB1-HLGDVR.1.0", "CB1-DVLLDV.1.1",
         "CB1-HLGSDR.1.0", "CB1-SDRHDR10.1.0", "CB1-SDRDVR.1.1",
     };

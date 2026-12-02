@@ -5,8 +5,8 @@
 | Circuit | Version |
 | --- | --- |
 | Dolby Vision to Dolby Vision Reference | `CB1-DVDVR.1.0` |
-| Dolby Vision Master Reference | `CB1-DVDVMR.1.0` |
-| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.0` |
+| Dolby Vision Master Reference | `CB1-DVDVMR.1.1` |
+| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.1` |
 | Dolby Vision to HDR10 Rendering | `CB1-DVHDR10B.1.0` |
 | LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.1` |
 | LLDV Reference – Native | `CB1-DVLLDV.1.1` |
