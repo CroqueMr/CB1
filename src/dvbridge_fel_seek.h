@@ -69,6 +69,7 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         struct dvbridge_seek_key keys[2][seek_key_history];
         unsigned key_count[2] = {0};
         unsigned passed = 0;
+        const unsigned demux_limit = prefix ? 1500u : 120000u;
         if (!bp || !ep || !bc || !ec || !packet || !el ||
             av_bsf_list_parse_str(enhancement < 0 ? "dovi_split=mode=el" : "hevc_mp4toannexb", &split) < 0 ||
             avcodec_parameters_copy(split->par_in, enhancement < 0 ? stream->codecpar :
@@ -88,14 +89,21 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         if (avcodec_parameters_to_context(bc, base ? base->par_out : stream->codecpar) < 0)
             goto cleanup;
         bp->flags = ep->flags = PARSER_FLAG_COMPLETE_FRAMES;
-        for (unsigned count = 0; count < (prefix ? 1500u : 12000u) && bytes < 256u*1024u*1024u &&
+        /* Dense audio and subtitle tracks consume I/O, but supply no layer keys.
+         * Keep a separate demux ceiling for streams of very small packets. */
+        for (unsigned count = 0, layer_packets = 0;
+             count < demux_limit && layer_packets < 12000u && bytes < 256u*1024u*1024u &&
              (!prefix || bytes < prefix_bytes) && av_gettime_relative() < window_deadline; ++count) {
             if (av_read_frame(format, packet) < 0)
                 break;
             bytes += packet->size > 0 ? packet->size : 0;
+            const bool is_el = enhancement >= 0 && packet->stream_index == enhancement;
+            if (packet->stream_index != video && !is_el) {
+                av_packet_unref(packet);
+                continue;
+            }
+            ++layer_packets;
             if (enhancement >= 0) {
-                bool is_el = packet->stream_index == enhancement;
-                if (packet->stream_index != video && !is_el) { av_packet_unref(packet); continue; }
                 AVBSFContext *filter = is_el ? split : base;
                 AVCodecParserContext *parser = is_el ? ep : bp;
                 AVCodecContext *codec = is_el ? ec : bc;
@@ -135,7 +143,6 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
                 if (passed == 3 || (prefix && found != AV_NOPTS_VALUE)) break;
                 continue;
             }
-            if (packet->stream_index != video) { av_packet_unref(packet); continue; }
             int64_t pts = packet->pts;
             if (pts == AV_NOPTS_VALUE) { av_packet_unref(packet); break; }
             if (pts > target && mel_anchor == AV_NOPTS_VALUE) { av_packet_unref(packet); break; }
