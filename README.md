@@ -82,7 +82,7 @@ owns reconstruction, processing and output metadata. Its native C API shares
 FFmpeg metadata and libplacebo/GLES resources, not a network API.
 
 The LibreELEC integration supports the listed Intel and AMD integrated/dedicated
-GPUs and NVIDIA GeForce GPUs. [Hardware and output support](../docs/cb1/HARDWARE.md).
+GPUs and NVIDIA GeForce GPUs. [Hardware and output support](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/HARDWARE.md).
 Performance may vary by hardware. Report playback problems to the integration
 repository with the exact CPU/GPU, display, connection chain and build version.
 
