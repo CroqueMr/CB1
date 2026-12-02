@@ -62,13 +62,14 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
          * random-access interval. Never use the prefix or container flag
          * to infer local residual-free admission. */
         int64_t mel_anchor = AV_NOPTS_VALUE;
-        bool mel_probe = enhancement < 0 && !prefix;
+        const bool mel_probe = enhancement < 0 && !prefix;
         AVDOVIPacketParser *mel_parser = NULL;
         // Independently interleaved tracks may deliver several keys ahead.
         enum { seek_key_history = 128 };
         struct dvbridge_seek_key keys[2][seek_key_history];
         unsigned key_count[2] = {0};
         unsigned passed = 0;
+        const unsigned demux_limit = prefix ? 1500u : 120000u;
         if (!bp || !ep || !bc || !ec || !packet || !el ||
             av_bsf_list_parse_str(enhancement < 0 ? "dovi_split=mode=el" : "hevc_mp4toannexb", &split) < 0 ||
             avcodec_parameters_copy(split->par_in, enhancement < 0 ? stream->codecpar :
@@ -88,14 +89,21 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
         if (avcodec_parameters_to_context(bc, base ? base->par_out : stream->codecpar) < 0)
             goto cleanup;
         bp->flags = ep->flags = PARSER_FLAG_COMPLETE_FRAMES;
-        for (unsigned count = 0; count < (prefix ? 1500u : 12000u) && bytes < 256u*1024u*1024u &&
+        /* Dense audio and subtitle tracks consume I/O, but supply no layer keys.
+         * Keep a separate demux ceiling for streams of very small packets. */
+        for (unsigned count = 0, layer_packets = 0;
+             count < demux_limit && layer_packets < 12000u && bytes < 256u*1024u*1024u &&
              (!prefix || bytes < prefix_bytes) && av_gettime_relative() < window_deadline; ++count) {
             if (av_read_frame(format, packet) < 0)
                 break;
             bytes += packet->size > 0 ? packet->size : 0;
+            const bool is_el = enhancement >= 0 && packet->stream_index == enhancement;
+            if (packet->stream_index != video && !is_el) {
+                av_packet_unref(packet);
+                continue;
+            }
+            ++layer_packets;
             if (enhancement >= 0) {
-                bool is_el = packet->stream_index == enhancement;
-                if (packet->stream_index != video && !is_el) { av_packet_unref(packet); continue; }
                 AVBSFContext *filter = is_el ? split : base;
                 AVCodecParserContext *parser = is_el ? ep : bp;
                 AVCodecContext *codec = is_el ? ec : bc;
@@ -135,7 +143,6 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
                 if (passed == 3 || (prefix && found != AV_NOPTS_VALUE)) break;
                 continue;
             }
-            if (packet->stream_index != video) { av_packet_unref(packet); continue; }
             int64_t pts = packet->pts;
             if (pts == AV_NOPTS_VALUE) { av_packet_unref(packet); break; }
             if (pts > target && mel_anchor == AV_NOPTS_VALUE) { av_packet_unref(packet); break; }
@@ -145,18 +152,17 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
                                  pts,packet->dts,packet->pos) != packet->size ||
                 !size || bp->output_picture_number == INT_MIN)
                 break;
-            if (mel_probe) {
-                // A later BL key closes the preceding decode-order interval.
-                // Require its own RPU too; unknown or residual-bearing pictures
-                // leave the established shared-anchor path in charge.
+            const bool starts_mel = bp->key_frame == 1 && (packet->flags & AV_PKT_FLAG_KEY) &&
+                                    pts <= target;
+            if (mel_probe && (mel_anchor != AV_NOPTS_VALUE || starts_mel)) {
+                // Start proof at a key the final timestamp seek can reach.
+                // A missing or residual-bearing RPU invalidates this interval,
+                // but a later key can start again without its RPU references.
                 if (!dvbridge_packet_no_residual(&mel_parser, stream->codecpar, packet)) {
-                    mel_probe = false;
                     mel_anchor = AV_NOPTS_VALUE;
+                    av_hevc_packet_dovi_parser_free(&mel_parser);
                 } else if (mel_anchor == AV_NOPTS_VALUE) {
-                    if (bp->key_frame == 1 && pts <= target)
-                        mel_anchor = pts;
-                    else
-                        mel_probe = false;
+                    mel_anchor = pts;
                 } else if (bp->key_frame == 1 && pts > target) {
                     if (found == AV_NOPTS_VALUE || mel_anchor > found)
                         found = mel_anchor;
@@ -185,7 +191,7 @@ static int64_t dvbridge_fel_seek_point_at(AVFormatContext *format, int video, in
                 av_packet_unref(el);
             }
             av_packet_unref(packet);
-            if ((windows[attempt] == 0 && (found != AV_NOPTS_VALUE || !mel_probe)) ||
+            if ((windows[attempt] == 0 && (found != AV_NOPTS_VALUE || mel_anchor == AV_NOPTS_VALUE)) ||
                 (pts == target && mel_anchor == AV_NOPTS_VALUE) ||
                 (prefix && found != AV_NOPTS_VALUE)) break;
         }

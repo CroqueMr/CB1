@@ -1,15 +1,29 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
+#include <stdbool.h>
 #include <string.h>
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/dovi_meta.h>
 #include "synthetic_idr.h"
 
-static enum { MEL, FEL, MIXED, UNKNOWN, SHARED, UNPROVED_END, RPU_CONTEXT } scenario;
+static enum {
+    MEL, FEL, MIXED, UNKNOWN, SHARED, UNPROVED_END, RPU_CONTEXT,
+    LEADING_NONKEY, BROKEN_INITIAL_RPU, MISSING_AFTER_KEY, RESIDUAL_AFTER_KEY,
+    REFERENCE_BEFORE_KEY, UNINDEXED_KEY, REORDERED_PTS
+} scenario;
 static int calls, reads;
 static int64_t start;
 static AVCodecParserContext *base_parser;
+static char metadata_context;
+
+static bool is_base_key(void)
+{
+    if (scenario < LEADING_NONKEY || !start)
+        return reads == 1 || reads == 4 || (scenario == RPU_CONTEXT && reads == 5);
+    return (reads == 1 && scenario != LEADING_NONKEY) ||
+           (reads == 3 && start == 1197000) || reads == 6;
+}
 
 static int test_seek(AVFormatContext *format, int stream, int64_t pts, int flags)
 {
@@ -17,6 +31,8 @@ static int test_seek(AVFormatContext *format, int stream, int64_t pts, int flags
     ++calls;
     reads = 0;
     start = pts > 1000 ? pts - 1000 : 0;
+    if (scenario >= LEADING_NONKEY && pts >= 1198000)
+        start = 1197000; // Both seeks may land early with a sparse index.
     base_parser = NULL;
     return 0;
 }
@@ -24,13 +40,19 @@ static int test_seek(AVFormatContext *format, int stream, int64_t pts, int flags
 static int test_read(AVFormatContext *format, AVPacket *packet)
 {
     (void)format;
-    if (reads == (scenario == UNPROVED_END && start ? 2 : 5))
+    if (reads == (scenario == UNPROVED_END && start ? 2 : scenario >= LEADING_NONKEY ? 6 : 5))
         return AVERROR_EOF;
-    const int64_t pts = start + 1000 * reads++;
+    int64_t pts = start + 1000 * reads++;
+    if (scenario == REORDERED_PTS && start == 1197000) {
+        if (reads == 4) pts = 1200500;
+        if (reads == 5) pts = 1199500;
+    }
     assert(av_new_packet(packet, sizeof(synthetic_paired)) == 0);
     memcpy(packet->data, synthetic_paired, sizeof(synthetic_paired));
     packet->stream_index = 0;
     packet->pts = packet->dts = pts;
+    if (is_base_key() && !(scenario == UNINDEXED_KEY && reads == 3))
+        packet->flags |= AV_PKT_FLAG_KEY;
     return 0;
 }
 
@@ -41,8 +63,7 @@ static int test_parse(AVCodecParserContext *parser, AVCodecContext *codec,
     (void)codec; (void)pts; (void)dts; (void)pos;
     if (!base_parser)
         base_parser = parser;
-    parser->key_frame = parser == base_parser ? (reads == 1 || reads == 4 || (scenario == RPU_CONTEXT && reads == 5)) :
-                                               (start == 0 || scenario == SHARED);
+    parser->key_frame = parser == base_parser ? is_base_key() : (start == 0 || scenario == SHARED);
     parser->output_picture_number = 0;
     *out = (uint8_t *)data;
     *size = bytes;
@@ -53,18 +74,31 @@ static int test_parse(AVCodecParserContext *parser, AVCodecContext *codec,
 static int test_metadata(AVDOVIPacketParser **parser, const AVCodecParameters *par,
                          const AVPacket *packet, AVDOVIMetadata **metadata)
 {
-    (void)parser; (void)par; (void)packet;
+    (void)par; (void)packet;
     size_t size;
+    const bool has_reference = *parser != NULL;
+    *parser = (AVDOVIPacketParser *)&metadata_context;
     *metadata = NULL;
     if ((scenario == UNKNOWN && reads > 1) ||
-        (scenario == RPU_CONTEXT && start == 1199000))
+        (scenario == RPU_CONTEXT && start == 1199000) ||
+        (scenario == BROKEN_INITIAL_RPU && start && reads == 1) ||
+        ((scenario == MISSING_AFTER_KEY || scenario == UNINDEXED_KEY || scenario == REORDERED_PTS) &&
+         start && reads == 2) ||
+        (scenario == REFERENCE_BEFORE_KEY && start && reads == 3 && !has_reference))
         return AVERROR_INVALIDDATA;
     *metadata = av_dovi_metadata_alloc(&size);
     assert(*metadata);
     av_dovi_get_header(*metadata)->disable_residual_flag =
         scenario == MEL || scenario == UNKNOWN || scenario == UNPROVED_END || scenario == RPU_CONTEXT ||
-        (scenario == MIXED && reads == 1);
+        (scenario == MIXED && reads == 1) ||
+        (scenario >= LEADING_NONKEY &&
+         !((scenario == RESIDUAL_AFTER_KEY || scenario == REFERENCE_BEFORE_KEY) && reads == 2));
     return (int)size;
+}
+
+static void test_metadata_free(AVDOVIPacketParser **parser)
+{
+    *parser = NULL;
 }
 
 static void test_native_missing_and_malformed_rpu(void)
@@ -95,6 +129,7 @@ static void test_native_missing_and_malformed_rpu(void)
 #define av_read_frame test_read
 #define av_parser_parse2 test_parse
 #define av_hevc_packet_dovi_metadata test_metadata
+#define av_hevc_packet_dovi_parser_free test_metadata_free
 #include "dvbridge_fel_seek.h"
 
 int main(void)
@@ -121,6 +156,17 @@ int main(void)
             assert(calls == 3);
         if (local)
             assert(calls == 1);
+    }
+
+    // At 20 minutes, only the marked 1199s key can start an independent
+    // local proof after the earlier packets fail. Never reuse their RPU state.
+    for (scenario = LEADING_NONKEY; scenario <= REORDERED_PTS; ++scenario) {
+        calls = 0;
+        int64_t anchor = dvbridge_fel_seek_point(format, 0, 1200000);
+        const bool proved = scenario != REFERENCE_BEFORE_KEY && scenario != UNINDEXED_KEY;
+        assert(anchor == (proved ? 1199000 : 0));
+        if (proved)
+            assert(calls == 3);
     }
     avformat_free_context(format);
 }
