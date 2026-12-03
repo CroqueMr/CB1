@@ -1,12 +1,12 @@
 # Engine and circuits
 
-**CB1 1.2** is the engine version for R1.2.0. The table lists the identifiers reported by Player Information.
+**CB1 1.3** is the engine version for R1.4.0. The table lists the identifiers reported by Player Information.
 
 | Circuit | Version |
 | --- | --- |
 | Dolby Vision to Dolby Vision Reference | `CB1-DVDVR.1.0` |
-| Dolby Vision Master Reference | `CB1-DVDVMR.1.0` |
-| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.0` |
+| Dolby Vision Master Reference | `CB1-DVDVMR.1.1` |
+| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.1` |
 | Dolby Vision to HDR10 Rendering | `CB1-DVHDR10B.1.0` |
 | LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.1` |
 | LLDV Reference – Native | `CB1-DVLLDV.1.1` |
@@ -20,7 +20,7 @@
 | Plain HLG to SDR | `CB1-HLGSDR.1.0` |
 | Plain HLG to Dolby Vision Rendering | `CB1-HLGDVR.1.0` |
 | SDR to HDR10 Rendering | `CB1-SDRHDR10.1.0` |
-| SDR to Dolby Vision Rendering | `CB1-SDRDVR.1.0` |
+| SDR to Dolby Vision Rendering | `CB1-SDRDVR.1.1` |
 
 Both SDR conversions decode the source matrix, range and transfer before mapping
 linear color to BT.2020. Their shared fixed curve maps a neutral 90% BT.1886
@@ -29,10 +29,10 @@ signal to 203 cd/m². The highlight roll-up reaches 1000 cd/m² for HDR10 or
 linear RGB ratios when a channel reaches the ceiling. HDR10 reports the target
 peak and leaves content-light measurements unspecified.
 
-TV-led L1 carries minimum, maximum and arithmetic mean of the largest PQ-encoded
-RGB component across every pixel of the converted source raster, including
-encoded bars. The reduction precedes scaling and GUI composition. L3 uses
-neutral offsets. The transport identifies the converted frame by stream, picture,
+TV-led output uses fixed L1 guidance for SDR conversion: black, a 100 cd/m²
+reference level and the 600 cd/m² ceiling. Picture statistics are still
+measured across the source raster before scaling and GUI composition. L3
+uses neutral offsets. The transport identifies the converted frame by stream, picture,
 revision and timestamp. These circuits generate no creative trims.
 
 Identifiers are defined in `src/cb1_circuit.c`. A circuit revision changes when
