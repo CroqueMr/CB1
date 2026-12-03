@@ -184,7 +184,9 @@ bool dvbridge_reference_map(struct dvbridge_color *out, struct pl_color_space *n
     if (!l1 || l1->l1.max_pq > 4095 ||
          l1->l1.min_pq > l1->l1.avg_pq || l1->l1.avg_pq > l1->l1.max_pq)
         return false;
-    if (l6) {
+    /* Both zero means the optional static mastering range is unspecified.
+     * Retain the validated RPU source range, as for an absent Level 6. */
+    if (l6 && (l6->l6.min_luminance || l6->l6.max_luminance)) {
         float minimum = l6->l6.min_luminance / 10000.0f;
         if (!l6->l6.max_luminance || l6->l6.max_luminance > 10000 || minimum >= l6->l6.max_luminance)
             return false;
