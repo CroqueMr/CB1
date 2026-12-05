@@ -42,11 +42,28 @@ int main(void)
     }
     av_dovi_get_ext(m,2)->l8.trim_power++;
     assert(!dvbridge_creative_enhanced_source(&source,m,bytes,&p));
+    struct dvbridge_creative_plan plan;
+    struct dvbridge_policy adaptive=p;adaptive.adaptive=DVBRIDGE_ADAPTIVE_B_FP16;
+    assert(!dvbridge_creative_prepare_enhanced(&plan,&source,m,bytes,&adaptive));
     *av_dovi_get_ext(m,2)=trim(10,27); /* Known P3 target cannot masquerade as BT.2020. */
     assert(dvbridge_creative_enhanced_source(&source,m,bytes,&p) && source.count==0);
     struct cb1_dv_enhanced_source guided;
     assert(dvbridge_creative_enhanced_source_b(&guided,m,bytes,&p) && guided.count==1 && guided.family==8);
     assert(guided.analysis[1]==3064 && "L3 is applied once in B too");
+    assert(dvbridge_creative_prepare_enhanced(&plan,&source,m,bytes,&adaptive));
+    assert(plan.policy.tv.gamut==DVBRIDGE_GAMUT_BT2020 && plan.l3_present);
+    assert(source.family==8 && source.count==1 && source.analysis[1]==3064);
+    assert(source.anchors[0].target.max_pq==guided.anchors[0].target.max_pq);
+    assert(dvbridge_creative_prepare_enhanced(&plan,&source,m,bytes,&p) && source.count==0);
+    *av_dovi_get_ext(m,3)=trim(10,28);
+    adaptive.tv.gamut=DVBRIDGE_GAMUT_BT709;
+    assert(dvbridge_creative_prepare_enhanced(&plan,&source,m,bytes,&adaptive));
+    assert(plan.policy.tv.gamut==DVBRIDGE_GAMUT_BT709);
+    assert(source.family==8 && source.count==1 && source.anchors[0].target.display_index==27);
+    adaptive.tv.gamut=DVBRIDGE_GAMUT_BT2020;
+    assert(dvbridge_creative_prepare_enhanced(&plan,&source,m,bytes,&adaptive));
+    assert(source.family==8 && source.anchors[0].target.display_index==28);
+    *av_dovi_get_ext(m,3)=trim(10,250);
     p.tv.gamut=DVBRIDGE_GAMUT_P3_D65;
     assert(dvbridge_creative_enhanced_source(&source,m,bytes,&p) && source.count==1);
     *av_dovi_get_ext(m,2)=trim(10,20);
@@ -62,6 +79,9 @@ int main(void)
         .trim_saturation_gain=2048,.ms_weight=-1}};
     assert(dvbridge_creative_enhanced_source(&source,m,bytes,&p) && source.count==1 && source.family==2);
     struct cb1_dv_enhanced_source l2=source;
+    assert(dvbridge_creative_prepare_enhanced(&plan,&source,m,bytes,&adaptive));
+    assert(source.family==2 && source.count==1 && source.analysis[1]==3000);
+    assert(!(plan.preserved_levels&(1u<<8)) && plan.policy.tv.gamut==DVBRIDGE_GAMUT_BT2020);
     const enum dvbridge_gamut gamuts[]={DVBRIDGE_GAMUT_P3_D65,DVBRIDGE_GAMUT_BT709};
     for(unsigned i=0;i<2;i++){
         p.tv.gamut=gamuts[i];

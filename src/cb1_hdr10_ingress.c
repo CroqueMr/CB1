@@ -5,6 +5,9 @@
 #include <libplacebo/dispatch.h>
 #include <libplacebo/shaders/custom.h>
 #include <libplacebo/shaders/sampling.h>
+#if defined(DVBRIDGE_DESKTOP_GL)
+#include "dvbridge_gl_api.h"
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +16,7 @@
  * 13 fractional bits and a 255/256 RGB scale. These are analysis conventions,
  * not display adjustments. Source: libswscale/yuv2rgb.c and output.c. */
 static const char header[]=CB1_HDR10_SOURCE_GLSL;
+static const char all_channels[]=CB1_HDR10_SOURCE_CHANNELS("gb");
 
 struct cb1_hdr10_ingress {
     pl_gpu gpu;pl_dispatch dispatch;pl_tex texture, horizontal, small, filters[4], preview[18];pl_fmt format;
@@ -22,7 +26,12 @@ struct cb1_hdr10_ingress {
 
 struct cb1_hdr10_ingress *cb1_hdr10_ingress_create(pl_gpu gpu)
 {
+#if defined(DVBRIDGE_DESKTOP_GL)
+    pl_opengl gl=gpu?pl_opengl_get(gpu):NULL;
+    if (!gl || !dvbridge_gl_glsl_es(gl,300)) return NULL;
+#else
     if (!gpu || !gpu->glsl.gles || gpu->glsl.version<300) return NULL;
+#endif
     pl_fmt format=pl_find_fmt(gpu,PL_FMT_UNORM,4,16,16,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
     if (!format) return NULL;
     struct cb1_hdr10_ingress *ctx=calloc(1,sizeof(*ctx));if (!ctx)return NULL;
@@ -45,6 +54,7 @@ enum cb1_ai_status cb1_hdr10_ingress_validate(const struct pl_frame *source)
 {
     if (!source)return CB1_AI_INVALID;
     const struct pl_bit_encoding bits=source->repr.bits;
+    const bool single=source->num_planes==1;
     const bool hlg8=source->color.transfer==PL_COLOR_TRC_HLG &&
         bits.sample_depth==8 && bits.color_depth==8 && bits.bit_shift==0;
     const bool high_depth=bits.sample_depth==16 && (bits.color_depth==10 || bits.color_depth==12) &&
@@ -52,9 +62,9 @@ enum cb1_ai_status cb1_hdr10_ingress_validate(const struct pl_frame *source)
     if ((source->color.transfer!=PL_COLOR_TRC_PQ && source->color.transfer!=PL_COLOR_TRC_HLG) || source->color.primaries!=PL_COLOR_PRIM_BT_2020 ||
         source->repr.sys!=PL_COLOR_SYSTEM_BT_2020_NC || source->repr.levels!=PL_COLOR_LEVELS_LIMITED ||
         source->enhancement_layer || source->repr.dovi || source->num_overlays || source->profile.len || source->icc || source->lut ||
-        (source->num_planes!=2 && source->num_planes!=3) || (!high_depth && !hlg8))
+        (!single && source->num_planes!=2 && source->num_planes!=3) || (!high_depth && !hlg8))
         return CB1_AI_INCOMPATIBLE;
-    pl_tex y=source->planes[0].texture,u=source->planes[1].texture;
+    pl_tex y=source->planes[0].texture,u=source->num_planes==1?y:source->planes[1].texture;
     if (!y || !u)return CB1_AI_INVALID;
     const int width=y->params.w,height=y->params.h;
     unsigned sub=u->params.w==width/2 && u->params.h==height/2,packed=source->num_planes==2;
@@ -67,6 +77,18 @@ enum cb1_ai_status cb1_hdr10_ingress_validate(const struct pl_frame *source)
         (sub && (((int)crop.x0|(int)crop.y0|(int)crop.x1|(int)crop.y1|width|height)&1)) ||
         (!sub && (u->params.w!=width || u->params.h!=height)))
         return CB1_AI_INCOMPATIBLE;
+    if(single){
+        const struct pl_plane *p=&source->planes[0];
+        const pl_fmt f=y->params.format;
+        return source->color.transfer==PL_COLOR_TRC_PQ && !source->rotation &&
+            !crop.x0 && !crop.y0 && crop.x1==width && crop.y1==height &&
+            bits.sample_depth==16 && bits.color_depth==12 && bits.bit_shift==4 &&
+            !p->flipped && !p->shift_x && !p->shift_y && !y->params.d && y->params.sampleable &&
+            p->components==3 && !p->component_mapping[0] && p->component_mapping[1]==1 &&
+            p->component_mapping[2]==2 && f->type==PL_FMT_UNORM && f->num_components==4 &&
+            f->component_depth[0]==16 && f->component_depth[1]==16 && f->component_depth[2]==16 ?
+            CB1_AI_READY:CB1_AI_INCOMPATIBLE;
+    }
     for (int i=0; i<source->num_planes; ++i) {
         const struct pl_plane *p=&source->planes[i];
         if (!p->texture || p->texture->params.d || !p->texture->params.sampleable || p->flipped ||
@@ -86,9 +108,9 @@ enum cb1_ai_status cb1_hdr10_ingress_validate(const struct pl_frame *source)
 bool cb1_hdr10_ingress_source_shader(pl_shader shader,const struct pl_frame *source)
 {
     if (!shader || cb1_hdr10_ingress_validate(source)!=CB1_AI_READY || source->color.transfer!=PL_COLOR_TRC_PQ)return false;
-    pl_tex y=source->planes[0].texture,u=source->planes[1].texture;
+    pl_tex y=source->planes[0].texture,u=source->num_planes==1?y:source->planes[1].texture;
     unsigned sub=u->params.w==y->params.w/2 && u->params.h==y->params.h/2;
-    unsigned packed=source->num_planes==2,h=(unsigned)(source->crop.y1-source->crop.y0);
+    unsigned packed=source->num_planes<=2,h=(unsigned)(source->crop.y1-source->crop.y0);
     int origin[2]={(int)source->crop.x0,(int)source->crop.y0};
     int depth_shift=source->repr.bits.color_depth-8,bit_shift=source->repr.bits.bit_shift;
     struct pl_shader_desc descriptors[]={
@@ -102,10 +124,10 @@ bool cb1_hdr10_ingress_source_shader(pl_shader shader,const struct pl_frame *sou
         {.var=pl_var_int("depth_shift"),.data=&depth_shift,.dynamic=true},
         {.var=pl_var_int("bit_shift"),.data=&bit_shift,.dynamic=true},
         {.var={.name="origin",.type=PL_VAR_SINT,.dim_v=2,.dim_m=1,.dim_a=1},.data=origin,.dynamic=true}};
-    char source_header[sizeof(header)+64];
-    snprintf(source_header,sizeof(source_header),"%s%s",packed?"#define V_input U_input\n":"",header);
+    char source_header[sizeof(header)+96];
+    snprintf(source_header,sizeof(source_header),"%s%s",source->num_planes==1?"#define U_input Y_input\n#define V_input Y_input\n":packed?"#define V_input U_input\n":"",source->num_planes==1?all_channels:header);
     return pl_shader_custom(shader,&(struct pl_custom_shader){.header=source_header,
-        .output=PL_SHADER_SIG_NONE,.descriptors=descriptors,.num_descriptors=packed?2:3,
+        .output=PL_SHADER_SIG_NONE,.descriptors=descriptors,.num_descriptors=source->num_planes==1?1:packed?2:3,
         .variables=variables,.num_variables=6});
 }
 
@@ -237,21 +259,22 @@ enum cb1_ai_status cb1_hdr10_ingress_small(struct cb1_hdr10_ingress *ctx,
     if(source->color.transfer==PL_COLOR_TRC_HLG)return hlg_small(ctx,source,out);
     int width=(int)(source->crop.x1-source->crop.x0),height=(int)(source->crop.y1-source->crop.y0);
     int origin[2]={(int)source->crop.x0,(int)source->crop.y0};
-    unsigned sub=source->planes[1].texture->params.w==source->planes[0].texture->params.w/2,
-        packed=source->num_planes==2,h=(unsigned)height;
+    unsigned sub=source->num_planes>1 && source->planes[1].texture->params.w==source->planes[0].texture->params.w/2,
+        packed=source->num_planes<=2,h=(unsigned)height;
     if(!filters_prepare(ctx,width,height,sub))return CB1_AI_INCOMPATIBLE;
     pl_fmt fmt=pl_find_fmt(ctx->gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
     if(!fmt || !pl_tex_recreate(ctx->gpu,&ctx->horizontal,pl_tex_params(.w=128,.h=height,.format=fmt,.sampleable=true,.renderable=true)) ||
         !pl_tex_recreate(ctx->gpu,&ctx->small,pl_tex_params(.w=128,.h=72,.format=fmt,.sampleable=true,.renderable=true)))return CB1_AI_INCOMPATIBLE;
     struct pl_shader_desc descriptors[8];const char *names[]={"Y_input","U_input","V_input","HY","HC","VY","VC","intermediate"};
-    pl_tex textures[]={source->planes[0].texture,source->planes[1].texture,packed?source->planes[1].texture:source->planes[2].texture,
+    pl_tex u=source->num_planes==1?source->planes[0].texture:source->planes[1].texture;
+    pl_tex textures[]={source->planes[0].texture,u,packed?u:source->planes[2].texture,
         ctx->filters[0],ctx->filters[1],ctx->filters[2],ctx->filters[3],ctx->horizontal};
     for(unsigned i=0;i<8;++i)descriptors[i]=(struct pl_shader_desc){.desc={.name=names[i],.type=PL_DESC_SAMPLED_TEX},
         .binding={.object=textures[i],.sample_mode=PL_TEX_SAMPLE_NEAREST}};
     unsigned descriptor_count=8;
-    if(packed){for(unsigned i=2;i<7;++i)descriptors[i]=descriptors[i+1];descriptor_count=7;}
-    char source_header[sizeof(header)+64];
-    snprintf(source_header,sizeof(source_header),"%s%s",packed?"#define V_input U_input\n":"",header);
+    if(source->num_planes==1){for(unsigned i=1;i<6;++i)descriptors[i]=descriptors[i+2];descriptor_count=6;} else if(packed){for(unsigned i=2;i<7;++i)descriptors[i]=descriptors[i+1];descriptor_count=7;}
+    char source_header[sizeof(header)+96];
+    snprintf(source_header,sizeof(source_header),"%s%s",source->num_planes==1?"#define U_input Y_input\n#define V_input Y_input\n":packed?"#define V_input U_input\n":"",source->num_planes==1?all_channels:header);
     int depth_shift=source->repr.bits.color_depth-8,bit_shift=source->repr.bits.bit_shift;
     struct pl_shader_var variables[]={
         {.var=pl_var_uint("subsampled"),.data=&sub,.dynamic=true},
@@ -289,7 +312,8 @@ enum cb1_ai_status cb1_hdr10_ingress_preview_u16(struct cb1_hdr10_ingress *ctx,
     enum cb1_ai_status status=cb1_hdr10_ingress_validate(source);
     if (status!=CB1_AI_READY) return status;
     if(source->color.transfer==PL_COLOR_TRC_HLG)return hlg_small(ctx,source,out);
-    bool sub=source->planes[1].texture->params.w==source->planes[0].texture->params.w/2;
+    bool single=source->num_planes==1;
+    bool sub=!single && source->planes[1].texture->params.w==source->planes[0].texture->params.w/2;
     bool packed=source->num_planes==2;
     /* Avoid bilinear footprints outside a crop when a source plane is enlarged. */
     if (source->crop.x1-source->crop.x0<128 || source->crop.y1-source->crop.y0<(sub?144:72))
@@ -298,7 +322,7 @@ enum cb1_ai_status cb1_hdr10_ingress_preview_u16(struct cb1_hdr10_ingress *ctx,
     for (int p=0; p<source->num_planes; ++p) {
         pl_tex input=source->planes[p].texture;
         if (!(input->params.format->caps & PL_FMT_CAP_LINEAR)) return CB1_AI_INCOMPATIBLE;
-        pl_fmt fmt=pl_find_fmt(ctx->gpu,PL_FMT_UNORM,p==1 && packed?2:1,16,16,
+        pl_fmt fmt=pl_find_fmt(ctx->gpu,PL_FMT_UNORM,single?4:p==1 && packed?2:1,16,16,
             PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_LINEAR);
         if (!fmt) return CB1_AI_INCOMPATIBLE;
         int divisor=p && sub?2:1;
@@ -370,12 +394,13 @@ enum cb1_ai_status cb1_hdr10_ingress_preview_u16(struct cb1_hdr10_ingress *ctx,
         {.var=pl_var_uint("packed"),.data=&uv_packed,.dynamic=true}};
     pl_shader shader=pl_dispatch_begin(ctx->dispatch);
     bool ok=pl_shader_custom(shader,&(struct pl_custom_shader){.output=PL_SHADER_SIG_COLOR,
-        .prelude=packed?"#define V_small U_small\n":NULL,
-        .descriptors=descriptors,.num_descriptors=packed?2:3,.variables=variables,.num_variables=4,
+        .prelude=single?"#define CB1_PREVIEW_UV texelFetch(Y_small,q,0).gb\n":packed?"#define V_small U_small\n":NULL,
+        .descriptors=descriptors,.num_descriptors=single?1:packed?2:3,.variables=variables,.num_variables=4,
         .body="ivec2 p=ivec2(gl_FragCoord.xy),q=ivec2(p.x/divisor,p.y);"
               "float scale=65535.0/float(1<<bit_shift);"
               "float y=texelFetch(Y_small,p,0).r*scale-16.0*float(1<<depth_shift);"
-              "vec2 uv=vec2(texelFetch(U_small,q,0).r,packed!=0u?texelFetch(U_small,q,0).g:texelFetch(V_small,q,0).r)*scale"
+              "\n#ifndef CB1_PREVIEW_UV\n#define CB1_PREVIEW_UV vec2(texelFetch(U_small,q,0).r,packed!=0u?texelFetch(U_small,q,0).g:texelFetch(V_small,q,0).r)\n#endif\n"
+              "vec2 uv=CB1_PREVIEW_UV*scale"
               "-vec2(128.0*float(1<<depth_shift));"
               "vec3 rgb=vec3(y*9539.0+uv.y*13752.0,y*9539.0-uv.x*1535.0-uv.y*5328.0,y*9539.0+uv.x*17545.0);"
               "rgb=clamp(rgb/(float(1<<(depth_shift+5))*65535.0),vec3(0),vec3(1));"

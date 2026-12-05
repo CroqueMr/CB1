@@ -84,6 +84,35 @@ static void luminance_patterns(pl_gpu gpu,struct cb1_hdr10plus_analysis *ctx)
     free(pixels);
 }
 
+static void uniform_pq(pl_gpu gpu,struct cb1_hdr10plus_analysis *ctx)
+{
+    enum {W=1024,H=4};
+    float pixels[W*H*4];
+    /* The sum of one row crosses 32 bits in 1/1024-nit units. */
+    for(unsigned i=0;i<W*H;i++){
+        pixels[4*i]=pixels[4*i+1]=pixels[4*i+2]=927.0f/1023.0f;
+        pixels[4*i+3]=1;
+    }
+    pl_tex t=reference_texture(gpu,W,H,pixels);
+    for(unsigned version=0;version<=1;version++){
+        struct dvbridge_identity id={102,version+1,1};
+        assert(cb1_hdr10plus_analysis_submit(ctx,t,(pl_rect2d){0,0,W,H},id,version)==CB1_HDR10PLUS_ANALYSIS_PENDING);
+        struct cb1_hdr10plus_statistics s=result(ctx,id);
+        assert(s.count==W*H && s.maxscl[0]>4096 && s.average_maxrgb==s.maxscl[0]);
+        AVDynamicHDRPlus m;
+        assert(cb1_hdr10plus_describe_for_version(&m,&s,992,version));
+    }
+    pl_tex_destroy(gpu,&t);
+    pixels[0]=NAN;
+    t=reference_texture(gpu,W,H,pixels);
+    struct dvbridge_identity id={102,3,1};
+    struct cb1_hdr10plus_statistics untouched={.count=42};
+    assert(cb1_hdr10plus_analysis_submit(ctx,t,(pl_rect2d){0,0,W,H},id,1)==CB1_HDR10PLUS_ANALYSIS_PENDING);
+    glFinish();
+    assert(cb1_hdr10plus_analysis_poll(ctx,id,&untouched)==CB1_HDR10PLUS_ANALYSIS_INVALID && untouched.count==42);
+    pl_tex_destroy(gpu,&t);
+}
+
 static void reconstructed(struct reference_gpu *gpu,struct cb1_hdr10plus_analysis *analysis)
 {
     enum {W=32,H=32};
@@ -95,6 +124,7 @@ static void reconstructed(struct reference_gpu *gpu,struct cb1_hdr10plus_analysi
     pl_tex bl=reference_texture(gpu->gl->gpu,W,H,input);
     pl_tex el=reference_texture(gpu->gl->gpu,W,H,residual);
     struct pl_frame frame=reference_frame(bl,W,H),enhancement=reference_frame(el,W,H);
+    enhancement.repr.bits=(struct pl_bit_encoding){.sample_depth=10,.color_depth=10};
     struct dvbridge_renderer *r=dvbridge_renderer_create(gpu->gl->gpu);assert(r);
     size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
     m->num_ext_blocks=1;
@@ -108,7 +138,7 @@ static void reconstructed(struct reference_gpu *gpu,struct cb1_hdr10plus_analysi
             AVDOVIDataMapping *mapping=av_dovi_get_mapping(m);
             mapping->nlq_method_idc=AV_DOVI_NLQ_LINEAR_DZ;
             for(unsigned c=0;c<3;c++)mapping->nlq[c]=(AVDOVINLQParams){
-                .nlq_offset=512,.linear_deadzone_slope=4096,.vdr_in_max=1023*4096};
+                .nlq_offset=512,.linear_deadzone_slope=1,.vdr_in_max=131072};
         }
         if(mode==2){
             AVDOVIRpuDataHeader *h=av_dovi_get_header(m);
@@ -138,7 +168,60 @@ static void reconstructed(struct reference_gpu *gpu,struct cb1_hdr10plus_analysi
         assert(cb1_dv_hdr10plus_metadata(&plus,&report,m,bytes,&stats));
         assert(cb1_hdr10plus_vsif(packet,&plus,false,true)==CB1_HDR10PLUS_OK);
         reference_read(gpu->gl->gpu,rgb,0,0,W,H,after);
-        assert(!memcmp(before,after,sizeof(before)) && !memcmp(saved,m,bytes));av_free(saved);
+        assert(!memcmp(before,after,sizeof(before)) && !memcmp(saved,m,bytes));
+
+        // Same reconstructed BL/FEL/P5 picture owner used by the private
+        // regraded HDR10+ route. New stats must describe its modified RGB,
+        // not the raw picture or the source L1 copied to the old VSIF.
+        struct dvbridge_curve_config profile={.source_hdr=true,.output_hdr10=true,
+            .target_nits=10000,.sdr_white_nits=203,.revision=2,
+            .profile_id=3,.profile_revision=1,
+            .processing={.profile_id=3,.profile_revision=1,
+                .mask=PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_EXPOSURE)}};
+        profile.processing.values[PL_CB1_TWEAK_EXPOSURE]=1;
+        assert(dvbridge_render_hdr10plus_rgb_curve(r,&frame,m,bytes,mode,mode,geometry,&profile));
+        rgb=dvbridge_render_texture(r);assert(rgb);
+        reference_read(gpu->gl->gpu,rgb,0,0,W,H,after);
+        assert(memcmp(before,after,sizeof before));
+        ++id.revision;
+        assert(cb1_hdr10plus_analysis_submit(analysis,rgb,(pl_rect2d){0,0,W,H},id,1)==CB1_HDR10PLUS_ANALYSIS_PENDING);
+        struct cb1_hdr10plus_statistics processed=result(analysis,id);
+        double corrected=0;
+        for (unsigned i=0;i<W*H;++i)
+            corrected+=nits(fmax(after[4*i],fmax(after[4*i+1],after[4*i+2])));
+        assert(processed.count==W*H && fabs(processed.average_maxrgb-corrected/(W*H))<.1);
+        assert(fabs(processed.average_maxrgb/stats.average_maxrgb-2)<.02);
+        fprintf(stderr,"DV-to-HDR10+ source=%s: maxRGB %.3f => %.3f nits\n",
+            mode==0?"BL":mode==1?"FEL":"P5",stats.average_maxrgb,processed.average_maxrgb);
+        AVDynamicHDRPlus reanalyzed;
+        assert(cb1_hdr10plus_describe_for_version(&reanalyzed,&processed,992,1));
+        reanalyzed.targeted_system_display_maximum_luminance=(AVRational){0,1};
+        assert(!reanalyzed.params[0].tone_mapping_flag);
+        assert(cb1_hdr10plus_vsif(packet,&reanalyzed,false,true)==CB1_HDR10PLUS_OK);
+        assert(!memcmp(saved,m,bytes));
+        profile.processing.mask=0;
+        ++profile.processing.profile_revision;
+        ++profile.profile_revision;
+        profile.processing.quick=(struct pl_cb1_quick_tone){.white_nits=203,.peak_nits=10000,
+            .shadow_end_nits=203,.shadow_strength=.8,.highlight_start_nits=203,.highlight_strength=.6,.domain_nits=10000};
+        assert(dvbridge_render_hdr10plus_rgb_curve(r,&frame,m,bytes,mode,mode,geometry,&profile));
+        rgb=dvbridge_render_texture(r);assert(rgb);
+        reference_read(gpu->gl->gpu,rgb,0,0,W,H,after);
+        assert(memcmp(before,after,sizeof before));
+        ++id.revision;
+        assert(cb1_hdr10plus_analysis_submit(analysis,rgb,(pl_rect2d){0,0,W,H},id,1)==CB1_HDR10PLUS_ANALYSIS_PENDING);
+        processed=result(analysis,id);
+        corrected=0;
+        for (unsigned i=0;i<W*H;++i)
+            corrected+=nits(fmax(after[4*i],fmax(after[4*i+1],after[4*i+2])));
+        assert(processed.count==W*H && fabs(processed.average_maxrgb-corrected/(W*H))<.1);
+        assert(!memcmp(saved,m,bytes));
+        // Restore the original cinema recipe byte-exactly when no profile.
+        assert(dvbridge_render_rgb(r,&frame,m,bytes,mode,mode,geometry));
+        rgb=dvbridge_render_texture(r);assert(rgb);
+        reference_read(gpu->gl->gpu,rgb,0,0,W,H,after);
+        assert(!memcmp(before,after,sizeof before));
+        av_free(saved);
     }
     dvbridge_renderer_destroy(r);av_free(m);
     pl_tex_destroy(gpu->gl->gpu,&bl);pl_tex_destroy(gpu->gl->gpu,&el);
@@ -237,6 +320,7 @@ int main(void)
     float after[66*34*4];reference_read(gpu.gl->gpu,t,0,0,66,34,after);
     assert(!memcmp(after,pixels,sizeof(after)));
     pl_tex_destroy(gpu.gl->gpu,&t);
+    uniform_pq(gpu.gl->gpu,ctx);
     luminance_patterns(gpu.gl->gpu,ctx);
     reconstructed(&gpu,ctx);
     cb1_hdr10plus_analysis_destroy(&ctx);reference_gpu_destroy(&gpu);

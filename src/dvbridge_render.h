@@ -24,10 +24,17 @@ bool dvbridge_renderer_supports_sdr_expansion(struct dvbridge_renderer *renderer
 enum cb1_ai_status dvbridge_prepare_sdr_expansion(struct dvbridge_renderer *renderer,
     const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
     bool dolby_vision, struct pl_frame *pq, struct cb1_ai_result *description);
+enum cb1_ai_status dvbridge_prepare_sdr_expansion_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
+    bool dolby_vision, struct pl_frame *pq, struct cb1_ai_result *description,
+    const struct dvbridge_curve_config *profile);
 /* Compose-ready HDR10. Full-raster identity writes straight into the PQ GUI backing. */
 bool dvbridge_render_sdr_hdr10(struct dvbridge_renderer *renderer, const struct dvbridge_policy *policy,
     const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
     struct dvbridge_geometry geometry);
+bool dvbridge_render_sdr_hdr10_curve(struct dvbridge_renderer *renderer, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
+    struct dvbridge_geometry geometry, const struct dvbridge_curve_config *profile);
 /* Fit the matching prepared HDR10 picture for existing resolve/commit calls. */
 bool dvbridge_render_expanded_hdr10(struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *policy, const struct dvbridge_identity *id,
@@ -60,6 +67,12 @@ enum cb1_master_status dvbridge_render_master_reference(struct dvbridge_renderer
     const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
     struct dvbridge_geometry geometry,pl_tex target,bool flip_y,
     const struct dvbridge_native_overlay *overlay);
+enum cb1_master_status dvbridge_render_reference_compact(struct dvbridge_renderer *renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
+    struct dvbridge_geometry geometry,pl_tex target,bool flip_y,
+    const struct dvbridge_native_overlay *overlay);
+void dvbridge_renderer_set_reference_el_source(struct dvbridge_renderer *renderer,
+    const struct cb1_master_el_source *el);
 /* Offline source-size RGBA32F. RGB is linear in the target gamut, with
  * 1.0 at policy->tv.peak_nits. L5 masks the source raster without changing
  * its size or placement. Pixels and applied metadata are usable only on
@@ -82,6 +95,20 @@ enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer 
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex scratch,pl_buf host,struct dvbridge_creative_plan *applied,
     unsigned active_rows[2]);
+/* Optional HDR luminance correction after creative trims, still before HDMI
+ * encoding and Kodi GUI composition. Requires an admitted EDID target. */
+enum cb1_master_status dvbridge_render_player_led_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex target,struct dvbridge_creative_plan *applied,
+    const struct dvbridge_curve_config *curve);
+enum cb1_master_status dvbridge_render_player_led_gui_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex target,const struct dvbridge_native_overlay *gui,
+    struct dvbridge_creative_plan *applied,const struct dvbridge_curve_config *curve);
+enum cb1_master_status dvbridge_render_player_led_host_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex scratch,pl_buf host,struct dvbridge_creative_plan *applied,
+    unsigned active_rows[2],const struct dvbridge_curve_config *curve);
 /* Fit the linear movie into the final raster, returning source on identity.
  * The caller owns the optional fitted texture. */
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *renderer, pl_tex source,
@@ -185,6 +212,12 @@ struct dvbridge_hdr10_policy_output {
 };
 struct dvbridge_renderer *dvbridge_renderer_create(pl_gpu gpu);
 void dvbridge_renderer_destroy(struct dvbridge_renderer *renderer);
+void dvbridge_renderer_begin_studio_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id);
+void dvbridge_renderer_begin_studio_peak_for_domain(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, bool source);
+bool dvbridge_renderer_read_studio_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id, float *nits);
+bool dvbridge_renderer_read_studio_source_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id, float *nits);
+bool dvbridge_renderer_read_studio_output_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id, float *nits);
 void dvbridge_renderer_reset(struct dvbridge_renderer *renderer);
 #define CB1_OPTIMIZED_DV_API 1
 /* Select the next picture's DV composition. Default false; HDR10 is unchanged. */
@@ -214,6 +247,9 @@ bool dvbridge_renderer_supports_mode(struct dvbridge_renderer *renderer, enum dv
 bool dvbridge_renderer_supports_hdr10_ai(struct dvbridge_renderer *renderer, enum dvbridge_mode mode);
 
 /* Produces an intermediate PQ RGB image, not a scanout-ready DV frame. */
+bool dvbridge_render_hdr10plus_rgb_curve(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts, struct dvbridge_geometry geometry,
+    const struct dvbridge_curve_config *config);
 bool dvbridge_render_rgb(struct dvbridge_renderer *renderer, const struct pl_frame *source,
                         const void *metadata, size_t bytes, double pts, double el_pts,
                         struct dvbridge_geometry geometry);
@@ -260,6 +296,51 @@ bool dvbridge_render_hdr10_policy_rgb(struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *policy, const struct dvbridge_identity *identity,
     const struct pl_frame *source, const void *metadata, size_t bytes,
     double pts, double el_pts, struct dvbridge_geometry geometry);
+/* Draw original SDR/PQ video to the caller-owned final RGB surface. Kodi
+ * commits its identity only after this surface has actually been presented. */
+bool dvbridge_render_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_curve_config *config, const struct dvbridge_identity *identity,
+    const struct pl_frame *source, struct dvbridge_geometry geometry, pl_tex target,
+    bool flip_y, bool limited, unsigned bits);
+/* Apply an optional correction while retaining the selected circuit's policy. */
+bool dvbridge_render_circuit_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy, const struct dvbridge_curve_config *config,
+    const struct dvbridge_identity *identity, const struct pl_frame *source,
+    double pts, struct dvbridge_geometry geometry, pl_tex target,
+    bool flip_y, bool limited, unsigned bits);
+/* Optional curve in the calibrated Dolby Vision -> HDR10 recipe.
+ * Identity, target and input/output domains must match the active circuit. */
+bool dvbridge_render_hdr10_policy_rgb_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy, const struct dvbridge_identity *identity,
+    const struct pl_frame *source, const void *metadata, size_t bytes,
+    double pts, double el_pts, struct dvbridge_geometry geometry,
+    const struct dvbridge_curve_config *curve);
+bool dvbridge_render_hdr10_policy_direct_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy, const struct dvbridge_identity *identity,
+    const struct pl_frame *source, const void *metadata, size_t bytes,
+    double pts, double el_pts, struct dvbridge_geometry geometry,
+    pl_tex target, bool flip_y, bool limited, unsigned bits,
+    const struct dvbridge_curve_config *curve);
+/* Optional curve on Basic HDR10's fixed session target. */
+bool dvbridge_render_hdr10_rgb_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_hdr10_session *session, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry geometry, const struct dvbridge_curve_config *curve);
+bool dvbridge_render_hdr10_direct_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_hdr10_session *session, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry geometry, pl_tex target, bool flip_y, bool limited,
+    unsigned bits, const struct dvbridge_curve_config *curve);
+/* Sample neutral light with the SDR expansion mapping used by the renderer. */
+float dvbridge_sample_sdr_expansion(float source_nits, float target_nits);
+/* Sample neutral light with the default conversion's tone mapper and explicit
+ * source mastering and output reference luminance. */
+float dvbridge_sample_conversion(float source_nits, float source_peak,
+                                 float output_peak, float output_black,
+                                 float sdr_white, bool source_hdr);
+/* Sample the editor's fixed neutral-light reference, in nits. */
+float dvbridge_sample_luminance_curve(const struct dvbridge_curve_config *config,
+                                     float source_nits, bool adjusted);
 /* SDR shares the policy output/resolve/commit/cancel owner. Metadata absent:
  * original PQ HDR10/HDR10+; metadata present: original DV including required EL.
  * No HDR/DV output metadata is generated. Resolve accepts native 8..16-bit RGB. */
@@ -269,6 +350,14 @@ bool dvbridge_render_sdr_policy_rgb(struct dvbridge_renderer *renderer,
     double pts,double el_pts,struct dvbridge_geometry geometry);
 bool dvbridge_render_sdr_policy_resolve(struct dvbridge_renderer *renderer,
     pl_tex target,bool flip_y,bool limited,unsigned bits);
+/* Original HDR10/Dolby source, existing SDR target, optional final mapper curve. */
+bool dvbridge_render_sdr_policy_resolve_curve(struct dvbridge_renderer *renderer,
+    pl_tex target,bool flip_y,bool limited,unsigned bits,const struct dvbridge_curve_config *curve);
+bool dvbridge_render_sdr_policy_direct_curve(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,const struct dvbridge_identity *identity,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,struct dvbridge_geometry geometry,pl_tex target,
+    bool flip_y,bool limited,unsigned bits,const struct dvbridge_curve_config *curve);
 /* Read-only structural eligibility, not source provenance or retirement.
  * The native caller still owns the original-source binding and GPU lifetime. */
 bool dvbridge_render_sdr_policy_direct_eligible(const struct dvbridge_renderer *renderer,
@@ -296,6 +385,25 @@ void dvbridge_render_policy_cancel(struct dvbridge_renderer *renderer);
 bool dvbridge_render_policy_committed(const struct dvbridge_renderer *renderer,
     struct dvbridge_hdr10_policy_output *snapshot);
 
+/* TV-led personal regrade. A non-empty curve selects a new L1/L5 output.
+ * Input and enhancement textures must remain leased through GPU retirement. */
+bool dvbridge_renderer_supports_reference_curve(struct dvbridge_renderer *renderer);
+bool dvbridge_reference_curve_geometry_supported(enum dvbridge_mode mode, struct dvbridge_geometry geometry);
+bool dvbridge_reference_curve_mapping_supported(const void *metadata, size_t bytes,
+    const struct dvbridge_curve_config *curve);
+enum dvbridge_dv_policy_status dvbridge_render_dv_reference_curve_prepare(
+    struct dvbridge_renderer *renderer, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *identity, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry geometry, const struct dvbridge_curve_config *curve);
+/* Retry only an overlay-only rekey of the last directly presented film. */
+enum dvbridge_dv_policy_status dvbridge_render_dv_reference_curve_reuse(
+    struct dvbridge_renderer *renderer, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *identity, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry geometry, const struct dvbridge_curve_config *curve,
+    const struct dvbridge_identity *prior);
+void dvbridge_render_dv_reference_curve_forget(struct dvbridge_renderer *renderer);
 enum dvbridge_dv_policy_status dvbridge_render_dv_policy_prepare(
     struct dvbridge_renderer *renderer,const struct dvbridge_policy *policy,
     const struct dvbridge_identity *identity,const struct pl_frame *source,

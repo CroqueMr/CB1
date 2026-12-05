@@ -7,6 +7,16 @@
 extern "C" {
 #endif
 struct cb1_hdr10_ai;
+struct dvbridge_curve_config;
+struct cb1_hdr10_ai_curve;
+/* Single scratch on the caller's GL stream. Submit consumers before the next
+ * correction. The caller fences source imports and drains users before destroy.
+ * None/identity returns source and allocates nothing. NULL means refusal. */
+bool cb1_hdr10_ai_curve_identity(const struct dvbridge_curve_config *curve);
+const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scratch,
+    pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
+    const struct dvbridge_curve_config *curve);
+void cb1_hdr10_ai_curve_destroy(struct cb1_hdr10_ai_curve **scratch);
 enum cb1_source_description_flags {
     CB1_SOURCE_HDR10PLUS=1, CB1_SOURCE_SCENE_REFRESH=2, CB1_SOURCE_STATISTICS=4,
     CB1_SOURCE_SDR_EXPANDED=8
@@ -34,6 +44,12 @@ bool cb1_hdr10_ai_set_coalesced_bounds(struct cb1_hdr10_ai *ctx,bool enabled);
 /* Pending means retry the same identity; a NULL frame advances that accepted job. */
 enum cb1_ai_status cb1_hdr10_ai_submit(struct cb1_hdr10_ai *ctx,const struct pl_frame *frame,
     struct cb1_ai_identity id,double pts);
+/* Corrected generated-DV canonical raster only. The caller validates the source
+ * snapshot for this picture and compares it to the adjacent submitted snapshot.
+ * scene_start begins a calibrated span. The first guided picture starts one.
+ * Poll or use the ordinary NULL retry to collect an already accepted job. */
+enum cb1_ai_status cb1_hdr10_ai_submit_guided(struct cb1_hdr10_ai *ctx,const struct pl_frame *frame,
+    struct cb1_ai_identity id,double pts,bool scene_start);
 /* The player seals timestamp coverage only after submitting all preceding pictures. */
 enum cb1_ai_status cb1_hdr10_ai_advance(struct cb1_hdr10_ai *ctx,double pts);
 void cb1_hdr10_ai_end(struct cb1_hdr10_ai *ctx);

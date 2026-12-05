@@ -3,6 +3,7 @@
 #define DVBRIDGE_POLICY_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <libplacebo/cb1_processing.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -11,8 +12,13 @@ enum dvbridge_mode {
     DVBRIDGE_MODE_DISABLED, DVBRIDGE_MODE_STANDARD, DVBRIDGE_MODE_HDR10_BASIC,
     DVBRIDGE_MODE_HDR10_EXPERT, DVBRIDGE_MODE_ENHANCED_DV,
     DVBRIDGE_MODE_MASTER_REFERENCE = 5, DVBRIDGE_MODE_HDR10PLUS = 6,
-    DVBRIDGE_MODE_SDR = 7, DVBRIDGE_MODE_PLAYER_LED = 8, DVBRIDGE_MODE_COUNT
+    DVBRIDGE_MODE_SDR = 7, DVBRIDGE_MODE_PLAYER_LED = 8,
+    DVBRIDGE_MODE_REFERENCE_COMPACT = 9, DVBRIDGE_MODE_COUNT
 };
+static inline bool dvbridge_mode_native_reference(int mode)
+{
+    return mode==DVBRIDGE_MODE_MASTER_REFERENCE || mode==DVBRIDGE_MODE_REFERENCE_COMPACT;
+}
 enum dvbridge_panel { DVBRIDGE_PANEL_UNSET, DVBRIDGE_PANEL_OLED, DVBRIDGE_PANEL_LCD };
 enum dvbridge_gamut {
     DVBRIDGE_GAMUT_UNSET, DVBRIDGE_GAMUT_BT709, DVBRIDGE_GAMUT_P3_D65, DVBRIDGE_GAMUT_BT2020
@@ -53,6 +59,33 @@ struct dvbridge_policy {
     unsigned lldv_edid_version;
     double lldv_primaries[6];
 };
+/* Immutable original source -> display luminance in cd/m2. SDR source
+ * coordinates use 100 nits for white. An empty curve selects circuit default. */
+#define DVBRIDGE_CURVE_MAX_POINTS 16
+struct dvbridge_curve_point { float source_nits, output_nits; };
+struct dvbridge_curve_config {
+    uint64_t revision;
+    bool source_hdr, output_hdr10;
+    float target_nits, sdr_white_nits;
+    unsigned num_points;
+    struct dvbridge_curve_point points[DVBRIDGE_CURVE_MAX_POINTS];
+    float sdr_gamma, black_nits; /* Zero gamma selects 2.4. */
+    enum dvbridge_gamut gamut; /* Unset follows the selected circuit. */
+    uint64_t profile_id, profile_revision; /* Opaque presentation receipt; not used in rendering. */
+    struct pl_cb1_processing processing;
+    float processing_target_nits; /* Explicit creative mastering target; zero follows output target. */
+    bool conversion_preset; /* Owner of the conversion and its output target. */
+    struct pl_cb1_compressor compressor; /* Optional replacement for the HDR-to-SDR mapper. */
+    struct pl_cb1_hdr_mapping hdr_mapping; /* Authored peak is separate from the transport target. */
+};
+bool dvbridge_curve_validate(const struct dvbridge_curve_config *config);
+/* Render-time scalar guards; GPU cache validates LUT samples at revision changes. */
+bool dvbridge_curve_controls_validate(const struct dvbridge_curve_config *config);
+static inline bool dvbridge_curve_active(const struct dvbridge_curve_config *c)
+{
+    return c && (c->conversion_preset || c->hdr_mapping.target_peak || c->num_points || pl_cb1_processing_active(&c->processing));
+}
+
 struct dvbridge_identity { uint64_t stream, picture, revision; };
 enum dvbridge_policy_status {
     DVBRIDGE_POLICY_VALID, DVBRIDGE_POLICY_INVALID_VALUE, DVBRIDGE_POLICY_TV_PROFILE_REQUIRED

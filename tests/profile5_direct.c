@@ -53,6 +53,17 @@ static void metadata(void)
     assert(direct.size==control.size && !memcmp(direct.payload+64,control.payload+64,direct.size-64));
     assert(!memcmp(saved,m,bytes));
     assert(dvbridge_commit(ctx,p));dvbridge_candidate_destroy(p);
+    /* The same source can be packed as ordinary limited-range YCC. */
+    p=dvbridge_prepare_output(ctx,m,bytes,0,g,false,false);assert(p);
+    struct dvbridge_carrier_color color;
+    assert(!dvbridge_candidate_color(NULL,&color) && !dvbridge_candidate_color(p,NULL));
+    assert(dvbridge_candidate_color(p,&color));
+    assert(color.offset[0]==1.0f/16 && color.offset[1]==0.5f && color.offset[2]==0.5f);
+    for(int i=0;i<9;i++){
+        assert(color.nonlinear[i/3][i%3]==dvbridge_output_ycc[i]/8192.0f);
+        assert(color.linear[i/3][i%3]==dvbridge_output_lms[i]/16384.0f);
+    }
+    dvbridge_candidate_destroy(p);
     /* No retained IPT state after changing sources. */
     av_dovi_get_header(m)->vdr_rpu_profile=1;
     av_dovi_get_color(m)->signal_color_space=0;

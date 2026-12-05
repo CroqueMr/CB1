@@ -1,13 +1,91 @@
+add_executable(processing_pixels processing_pixels.c)
+target_link_libraries(processing_pixels PRIVATE dvbridge_core)
+target_compile_options(processing_pixels PRIVATE -UNDEBUG)
+add_test(NAME processing_pixels COMMAND processing_pixels)
+set_tests_properties(processing_pixels PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+add_executable(luminance_curve luminance_curve.c)
+target_link_libraries(luminance_curve PRIVATE dvbridge_core)
+target_link_options(luminance_curve PRIVATE "-Wl,--wrap=eglGetProcAddress"
+  "-Wl,--wrap=pl_render_image" "-Wl,--wrap=pl_render_image_cb1_curve")
+add_test(NAME luminance_curve COMMAND luminance_curve)
+set_tests_properties(luminance_curve PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(expert_curve expert_curve.c)
+target_link_libraries(expert_curve PRIVATE dvbridge_core)
+target_link_options(expert_curve PRIVATE "-Wl,--wrap=pl_render_image")
+add_test(NAME expert_curve COMMAND expert_curve)
+set_tests_properties(expert_curve PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(dv_sdr_curve dv_sdr_curve.c)
+target_link_libraries(dv_sdr_curve PRIVATE dvbridge_core)
+add_test(NAME dv_sdr_curve COMMAND dv_sdr_curve)
+set_tests_properties(dv_sdr_curve PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(managed_peak managed_peak.c)
+target_link_libraries(managed_peak PRIVATE dvbridge_core)
+target_compile_options(managed_peak PRIVATE -UNDEBUG)
+add_test(NAME managed_peak COMMAND managed_peak)
+set_tests_properties(managed_peak PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(dv_basic_curve dv_basic_curve.c)
+target_link_libraries(dv_basic_curve PRIVATE dvbridge_core)
+add_test(NAME dv_basic_curve COMMAND dv_basic_curve)
+set_tests_properties(dv_basic_curve PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(player_led_curve player_led_curve.c)
+target_link_libraries(player_led_curve PRIVATE dvbridge_core)
+add_test(NAME player_led_curve COMMAND player_led_curve)
+add_test(NAME player_led_curve_host COMMAND player_led_curve host)
+set_tests_properties(player_led_curve player_led_curve_host PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+option(CB1_CURVE_TESTS_ONLY "Build self-contained SDR/HDR curve tests" OFF)
+add_executable(sdr_expansion_processing sdr_expansion_processing.c)
+target_link_libraries(sdr_expansion_processing PRIVATE dvbridge_core)
+add_test(NAME sdr_expansion_processing COMMAND sdr_expansion_processing)
+set_tests_properties(sdr_expansion_processing PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(generated_processing generated_processing.c)
+target_link_libraries(generated_processing PRIVATE dvbridge_core)
+if(NOT CB1_ENABLE_HDR10_AI)
+  target_sources(generated_processing PRIVATE ../src/cb1_hdr10_ingress.c)
+  target_compile_options(generated_processing PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(generated_processing PRIVATE "-Wl,--gc-sections")
+endif()
+target_compile_options(generated_processing PRIVATE -UNDEBUG)
+add_test(NAME generated_processing COMMAND generated_processing)
+set_tests_properties(generated_processing PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(hdr10plus_analysis hdr10plus_analysis.c)
+target_link_libraries(hdr10plus_analysis PRIVATE dvbridge_core)
+target_compile_options(hdr10plus_analysis PRIVATE -UNDEBUG)
+target_link_options(hdr10plus_analysis PRIVATE "-Wl,--wrap=glClientWaitSync")
+add_test(NAME hdr10plus_analysis COMMAND hdr10plus_analysis)
+set_tests_properties(hdr10plus_analysis PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless;ASAN_OPTIONS=detect_leaks=1;UBSAN_OPTIONS=halt_on_error=1")
+add_executable(sdr_expansion sdr_expansion.c)
+target_link_options(sdr_expansion PRIVATE -Wl,--wrap=pl_render_image)
+target_compile_options(sdr_expansion PRIVATE -UNDEBUG)
+target_link_libraries(sdr_expansion PRIVATE dvbridge_core)
+add_test(NAME sdr_expansion COMMAND sdr_expansion)
+set_tests_properties(sdr_expansion PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+if(CB1_CURVE_TESTS_ONLY)
+  foreach(name policy presentation_transaction sdr_render sdr_direct_guards)
+    add_executable(${name} ${name}.c)
+    target_link_libraries(${name} PRIVATE dvbridge_core)
+    target_include_directories(${name} PRIVATE "${CMAKE_BINARY_DIR}/src")
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT
+      "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+  endforeach()
+  return()
+endif()
 add_executable(trim_contract trim_contract.c)
-foreach(name hdr10plus hdr10plus_curve dv_hdr10plus hdr10plus_analysis hdr10plus_dovi cmv40 hdr10_expert_plan hdr10_expert_continuity hdr10_expert_composition player_led_pack)
+foreach(name hdr10plus hdr10plus_curve dv_hdr10plus hdr10plus_dovi cmv40 hdr10_expert_plan hdr10_expert_continuity hdr10_expert_composition player_led_pack)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
   add_test(NAME ${name} COMMAND ${name})
 endforeach()
-target_link_options(hdr10plus_analysis PRIVATE "-Wl,--wrap=glClientWaitSync")
 target_link_options(player_led_pack PRIVATE "-Wl,--wrap=glDispatchCompute")
-set_tests_properties(hdr10plus_analysis PROPERTIES ENVIRONMENT
-  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless;ASAN_OPTIONS=detect_leaks=1;UBSAN_OPTIONS=halt_on_error=1")
 target_include_directories(trim_contract PRIVATE "${DVBRIDGE_SOURCE_DIR}")
 target_link_libraries(trim_contract PRIVATE m)
 add_test(NAME trim_contract COMMAND trim_contract)
@@ -91,6 +169,27 @@ foreach(mode standard hdr10 adaptive ai)
   set_tests_properties(resolution_${mode} resolution_${mode}_cropped resolution_${mode}_noquad
     PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
+add_test(NAME resolution_standard_noquad_flip COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_CROPPED=1 CB1_TEST_NO_QUAD=1 CB1_TEST_FLIP=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_noquad_pq_gui COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_CROPPED=1 CB1_TEST_NO_QUAD=1 CB1_TEST_OVERLAY_PQ=1 CB1_TEST_PAIR_GUI=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_noquad_source_gui COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_CROPPED=1 CB1_TEST_NO_QUAD=1 CB1_TEST_OVERLAY_PQ=1 CB1_TEST_PAIR_GUI=1 CB1_TEST_PAIR_SDR=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_equal_source_gui COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_FULL2160=1 CB1_TEST_OVERLAY_PQ=1 CB1_TEST_PAIR_GUI=1 CB1_TEST_PAIR_SDR=1
+  CB1_TEST_GUI_EQUAL=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_noquad_fel COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_CROPPED=1 CB1_TEST_NO_QUAD=1 CB1_TEST_PAIR_FEL=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_noquad_full_l5 COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_FULL2160=1 CB1_TEST_ODD_L5=1 CB1_TEST_NO_QUAD=1 CB1_TEST_FLIP=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_direct_placement COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_DIRECT_PLACEMENT=1 CB1_TEST_PLACED=1 CB1_TEST_FULL1080=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_direct_placement_l5_gui COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_DIRECT_PLACEMENT=1 CB1_TEST_PLACED=1 CB1_TEST_ODD_Y=1 CB1_TEST_ODD_L5=1 CB1_TEST_FLIP=1
+  CB1_TEST_OVERLAY_PQ=1 CB1_TEST_PAIR_GUI=1 CB1_TEST_PAIR_SDR=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+add_test(NAME resolution_standard_direct_placement_fel COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_DIRECT_PLACEMENT=1 CB1_TEST_PLACED=1 CB1_TEST_ODD_Y=1 CB1_TEST_FLIP=1 CB1_TEST_PAIR_FEL=1
+  "$<TARGET_FILE:resolution_contract>" --case standard)
 foreach(placement PLACED FULL1080 FLIP OVERLAY_PQ)
   add_test(NAME resolution_standard_${placement} COMMAND "${CMAKE_COMMAND}" -E env
     CB1_TEST_${placement}=1 "$<TARGET_FILE:resolution_contract>" --case standard)
@@ -112,7 +211,7 @@ target_link_options(master_reference PRIVATE -Wl,--wrap=pl_render_image_cb1_acti
 add_test(NAME master_reference_active_rows COMMAND master_reference --case rows --implementation master)
 add_test(NAME master_reference_subtitle_metadata COMMAND master_reference --case subtitle-metadata)
 add_test(NAME master_reference_paired_rows COMMAND master_reference --case paired --implementation master)
-foreach(mode current capabilities spatial reconstruction transport lifecycle resolutions placement)
+foreach(mode current capabilities spatial reconstruction transport lifecycle resolutions placement studio-peak studio-peak-scaled)
   if(mode STREQUAL "current")
     set(master_test master_current_stages)
   else()
@@ -424,12 +523,7 @@ target_link_libraries(hlg_reference PRIVATE dvbridge_core)
 add_test(NAME hlg_reference COMMAND hlg_reference "${CB1_L1L3_TEST_BUNDLE}")
 set_tests_properties(hlg_reference PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 endif()
-add_executable(sdr_expansion sdr_expansion.c)
-target_link_options(sdr_expansion PRIVATE -Wl,--wrap=pl_render_image)
-target_compile_options(sdr_expansion PRIVATE -UNDEBUG)
-target_link_libraries(sdr_expansion PRIVATE dvbridge_core)
-add_test(NAME sdr_expansion COMMAND sdr_expansion)
-set_tests_properties(sdr_expansion PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+
 
 enable_language(CXX)
 add_executable(placebo_header_cpp placebo_header_cpp.cpp)

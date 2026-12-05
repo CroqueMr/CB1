@@ -5,12 +5,6 @@
 int main(void)
 {
     struct reference_gpu g=reference_gpu_create();
-    GLint subgroup=0,stages=0,features=0;
-    if(pl_opengl_has_ext(g.gl,"GL_KHR_shader_subgroup")){
-        glGetIntegerv(0x9532,&subgroup);glGetIntegerv(0x9533,&stages);glGetIntegerv(0x9534,&features);
-    }
-    bool legacy=subgroup>=4 && subgroup<=128 && !(subgroup&(subgroup-1)) &&
-        (stages&GL_FRAGMENT_SHADER_BIT) && (features&0x81)==0x81;
     struct dvbridge_renderer *r=dvbridge_renderer_create(g.gl->gpu);assert(r);
     size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
     AVDOVIRpuDataHeader *h=av_dovi_get_header(m);
@@ -98,20 +92,20 @@ int main(void)
     }
     glDeleteFramebuffers(1,&fbo);
     source.planes[1].shift_y=-.5f;
-    bool ok=dvbridge_render_packed(r,&source,m,bytes,5,NAN,geo,out,false);assert(ok==legacy);
+    bool ok=dvbridge_render_packed(r,&source,m,bytes,5,NAN,geo,out,false);assert(ok);
     unsigned count;const uint32_t *packets;
     if(ok){packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
         assert(count && packets[5+61]==0);assert(dvbridge_render_commit(r));}
     source.planes[1].shift_y=0;
     h->vdr_rpu_profile=1;h->bl_video_full_range_flag=0;c->signal_color_space=0;
     c->ycc_to_rgb_offset[0]=(AVRational){1,16};
-    ok=dvbridge_render_packed(r,&source,m,bytes,6,NAN,geo,out,false);assert(ok==legacy);
+    ok=dvbridge_render_packed(r,&source,m,bytes,6,NAN,geo,out,false);assert(ok);
     if(ok){packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
         assert(count && packets[5+61]==0);assert(dvbridge_render_commit(r));}
     h->vdr_rpu_profile=0;h->bl_video_full_range_flag=1;c->signal_color_space=2;
     c->ycc_to_rgb_offset[0]=(AVRational){0,1};m->num_ext_blocks=2;
     *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=5,.l5={.left_offset=1,.right_offset=1}};
-    ok=dvbridge_render_packed(r,&source,m,bytes,7,NAN,geo,out,false);assert(ok==legacy);
+    ok=dvbridge_render_packed(r,&source,m,bytes,7,NAN,geo,out,false);assert(ok);
     if(ok){packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
         assert(count && packets[5+61]==0);assert(dvbridge_render_commit(r));}
     for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&source.planes[p].texture);

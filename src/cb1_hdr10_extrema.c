@@ -4,7 +4,11 @@
 #include <libplacebo/dispatch.h>
 #include <libplacebo/shaders/custom.h>
 #include <libplacebo/opengl.h>
+#if defined(DVBRIDGE_DESKTOP_GL)
+#include "dvbridge_gl_api.h"
+#else
 #include <GLES3/gl3.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -94,6 +98,12 @@ static const char direct_tile_body[]=
     "uint columns=(dimensions.x+SOURCE_TILE-1u)/SOURCE_TILE,rows=(dimensions.y+1u)/2u;"
     "uvec2 lo=uvec2(4096u),hi=uvec2(0u);float low=65535.0,high=0.0;"
     "if(group<columns*rows){uvec2 tb=uvec2(gl_FragCoord.xy)*uvec2(SOURCE_TILE,2u);"
+    "\n#ifdef CB1_SOURCE_444\n"
+    "for(uint n=0u;n<2u*SOURCE_TILE;n++){uvec2 p=tb+uvec2(n%SOURCE_TILE,n/SOURCE_TILE);"
+    "if(any(greaterThanEqual(p,dimensions)))continue;"
+    "ivec3 code=ivec3(roundEven(texelFetch(Y_input,ivec2(p)+origin,0).rgb*65535.0))>>ivec3(bit_shift);"
+    "mark_code(code.r,analysis_chroma(4*code.gb),p,lo,hi,low,high);}"
+    "\n#else\n"
     "int row=int(tb.y)/2,last=int(height)/2-1;"
     "for(uint i=0u;i<SOURCE_TILE/2u;i++){uint x=tb.x+2u*i;if(x>=dimensions.x)break;"
     "ivec4 ys=ivec4(sample_y(ivec2(x,tb.y+1u)),sample_y(ivec2(x+1u,tb.y+1u)),"
@@ -104,7 +114,8 @@ static const char direct_tile_body[]=
     "mark_code(ys.w,even,uvec2(x,tb.y),lo,hi,low,high);"
     "mark_code(ys.z,even,uvec2(x+1u,tb.y),lo,hi,low,high);"
     "mark_code(ys.x,odd,uvec2(x,tb.y+1u),lo,hi,low,high);"
-    "mark_code(ys.y,odd,uvec2(x+1u,tb.y+1u),lo,hi,low,high);}}"
+    "mark_code(ys.y,odd,uvec2(x+1u,tb.y+1u),lo,hi,low,high);}"
+    "\n#endif\n}"
     "\n#ifdef CB1_COMPACT_OUTPUT\n"
     "uvec2 tb=uvec2(gl_FragCoord.xy)*uvec2(SOURCE_TILE,2u);"
     "uint local=lo.x==4096u?0u:1u+(lo.x-tb.x)+SOURCE_TILE*(lo.y-tb.y)+2u*SOURCE_TILE*(hi.x-tb.x)+2u*SOURCE_TILE*SOURCE_TILE*(hi.y-tb.y);"
@@ -240,7 +251,7 @@ static bool dispatch(struct cb1_hdr10_extrema *ctx, pl_tex input, pl_tex output,
     pl_shader shader = pl_dispatch_begin(ctx->dispatch);
     bool ok = !source || !scan || cb1_hdr10_ingress_source_shader(shader,source);
     if(ok && source && scan)ok=pl_shader_custom(shader,&(struct pl_custom_shader){
-        .header=direct_codes,.prelude="#define source_at(p) analysis_rgb(ivec2(p)).rgb\n",.output=PL_SHADER_SIG_NONE});
+        .header=direct_codes,.prelude=source->num_planes==1 ? "#define CB1_SOURCE_444\n#define source_at(p) analysis_rgb(ivec2(p)).rgb\n" : "#define source_at(p) analysis_rgb(ivec2(p)).rgb\n",.output=PL_SHADER_SIG_NONE});
     if(ok)ok = pl_shader_custom(shader, &(struct pl_custom_shader){
         .description="CB1 HDR10 integer bounds",.header=shader_header,.body=scan?(cropped && ctx->tiled && (source || ctx->coalesced)?crop_reduce_body:
                 source?direct_tile_body:ctx->tiled?tiled_scan_body:scan_body):reduce_body,
@@ -280,7 +291,11 @@ static bool reduce(struct cb1_hdr10_extrema *ctx, pl_tex input, unsigned count, 
 struct cb1_hdr10_extrema *cb1_hdr10_extrema_create(pl_gpu gpu)
 {
     pl_opengl gl = gpu ? pl_opengl_get(gpu) : NULL;
+#if defined(DVBRIDGE_DESKTOP_GL)
+    if (!gl || !dvbridge_gl_glsl_es(gl, 300) || glGetError() != GL_NO_ERROR) return NULL;
+#else
     if (!gl || !gpu->glsl.gles || gpu->glsl.version < 300 || glGetError() != GL_NO_ERROR) return NULL;
+#endif
     pl_fmt format = pl_find_fmt(gpu, PL_FMT_FLOAT, 4, 32, 32,
         PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_HOST_READABLE);
     if (!format) return NULL;
@@ -411,8 +426,8 @@ enum cb1_ai_status cb1_hdr10_extrema_submit_source(struct cb1_hdr10_extrema *ctx
 {
     enum cb1_ai_status status=cb1_hdr10_ingress_validate(source);
     if(status!=CB1_AI_READY)return status;
-    if(source->planes[1].texture->params.w!=source->planes[0].texture->params.w/2 ||
-       source->planes[1].texture->params.h!=source->planes[0].texture->params.h/2)
+    if(source->num_planes!=1 && (source->planes[1].texture->params.w!=source->planes[0].texture->params.w/2 ||
+       source->planes[1].texture->params.h!=source->planes[0].texture->params.h/2))
         return CB1_AI_INCOMPATIBLE;
     return submit(ctx,source->planes[0].texture,source,id);
 }

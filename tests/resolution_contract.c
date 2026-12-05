@@ -212,13 +212,18 @@ int main(int argc,char **argv)
     const char *name=argv[2];
     const bool flip=getenv("CB1_TEST_FLIP")!=NULL;
     const bool full1080=getenv("CB1_TEST_FULL1080")!=NULL;
-    const unsigned w=full1080?1920:64,h=full1080?1080:getenv("CB1_TEST_CROPPED")?26:36;
+    const bool full2160=getenv("CB1_TEST_FULL2160")!=NULL;
+    const bool odd_l5=getenv("CB1_TEST_ODD_L5")!=NULL;
+    const bool direct_placement=getenv("CB1_TEST_DIRECT_PLACEMENT")!=NULL;
+    const unsigned w=full2160?3840:full1080?1920:64,h=full2160?2160:full1080?1080:getenv("CB1_TEST_CROPPED")?26:36;
     struct reference_gpu gpu=reference_gpu_create();
     struct dvbridge_retirement_owner *owner=dvbridge_retirement_owner_create(gpu.gl->gpu);
     struct dvbridge_renderer *r=dvbridge_renderer_create_with_owner(owner);assert(r);
     assert(!dvbridge_render_dv_policy_rgb(r));
-    if(getenv("CB1_TEST_NO_QUAD"))r->fragment_quad=false;
-    if((!strcmp(name,"standard") || getenv("CB1_TEST_CLONE")) && !r->fragment_quad){
+    const bool native_quad=r->fragment_quad;
+    const bool force_noquad=getenv("CB1_TEST_NO_QUAD")!=NULL;
+    if(force_noquad)r->fragment_quad=false;
+    if(getenv("CB1_TEST_CLONE") && !r->fragment_quad){
         fputs("SKIP Standard fused transport requires fragment subgroup quad support\n",stderr);
         dvbridge_renderer_destroy(r);assert(dvbridge_retirement_owner_destroy(&owner));reference_gpu_destroy(&gpu);
         return 77;
@@ -239,8 +244,14 @@ int main(int argc,char **argv)
     *av_dovi_get_ext(metadata,1)=(AVDOVIDmData){.level=2,.l2={.target_max_pq=2851,
         .trim_slope=2048,.trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
         .trim_saturation_gain=2048,.ms_weight=-1}};
+    unsigned l5[4]={0};
+    if(odd_l5){
+        l5[0]=full2160?19:3;l5[1]=full2160?41:5;l5[2]=full2160?37:3;l5[3]=full2160?93:5;
+        metadata->num_ext_blocks=3;
+        *av_dovi_get_ext(metadata,2)=(AVDOVIDmData){.level=5,.l5={.left_offset=l5[0],.right_offset=l5[1],.top_offset=l5[2],.bottom_offset=l5[3]}};
+    }
     const struct dvbridge_geometry geometry=getenv("CB1_TEST_PLACED")?
-        (struct dvbridge_geometry){w,h,100,100,w,h}:
+        (struct dvbridge_geometry){w,h,100,getenv("CB1_TEST_ODD_Y")?101:100,w,h}:
         (struct dvbridge_geometry){w,h,0,h==26?300:0,3840,h==26?1560:2160};
     struct dvbridge_identity id={1,1,1};
     struct dvbridge_policy policy=reference_policy();
@@ -249,12 +260,45 @@ int main(int argc,char **argv)
         .format=pl_find_named_fmt(r->gpu,"rgba8"),.renderable=true));assert(target);
     unsigned fbo;pl_opengl_unwrap(r->gpu,target,NULL,NULL,&fbo);
     native_width=w;native_height=h;
+    pl_tex residual=NULL;
+    struct pl_frame el={0};
+    double el_pts=NAN;
+    if(getenv("CB1_TEST_PAIR_FEL")){
+        unsigned ew=w/2,eh=h/2;
+        float *values=malloc((size_t)ew*eh*4*sizeof(*values));assert(values);
+        for(unsigned y=0;y<eh;y++)for(unsigned x=0;x<ew;x++)for(unsigned c=0;c<4;c++)
+            values[4*(y*ew+x)+c]=c==3?1.0f:(480+(x*7+y*13+c*9)%65)/1023.0f;
+        residual=reference_texture(r->gpu,ew,eh,values);free(values);
+        el=reference_frame(residual,ew,eh);
+        el.repr.bits=(struct pl_bit_encoding){.sample_depth=10,.color_depth=10};
+        source.enhancement_layer=&el;el_pts=0;
+        AVDOVIRpuDataHeader *header=av_dovi_get_header(metadata);
+        header->disable_residual_flag=0;header->el_bit_depth=10;
+        AVDOVIDataMapping *mapping=av_dovi_get_mapping(metadata);
+        mapping->nlq_method_idc=AV_DOVI_NLQ_LINEAR_DZ;
+        for(unsigned c=0;c<3;c++){
+            mapping->nlq[c].nlq_offset=512;
+            mapping->nlq[c].linear_deadzone_slope=4096;
+            mapping->nlq[c].vdr_in_max=1023*4096;
+        }
+    }
     struct dvbridge_native_overlay gui={0};
     if(getenv("CB1_TEST_OVERLAY_PQ")){
-        gui.texture=reference_texture(r->gpu,3840,2160,NULL);
-        pl_tex_clear(r->gpu,gui.texture,(float[4]){0,0,0,0});
+        if(getenv("CB1_TEST_PAIR_GUI")){
+            float *pixels=calloc((size_t)3840*2160*4,sizeof(*pixels));assert(pixels);
+            for(unsigned y=direct_placement?2020:900;y<(direct_placement?2070:1100);y++)
+                for(unsigned x=direct_placement?94:400;x<(direct_placement?176:800);x+=2){
+                size_t i=4*((size_t)y*3840+x);
+                pixels[i]=.18f; pixels[i+1]=.07f; pixels[i+2]=.11f; pixels[i+3]=.5f;
+                if(getenv("CB1_TEST_GUI_EQUAL") && x%4==0)memcpy(pixels+i+4,pixels+i,4*sizeof(float));
+            }
+            gui.texture=reference_texture(r->gpu,3840,2160,pixels);free(pixels);
+        }else{
+            gui.texture=reference_texture(r->gpu,3840,2160,NULL);
+            pl_tex_clear(r->gpu,gui.texture,(float[4]){0,0,0,0});
+        }
         gui.degamma=reference_texture(r->gpu,1,1,(float[4]){0,0,0,1});
-        gui.pq=reference_texture(r->gpu,1,1,(float[4]){0,0,0,1});gui.input_pq=true;
+        gui.pq=reference_texture(r->gpu,1,1,(float[4]){.35f,.35f,.35f,1});gui.input_pq=!getenv("CB1_TEST_PAIR_SDR");
         memcpy(gui.rect,(float[4]){0,0,3840,2160},sizeof(gui.rect));
     }
     tracing=true;
@@ -341,38 +385,126 @@ int main(int argc,char **argv)
         AVDOVIColorMetadata *c=av_dovi_get_color(metadata);
         av_dovi_get_header(metadata)->vdr_bit_depth=12;c->signal_bit_depth=12;c->signal_full_range_flag=1;
         for(unsigned i=0;i<3;i++)c->ycc_to_rgb_offset[i]=(AVRational){1,i?2:16};
-        assert(dvbridge_dv_source_transport(metadata));
+        if(!residual)assert(dvbridge_dv_source_transport(metadata));
         dvbridge_renderer_set_optimized_dv(r,true);
         dvbridge_renderer_set_processing_optimizations(r,true);
-        assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,NAN,geometry,target,flip,
+        if(residual)assert(!dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,1,geometry,target,flip,NULL));
+        glEnable(GL_BLEND);glEnable(GL_DITHER);glColorMask(GL_FALSE,GL_TRUE,GL_FALSE,GL_TRUE);
+        assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,
             gui.texture?&gui:NULL));
+        GLboolean color_mask[4];glGetBooleanv(GL_COLOR_WRITEMASK,color_mask);
+        assert(glIsEnabled(GL_BLEND) && glIsEnabled(GL_DITHER));
+        assert(!color_mask[0] && color_mask[1] && !color_mask[2] && color_mask[3]);
+        glDisable(GL_BLEND);glDisable(GL_DITHER);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        if(direct_placement && native_quad && !force_noquad)
+            assert(!r->native_picture && "Pair-aligned 1:1 placement must not materialize a source-grid RGB surface");
         fprintf(stderr,"Standard processing target %ux%u, expected %ux%u\n",
             reconstruction_width,reconstruction_height,w,h);
-        assert(reconstruction_width==w && reconstruction_height==h &&
+        if(!full2160)assert(reconstruction_width==w && reconstruction_height==h &&
             "Standard must reconstruct on the decoded source grid before fitting output");
         unsigned margins[4];assert(dvbridge_active_area(dvbridge_render_candidate(r),margins));
-        assert(margins[0]==geometry.x && margins[1]==3840-geometry.x-geometry.width &&
-            margins[2]==geometry.y && margins[3]==2160-geometry.y-geometry.height);
-        if(!geometry.x && !geometry.y)
+        assert(margins[0]==geometry.x+l5[0] && margins[1]==3840-geometry.x-geometry.width+l5[1] &&
+            margins[2]==geometry.y+l5[2] && margins[3]==2160-geometry.y-geometry.height+l5[3]);
+        if(!full2160 && !geometry.x && !geometry.y && r->fragment_quad)
             assert(scaler_passes==2 && "Prepared source needs only the two Lanczos axes, not another copy");
-        assert(reconstructed_source_domain==!gui.texture &&
+        assert((residual || full2160 || reconstructed_source_domain==(!gui.texture || !gui.input_pq)) &&
             "Select the film/overlay colour domain before reconstructing the source");
-        assert((gui.texture || (!r->processing.pq_texture[0] && !r->processing.pq_texture[1])) &&
+        assert((residual || gui.texture || (!r->processing.pq_texture[0] && !r->processing.pq_texture[1])) &&
             "Source-domain transport must not allocate unused PQ conversions");
         const size_t size=3840u*2160u*4;
         unsigned char *actual=malloc(size),*control=malloc(size);assert(actual && control);
         glBindFramebuffer(GL_FRAMEBUFFER,fbo);
         glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,actual);
         scalar_control=true;
-        assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,NAN,geometry,target,flip,
+        if(direct_placement && native_quad)r->fragment_quad=false;
+        else if(force_noquad && native_quad)r->fragment_quad=true;
+        assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,
             gui.texture?&gui:NULL));
         glBindFramebuffer(GL_FRAMEBUFFER,fbo);
         glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,control);
-        assert(glGetError()==GL_NO_ERROR && !memcmp(actual,control,size) &&
-            "Shared sampler must preserve the stock scaler's complete transport");
+        size_t differences=0;
+        for(size_t i=0;i<size;i++)differences+=actual[i]!=control[i];
+        fprintf(stderr,"Transport comparison: %zu bytes, %zu mismatches, forced pair=%d, quad control=%d\n",
+            size,differences,force_noquad,native_quad);
+        unsigned packet_count;const uint32_t *packets=dvbridge_packets(dvbridge_render_candidate(r),&packet_count);
+        assert(packets && packet_count);
+        unsigned max_y=0,max_c=0,bad_payload=0,over1_y=0,over1_c=0;
+        for(size_t j=0;j<size/4;j++){
+            size_t i=4*j;
+            unsigned ya=16*actual[i+1]+(actual[i+2]&15),yb=16*control[i+1]+(control[i+2]&15);
+            unsigned ca=16*actual[i]+(actual[i+2]>>4),cb=16*control[i]+(control[i+2]>>4);
+            size_t raster=flip?(2159-j/3840)*3840+j%3840:j;
+            bool packet=raster/3072<packet_count;
+            if(packet){
+                unsigned pa=(ca>>1)^ya,pb=(cb>>1)^yb;
+                pa^=pa>>8;pa^=pa>>4;pb^=pb>>8;pb^=pb>>4;
+                unsigned bit=raster%1024,address=(raster/3072)*128+bit/8;
+                unsigned expected=(packets[address]>>(7-bit%8))&1;
+                bad_payload+=((ca&1)^((0x6996>>(pa&15))&1))!=expected;
+                bad_payload+=((cb&1)^((0x6996>>(pb&15))&1))!=expected;
+                ca&=0xffe;cb&=0xffe;
+            }
+            assert(actual[i+3]==255 && control[i+3]==255);
+            unsigned dy=abs((int)ya-(int)yb),dc=abs((int)ca-(int)cb);
+            if(dy>max_y)max_y=dy;if(dc>max_c)max_c=dc;
+            if(dc>(packet?2:1) && over1_c<40)fprintf(stderr,"PAIR MISMATCH at %zu,%zu Y=%u/%u C=%u/%u\n",j%3840,j/3840,ya,yb,ca,cb);
+            over1_y+=dy>1;over1_c+=dc>(packet?2:1);
+        }
+        fprintf(stderr,"12-bit error: Y max=%u C max=%u Y>1=%u C>1=%u payload mismatch=%u\n",
+            max_y,max_c,over1_y,over1_c,bad_payload);
+        assert(glGetError()==GL_NO_ERROR && !bad_payload && !over1_y && !over1_c &&
+            "Portable pair must preserve DM and stay within one 12-bit picture code");
+        if(!force_noquad && native_quad && !direct_placement)assert(!differences);
+        if(residual){
+            unsigned ew=w/2,eh=h/2;
+            float *neutral=malloc((size_t)ew*eh*4*sizeof(*neutral));assert(neutral);
+            for(size_t i=0;i<(size_t)ew*eh*4;i++)neutral[i]=i%4==3?1.0f:512.0f/1023;
+            pl_tex neutral_el=reference_texture(r->gpu,ew,eh,neutral);free(neutral);
+            el.planes[0].texture=neutral_el;
+            assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,gui.texture?&gui:NULL));
+            glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+            glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,actual);
+            size_t changes=0;
+            for(size_t j=3072*packet_count*4;j<size;j++)changes+=actual[j]!=control[j];
+            fprintf(stderr,"FEL residual changes %zu picture bytes\n",changes);
+            assert(changes>100 && "Full FEL must contribute to picture values");
+            el.planes[0].texture=residual;
+            pl_tex_destroy(r->gpu,&neutral_el);
+        }
+        if(getenv("CB1_TEST_PAIR_SDR") && !direct_placement){
+            /* Independently check the alternating-alpha pair against the
+             * average of two uniform-alpha renders on the same flat film. */
+            float *flat=malloc((size_t)w*h*4*sizeof(*flat));assert(flat);
+            for(size_t i=0;i<(size_t)w*h*4;i++)flat[i]=i%4==3?1.0f:.6f;
+            pl_tex flat_film=reference_texture(r->gpu,w,h,flat);free(flat);
+            source.planes[0].texture=flat_film;
+            float *uniform=malloc((size_t)3840*2160*4*sizeof(*uniform));assert(uniform);
+            for(size_t i=0;i<(size_t)3840*2160;i++){
+                uniform[4*i]=.18f;uniform[4*i+1]=.07f;uniform[4*i+2]=.11f;uniform[4*i+3]=.5f;
+            }
+            struct dvbridge_native_overlay both=gui;
+            both.texture=reference_texture(r->gpu,3840,2160,uniform);free(uniform);
+            for(int mode=0;mode<2;mode++){
+                if(mode && !native_quad)break;
+                r->fragment_quad=mode!=0;
+                uint8_t pixel[4];unsigned chroma[3];
+                const struct dvbridge_native_overlay *overlays[]={&gui,NULL,&both};
+                for(int variant=0;variant<3;variant++){
+                    assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,overlays[variant]));
+                    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+                    glReadPixels(631,1064,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+                    chroma[variant]=16*pixel[0]+(pixel[2]>>4);
+                }
+                fprintf(stderr,"GUI pair oracle quad=%d alternating=%u none=%u full=%u\n",mode,chroma[0],chroma[1],chroma[2]);
+                assert(abs((int)chroma[2]-(int)chroma[1])>100);
+                assert(abs(2*(int)chroma[0]-(int)chroma[1]-(int)chroma[2])<=2);
+            }
+            source.planes[0].texture=input;
+            pl_tex_destroy(r->gpu,&flat_film);pl_tex_destroy(r->gpu,&both.texture);
+        }
         scalar_control=false;free(actual);free(control);
-        assert(dvbridge_render_rgb(r,&source,metadata,bytes,0,NAN,geometry));
-        assert(reconstruction_width==w && reconstruction_height==h &&
+        assert(dvbridge_render_rgb(r,&source,metadata,bytes,0,el_pts,geometry));
+        if(!full2160)assert(reconstruction_width==w && reconstruction_height==h &&
             "An RGB consumer must use the same source-grid processing boundary");
         assert(dvbridge_render_texture(r)->params.w==3840 &&
             dvbridge_render_texture(r)->params.h==2160);
@@ -381,7 +513,7 @@ cleanup:
     tracing=false;dvbridge_render_dv_policy_cancel(r);glFinish();
     assert(dvbridge_render_dv_policy_poll(r)==DVBRIDGE_DV_IDLE);
     pl_tex_destroy(r->gpu,&gui.texture);pl_tex_destroy(r->gpu,&gui.degamma);pl_tex_destroy(r->gpu,&gui.pq);
-    pl_tex_destroy(r->gpu,&target);pl_tex_destroy(r->gpu,&input);av_free(metadata);
+    pl_tex_destroy(r->gpu,&target);pl_tex_destroy(r->gpu,&input);pl_tex_destroy(r->gpu,&residual);av_free(metadata);
     dvbridge_renderer_destroy(r);assert(dvbridge_retirement_owner_destroy(&owner));reference_gpu_destroy(&gpu);
     puts("PASS source-resolution processing contract");
 }

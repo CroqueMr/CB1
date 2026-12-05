@@ -798,20 +798,14 @@ double dvbridge_creative_scene_weight(const struct dvbridge_creative_plan *p)
     return 1-.5*t*t*(3-2*t);
 }
 
-bool dvbridge_creative_enhanced_source(struct cb1_dv_enhanced_source *out,
-    const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
+static bool enhanced_source_from_plan(struct cb1_dv_enhanced_source *out,
+    const AVDOVIMetadata *m,const struct dvbridge_creative_plan *p,enum dvbridge_gamut target_gamut)
 {
-    if(!out)return false;
-    *out=(struct cb1_dv_enhanced_source){0};
-    struct dvbridge_creative_plan p;
-    if(!policy || policy->mode!=DVBRIDGE_MODE_ENHANCED_DV ||
-       dvbridge_creative_resolve(&p,metadata,bytes,policy)==DVBRIDGE_CREATIVE_INVALID)return false;
-    out->master=cm4_eotf(p.master_pq/4095);out->l1_present=p.l1_present;
-    memcpy(out->analysis,p.analysis,sizeof(out->analysis));
-    const AVDOVIMetadata *m=metadata;
+    *out=(struct cb1_dv_enhanced_source){.master=cm4_eotf(p->master_pq/4095),.l1_present=p->l1_present};
+    memcpy(out->analysis,p->analysis,sizeof(out->analysis));
     struct dvbridge_cm4_anchor lower={0},upper={0};
-    enum pl_color_primaries gamut=policy->tv.gamut==DVBRIDGE_GAMUT_BT709?PL_COLOR_PRIM_BT_709:
-        policy->tv.gamut==DVBRIDGE_GAMUT_P3_D65?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020;
+    enum pl_color_primaries gamut=target_gamut==DVBRIDGE_GAMUT_BT709?PL_COLOR_PRIM_BT_709:
+        target_gamut==DVBRIDGE_GAMUT_P3_D65?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020;
     /* Resolve L8 independently: an unknown extra does not erase usable anchors. */
     for(int family=8;family>=2;family-=6){
         for(int i=0;i<m->num_ext_blocks;i++){
@@ -841,11 +835,11 @@ bool dvbridge_creative_enhanced_source(struct cb1_dv_enhanced_source *out,
             if((a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=PL_COLOR_TRC_PQ) ||
                cm4_eotf(a.target.max_pq/4095.0)<=100 ||
                (family==8 && !cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(gamut))))continue;
-            if(a.target.max_pq<=p.target_pq){
+            if(a.target.max_pq<=p->target_pq){
                 if(lower.present && a.target.max_pq==lower.target.max_pq)return false;
                 if(!lower.present || a.target.max_pq>lower.target.max_pq)lower=a;
             }
-            if(a.target.max_pq>=p.target_pq){
+            if(a.target.max_pq>=p->target_pq){
                 if(upper.present && a.target.max_pq==upper.target.max_pq)return false;
                 if(!upper.present || a.target.max_pq<upper.target.max_pq)upper=a;
             }
@@ -855,7 +849,7 @@ bool dvbridge_creative_enhanced_source(struct cb1_dv_enhanced_source *out,
         out->anchors[0]=lower.present?lower:upper;out->count=1;out->weights[0]=1;
         if(lower.present && upper.present && lower.target.max_pq!=upper.target.max_pq){
             out->count=2;out->anchors[1]=upper;
-            out->weights[1]=bound((p.target_pq-lower.target.max_pq)/(upper.target.max_pq-lower.target.max_pq));
+            out->weights[1]=bound((p->target_pq-lower.target.max_pq)/(upper.target.max_pq-lower.target.max_pq));
             out->weights[0]=1-out->weights[1];
         }
         break;
@@ -863,21 +857,44 @@ bool dvbridge_creative_enhanced_source(struct cb1_dv_enhanced_source *out,
     return true;
 }
 
-bool dvbridge_creative_enhanced_source_b(struct cb1_dv_enhanced_source *out,
-    const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
+static bool prepare_enhanced(struct dvbridge_creative_plan *plan,struct cb1_dv_enhanced_source *out,
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy,bool guided)
 {
-    if(!dvbridge_creative_enhanced_source(out,metadata,bytes,policy))return false;
-    if(out->family==8)return true;
+    if(!out)return false;
+    *out=(struct cb1_dv_enhanced_source){0};
+    if(!policy || policy->mode!=DVBRIDGE_MODE_ENHANCED_DV ||
+       dvbridge_creative_resolve(plan,metadata,bytes,policy)==DVBRIDGE_CREATIVE_INVALID ||
+       !enhanced_source_from_plan(out,metadata,plan,policy->tv.gamut))return false;
+    if(!guided || out->family==8 || !(plan->preserved_levels&(1u<<8)))return true;
     /* Resolve a trim in its declared gamut; do not reinterpret its coefficients. */
     const enum dvbridge_gamut gamuts[]={DVBRIDGE_GAMUT_P3_D65,DVBRIDGE_GAMUT_BT2020,DVBRIDGE_GAMUT_BT709};
     for(unsigned i=0;i<3;i++){
         if(gamuts[i]==policy->tv.gamut)continue;
-        struct dvbridge_policy alternate=*policy;alternate.tv.gamut=gamuts[i];
         struct cb1_dv_enhanced_source candidate;
-        if(!dvbridge_creative_enhanced_source(&candidate,metadata,bytes,&alternate))return false;
+        if(!enhanced_source_from_plan(&candidate,metadata,plan,gamuts[i]))return false;
         if(candidate.family==8){*out=candidate;break;}
     }
     return true;
+}
+
+bool dvbridge_creative_enhanced_source(struct cb1_dv_enhanced_source *out,
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
+{
+    struct dvbridge_creative_plan plan;
+    return prepare_enhanced(&plan,out,metadata,bytes,policy,false);
+}
+
+bool dvbridge_creative_enhanced_source_b(struct cb1_dv_enhanced_source *out,
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
+{
+    struct dvbridge_creative_plan plan;
+    return prepare_enhanced(&plan,out,metadata,bytes,policy,true);
+}
+
+bool dvbridge_creative_prepare_enhanced(struct dvbridge_creative_plan *plan,struct cb1_dv_enhanced_source *out,
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
+{
+    return prepare_enhanced(plan,out,metadata,bytes,policy,policy && policy->adaptive!=DVBRIDGE_ADAPTIVE_A);
 }
 
 enum dvbridge_creative_status dvbridge_creative_edit(void **output,size_t *output_bytes,
@@ -958,4 +975,28 @@ bool dvbridge_creative_trim_rgb(const struct dvbridge_creative_plan *p,const dou
 {
     if(!p || !input || !out || p->status==DVBRIDGE_CREATIVE_INVALID || p->policy.tv.peak_nits<=0)return false;
     return cb1_trim_rgb(out,input,p->policy.tv.peak_nits,p->codes);
+}
+
+bool dvbridge_hdr10plus_trims_neutral(const void *metadata,size_t bytes)
+{
+    const AVDOVIMetadata *m=metadata;
+    if(!dvbridge_metadata_bounds(m,bytes))return false;
+    for(int i=0;i<m->num_ext_blocks;i++){
+        const AVDOVIDmData *e=av_dovi_get_ext(m,i);
+        if(e->level==2){
+            const AVDOVIDmLevel2 *v=&e->l2;
+            if(v->trim_slope!=2048 || v->trim_offset!=2048 || v->trim_power!=2048 ||
+               v->trim_chroma_weight!=2048 || v->trim_saturation_gain!=2048 || v->ms_weight!=-1)return false;
+        }else if(e->level==8){
+            struct dvbridge_cm4_controls c;
+            if(!cm4_controls(e,&c))return false;
+            for(int j=0;j<6;j++){
+                if(c.primary[j]!=2048 || ((c.present_fields&DVBRIDGE_CM4_SATURATION) && c.saturation[j]!=128) ||
+                   ((c.present_fields&DVBRIDGE_CM4_HUE) && c.hue[j]!=128))return false;
+            }
+            if(((c.present_fields&DVBRIDGE_CM4_MID_CONTRAST) && c.mid_contrast!=2048) ||
+               ((c.present_fields&DVBRIDGE_CM4_CLIP_TRIM) && c.clip_trim!=2048))return false;
+        }
+    }
+    return true;
 }

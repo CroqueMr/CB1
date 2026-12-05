@@ -231,6 +231,21 @@ const uint32_t *dvbridge_packets(const struct dvbridge_candidate *candidate, uns
     return candidate ? candidate->state.packets : NULL;
 }
 
+bool dvbridge_candidate_color(const struct dvbridge_candidate *candidate, struct dvbridge_carrier_color *color)
+{
+    if (!candidate || !color || candidate->state.size < 71) return false;
+    const uint8_t *base = candidate->state.payload;
+    for (unsigned row = 0; row < 3; ++row) {
+        color->offset[row] = AV_RB32(base + 20 + 4 * row) / 268435456.0f;
+        for (unsigned col = 0; col < 3; ++col) {
+            unsigned offset = 2 * (3 * row + col);
+            color->nonlinear[row][col] = (int16_t)AV_RB16(base + 2 + offset) / 8192.0f;
+            color->linear[row][col] = (int16_t)AV_RB16(base + 32 + offset) / 16384.0f;
+        }
+    }
+    return true;
+}
+
 bool dvbridge_active_area(const struct dvbridge_candidate *candidate, unsigned margins[4])
 {
     if (!candidate || !margins)

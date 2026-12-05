@@ -134,6 +134,7 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     const struct dvbridge_creative_plan *plan);
 /* Internal decoded-coefficient sampler; coefficients come from the resolver. */
 bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *, const double[3], double[3]);
+bool dvbridge_hdr10plus_trims_neutral(const void *metadata,size_t bytes);
 bool dvbridge_creative_cm4_trim_rgb(const struct dvbridge_creative_plan *plan,
     const double input[3], double output[3]);
 #ifdef __cplusplus

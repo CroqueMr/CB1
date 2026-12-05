@@ -89,6 +89,7 @@ def verify(root, dependency_roots=None, prefix=None):
                       'src/dvbridge_fel.c', 'src/dvbridge_fel.h', 'src/dvbridge_fel_seek.h', 'src/dvbridge_mel_packet.h', 'src/dvbridge_fel_vpp.c', 'src/dvbridge_fel_vpp.h',
                       'src/dvbridge_placebo.c', 'src/dvbridge_placebo.h',
                       'src/dvbridge_render.c', 'src/dvbridge_render.h', 'src/dvbridge_gl_pack.c', 'src/dvbridge_gl_pack.h',
+                      'src/dvbridge_gl_api.h',
                       'src/dvbridge_core.c', 'src/dvbridge_core.h',
                       'src/dvbridge_metadata.h', 'src/dvbridge_metadata_bounds.h', 'src/mpv_dvbridge_cm4.h',
                       'src/dvbridge_pack_sources.h.in', 'src/pack_gles300.frag', 'src/pack_gles300.vert',
@@ -107,7 +108,8 @@ def verify(root, dependency_roots=None, prefix=None):
                       'src/cb1_hdr10_filter.c', 'src/cb1_hdr10_filter.h',
                       'src/cb1_hdr10_spatial.c', 'src/cb1_hdr10_spatial.h',
                       'src/cb1_hdr10_temporal.c', 'src/cb1_hdr10_temporal.h',
-                      'src/cb1_hdr10_ai.c', 'src/cb1_hdr10_ai.h', 'src/cb1_hdr10_grid.h'}:
+                      'src/cb1_hdr10_ai.c', 'src/cb1_hdr10_ai.h', 'src/cb1_hdr10_grid.h',
+                      'src/cb1_hdr10_curve_surface.h'}:
         raise ValueError('Unexpected owned source identity')
     expected = {name: record['sha256'] for name, record in origins['files'].items()}
     expected.update(owned)
@@ -129,7 +131,7 @@ def verify(root, dependency_roots=None, prefix=None):
             raise ValueError('Installed rendering header does not match pinned policy ABI')
         if sha(checked(prefix, 'include/libplacebo/shaders/colorspace.h')) != dependencies['modified_sources']['libplacebo/src/include/libplacebo/shaders/colorspace.h']:
             raise ValueError('Installed color mapping header does not match pinned policy ABI')
-        for name in ('shaders.h', 'dispatch.h', 'shaders/sampling.h', 'colorspace.h', 'utils/libav_internal.h'):
+        for name in ('shaders.h', 'dispatch.h', 'shaders/sampling.h', 'colorspace.h', 'utils/libav_internal.h', 'cb1_processing.h'):
             if sha(checked(prefix, 'include/libplacebo/' + name)) != dependencies['modified_sources']['libplacebo/src/include/libplacebo/' + name]:
                 raise ValueError('Installed shader/dispatch header does not match pinned policy ABI')
     actual_sources = {p.relative_to(root).as_posix() for p in (root / 'src').rglob('*') if p.is_file()}

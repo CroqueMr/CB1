@@ -4,13 +4,13 @@
 
 const char *cb1_engine_version(void)
 {
-    return "CB1 1.3";
+    return "CB1 2.0";
 }
 
 const char *cb1_circuit_version(enum cb1_circuit circuit)
 {
     static const char *const versions[CB1_CIRCUIT_COUNT] = {
-        [CB1_DV_DV_REFERENCE] = "CB1-DVDVR.1.0",
+        [CB1_DV_DV_REFERENCE] = "CB1-DVDVR.1.1",
         [CB1_DV_HDR10_BASIC] = "CB1-DVHDR10B.1.0",
         [CB1_DV_HDR10_EXPERT] = "CB1-DVHDR10X.1.1",
         [CB1_DV_DV_ADAPTIVE] = "CB1-DVDVA.1.0",

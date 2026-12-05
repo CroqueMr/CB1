@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cb1_hdr10_ai.h"
 #include "cb1_hdr10_ingress.h"
+#include "cb1_hdr10_curve_surface.h"
 #include "cb1_hdr10_statistics.h"
 #include "cb1_hdr10_quantiles.h"
 #include "cb1_hdr10_spatial.h"
@@ -10,7 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(DVBRIDGE_DESKTOP_GL)
+#include "dvbridge_gl_api.h"
+#else
 #include <GLES3/gl31.h>
+#endif
 extern enum cb1_ai_status cb1_hdr10_statistics_queue_pending(struct cb1_hdr10_statistics *,pl_tex,pl_tex,struct cb1_ai_identity,bool);
 extern enum cb1_ai_status cb1_hdr10_quantiles_queue_pending(struct cb1_hdr10_quantiles *,pl_tex,pl_tex,struct cb1_ai_identity);
 
@@ -24,7 +29,7 @@ struct cb1_hdr10_ai {
     struct cb1_hdr10_temporal *temporal;
     uint64_t stream,revision;
     bool active,pending,failed,ended,bounded,statistics_ready,quantiles_ready,spatial_ready;
-    bool last_valid,result_valid,residual_valid;
+    bool last_valid,result_valid,residual_valid,guided,source_refresh;
     struct cb1_ai_identity id,last;
     double pts,last_pts,calibration_until;
     pl_tex rgb;
@@ -76,7 +81,7 @@ void cb1_hdr10_ai_reset(struct cb1_hdr10_ai *c,uint64_t stream,uint64_t revision
 {
     if(!c)return;
     c->stream=stream;c->revision=revision;c->active=true;c->pending=c->ended=c->failed=false;
-    c->last_valid=c->result_valid=c->residual_valid=false;
+    c->last_valid=c->result_valid=c->residual_valid=c->guided=c->source_refresh=false;
     c->bounded=c->statistics_ready=c->quantiles_ready=c->spatial_ready=false;
     cb1_hdr10_extrema_reset(c->extrema,stream,revision);
     cb1_hdr10_statistics_reset(c->statistics,stream,revision);
@@ -117,7 +122,7 @@ static enum cb1_ai_status collect(struct cb1_hdr10_ai *c)
     }
     memcpy(c->descriptor.global+4,c->quantile_values,sizeof(c->quantile_values));
     memcpy(c->descriptor.spatial,c->spatial_result.features,sizeof(c->descriptor.spatial));
-    status=cb1_hdr10_temporal_push(c->temporal,&c->descriptor,c->spatial_result.motion,c->id);
+    status=cb1_hdr10_temporal_push_scene(c->temporal,&c->descriptor,c->spatial_result.motion,c->id,c->source_refresh);
     if(status==CB1_AI_PENDING)return status;
     if(status!=CB1_AI_READY)goto fail;
     c->last=c->id;c->last_pts=c->pts;c->last_valid=true;c->pending=false;++c->metrics.pictures;
@@ -131,24 +136,30 @@ bool cb1_hdr10_ai_set_coalesced_bounds(struct cb1_hdr10_ai *c,bool enabled)
 {
     return c && !c->pending && cb1_hdr10_extrema_set_coalesced(c->extrema,enabled);
 }
-enum cb1_ai_status cb1_hdr10_ai_submit(struct cb1_hdr10_ai *c,const struct pl_frame *frame,
-    struct cb1_ai_identity id,double pts)
+static enum cb1_ai_status submit(struct cb1_hdr10_ai *c,const struct pl_frame *frame,
+    struct cb1_ai_identity id,double pts,bool guided,bool source_refresh)
 {
     if(!c || !c->active || c->failed || id.stream!=c->stream || id.revision!=c->revision ||
         !isfinite(pts) || pts<0)return CB1_AI_INVALID;
     enum cb1_ai_status status=collect(c);if(status!=CB1_AI_READY)return status;
-    if(c->last_valid && same(id,c->last))return pts==c->last_pts?CB1_AI_READY:CB1_AI_INVALID;
+    if(c->last_valid && same(id,c->last))
+        return pts==c->last_pts && (!frame || (guided==c->guided && source_refresh==c->source_refresh)) ?
+            CB1_AI_READY:CB1_AI_INVALID;
+    if(c->last_valid && c->guided!=guided)return CB1_AI_INVALID;
+    if(guided && ((!c->last_valid && !source_refresh) || !frame || frame->num_planes!=1 ||
+                  frame->color.transfer!=PL_COLOR_TRC_PQ))return CB1_AI_INVALID;
     if(!frame || c->ended || (c->last_valid && (id.picture<=c->last.picture || pts<=c->last_pts)))return CB1_AI_INVALID;
     /* The fitted model consumes only the first one-second prefix of a span. */
-    if(!c->last_valid || pts-c->last_pts>1.)c->calibration_until=pts+1.;
+    if(source_refresh || !c->last_valid || pts-c->last_pts>1.)c->calibration_until=pts+1.;
     const bool calibration=pts<=c->calibration_until+1e-9;
     const uint64_t dispatch=now_ns();
     ++c->metrics.gpu_submissions;
     status=cb1_hdr10_ingress_validate(frame);if(status!=CB1_AI_READY)goto submit_fail;
-    const bool source_analysis=
+    const bool packed444=frame->num_planes==1 && frame->color.transfer==PL_COLOR_TRC_PQ;
+    const bool source_analysis=packed444 || (frame->num_planes>1 &&
         frame->color.transfer==PL_COLOR_TRC_PQ &&
         frame->planes[1].texture->params.w==frame->planes[0].texture->params.w/2 &&
-        frame->planes[1].texture->params.h==frame->planes[0].texture->params.h/2;
+        frame->planes[1].texture->params.h==frame->planes[0].texture->params.h/2);
     if(!source_analysis){
         status=cb1_hdr10_ingress_rgb(c->ingress,frame,&c->rgb);if(status!=CB1_AI_READY)goto submit_fail;
     }
@@ -173,13 +184,23 @@ enum cb1_ai_status cb1_hdr10_ai_submit(struct cb1_hdr10_ai *c,const struct pl_fr
     status=calibration?cb1_hdr10_spatial_submit(c->spatial,small,id):
         cb1_hdr10_spatial_submit_motion(c->spatial,small,id);
     if(status!=CB1_AI_PENDING)goto submit_fail;
-    c->id=id;c->pts=pts;c->descriptor=(struct cb1_hdr10_descriptor){.pts=pts};
+    c->id=id;c->pts=pts;c->guided=guided;c->source_refresh=source_refresh;c->descriptor=(struct cb1_hdr10_descriptor){.pts=pts};
     c->bounded=c->statistics_ready=c->spatial_ready=false;c->quantiles_ready=!calibration;
     c->submitted_ns=dispatch;c->metrics.analysis_submit_ns+=elapsed_ns(dispatch);
     c->pending=true;return CB1_AI_PENDING;
 submit_fail:
     glFlush();
     c->failed=true;return status;
+}
+enum cb1_ai_status cb1_hdr10_ai_submit(struct cb1_hdr10_ai *c,const struct pl_frame *frame,
+    struct cb1_ai_identity id,double pts)
+{
+    return submit(c,frame,id,pts,false,false);
+}
+enum cb1_ai_status cb1_hdr10_ai_submit_guided(struct cb1_hdr10_ai *c,const struct pl_frame *frame,
+    struct cb1_ai_identity id,double pts,bool scene_start)
+{
+    return submit(c,frame,id,pts,true,scene_start);
 }
 enum cb1_ai_status cb1_hdr10_ai_advance(struct cb1_hdr10_ai *c,double pts)
 {
@@ -207,6 +228,7 @@ enum cb1_ai_status cb1_hdr10_ai_poll(struct cb1_hdr10_ai *c,struct cb1_ai_identi
         memcpy(c->calibration,temporal.calibration,sizeof(c->calibration));c->residual_valid=true;++c->metrics.inferences;
     }
     struct cb1_ai_result result={.id=id,.pts=temporal.pts,
+        .source_flags=(c->guided?CB1_SOURCE_HDR10PLUS:0) | (temporal.source_refresh?CB1_SOURCE_SCENE_REFRESH:0),
         .model="CB1-L1L3 " CB1_L1L3_MODEL_VERSION};
     status=cb1_l1l3_project(temporal.base,c->residual,temporal.peak,&result.raw);
     if(status!=CB1_AI_READY)return status;
@@ -215,3 +237,41 @@ enum cb1_ai_status cb1_hdr10_ai_poll(struct cb1_hdr10_ai *c,struct cb1_ai_identi
 }
 void cb1_hdr10_ai_metrics(const struct cb1_hdr10_ai *c,struct cb1_hdr10_ai_metrics *out)
 { if(c && out)*out=c->metrics; }
+
+struct cb1_hdr10_ai_curve {
+    pl_gpu gpu;
+    pl_renderer renderer;
+    struct pl_frame frame;
+    pl_tex hlg_pq;
+};
+bool cb1_hdr10_ai_curve_identity(const struct dvbridge_curve_config *curve)
+{
+    return cb1_ai_curve_identity(curve);
+}
+void cb1_hdr10_ai_curve_destroy(struct cb1_hdr10_ai_curve **scratch)
+{
+    if(!scratch || !*scratch)return;
+    struct cb1_hdr10_ai_curve *ctx=*scratch;
+    cb1_ai_curve_release(ctx->gpu,&ctx->frame);
+    pl_tex_destroy(ctx->gpu,&ctx->hlg_pq);
+    pl_renderer_destroy(&ctx->renderer);
+    free(ctx);
+    *scratch=NULL;
+}
+const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scratch,
+    pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
+    const struct dvbridge_curve_config *curve)
+{
+    if(!curve || cb1_hdr10_ai_curve_identity(curve))return source;
+    if(!scratch || !gpu || !source || (*scratch && (*scratch)->gpu!=gpu))return NULL;
+    if(!*scratch){
+        struct cb1_hdr10_ai_curve *ctx=calloc(1,sizeof(*ctx));
+        if(!ctx)return NULL;
+        ctx->gpu=gpu;
+        ctx->renderer=pl_renderer_create(gpu->log,gpu);
+        if(!ctx->renderer){free(ctx);return NULL;}
+        *scratch=ctx;
+    }
+    return cb1_ai_curve_render_source(gpu,(*scratch)->renderer,source,chroma,curve,&(*scratch)->frame,&(*scratch)->hlg_pq)?
+        &(*scratch)->frame:NULL;
+}

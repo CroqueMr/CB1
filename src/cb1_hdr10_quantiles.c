@@ -3,7 +3,11 @@
 #include "cb1_hdr10_ingress.h"
 #include "cb1_hdr10_grid.h"
 #include <libplacebo/opengl.h>
+#if defined(DVBRIDGE_DESKTOP_GL)
+#include "dvbridge_gl_api.h"
+#else
 #include <GLES3/gl31.h>
+#endif
 #include <fenv.h>
 #include <math.h>
 #include <stdlib.h>
@@ -17,7 +21,7 @@ static const char shader_source[] =
     "layout(binding=4)uniform highp sampler2D V_input;"
     "uniform bool source_direct;uniform uint subsampled,source_packed,height;uniform int depth_shift,bit_shift;uniform ivec2 origin;"
     CB1_HDR10_SOURCE_GLSL
-    "vec3 source_at(ivec2 p){return source_direct?analysis_rgb(p).rgb:texelFetch(video,p,0).rgb;}"
+    "vec3 source_at(ivec2 p){if(source_direct && source_packed==2u){ivec3 code=ivec3(roundEven(texelFetch(Y_input,p+origin,0).rgb*65535.0))>>ivec3(bit_shift);return vec3(analysis_code(code.r,4*code.gb))/65535.0;}return source_direct?analysis_rgb(p).rgb:texelFetch(video,p,0).rgb;}"
     "layout(std430,binding=0)buffer Histogram{uint bins[];};"
     "layout(std430,binding=1)writeonly buffer Result{uint codes[14];};"
     "layout(std430,binding=2)writeonly buffer Command{uint dispatch_groups[3];};"
@@ -80,8 +84,12 @@ static GLuint program_create(void)
 struct cb1_hdr10_quantiles *cb1_hdr10_quantiles_create(pl_gpu gpu)
 {
     pl_opengl gl=gpu?pl_opengl_get(gpu):NULL;
+#if defined(DVBRIDGE_DESKTOP_GL)
+    if (!gl || !dvbridge_gl_glsl_es(gl,310) || glGetError()!=GL_NO_ERROR) return NULL;
+#else
     if (!gl || !gpu->glsl.gles || gl->major<3 || (gl->major==3 && gl->minor<1) ||
         glGetError()!=GL_NO_ERROR) return NULL;
+#endif
     GLint invocations,size,bindings; GLint64 storage;
     glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,&invocations);
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE,0,&size);
@@ -289,8 +297,8 @@ enum cb1_ai_status cb1_hdr10_quantiles_queue_source(struct cb1_hdr10_quantiles *
     enum cb1_ai_status status=cb1_hdr10_ingress_validate(source);
     if(status!=CB1_AI_READY)return status;
     if(!bounds)return CB1_AI_INVALID;
-    if(source->planes[1].texture->params.w!=source->planes[0].texture->params.w/2 ||
-       source->planes[1].texture->params.h!=source->planes[0].texture->params.h/2)
+    if(source->num_planes!=1 && (source->planes[1].texture->params.w!=source->planes[0].texture->params.w/2 ||
+       source->planes[1].texture->params.h!=source->planes[0].texture->params.h/2))
         return CB1_AI_INCOMPATIBLE;
     return submit(ctx,source->planes[0].texture,(struct cb1_hdr10_bounds){0,0,
         (unsigned)(source->crop.x1-source->crop.x0),(unsigned)(source->crop.y1-source->crop.y0),0,65535},id,bounds,false,source);

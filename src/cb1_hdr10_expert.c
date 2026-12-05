@@ -144,6 +144,13 @@ bool cb1_player_led_prepare(struct cb1_hdr10_expert_plan *out,
     return prepare(out,cm4,&mapping,metadata,bytes,paired);
 }
 
+float cb1_hdr10_expert_linear_cap(const struct dvbridge_policy *policy)
+{
+    float cap=policy->tv.peak_nits/PL_COLOR_SDR_WHITE;
+    if((double)cap*PL_COLOR_SDR_WHITE>policy->tv.peak_nits)cap=nextafterf(cap,0);
+    return cap;
+}
+
 bool cb1_hdr10_expert_trim(pl_shader shader,const struct dvbridge_creative_plan *plan,
                           enum pl_color_primaries primaries)
 {
@@ -154,8 +161,7 @@ bool cb1_hdr10_expert_trim(pl_shader shader,const struct dvbridge_creative_plan 
         cb1_display_primaries(&plan->policy) : *pl_raw_primaries_get(primaries);
     pl_matrix3x3 xyz=pl_get_rgb2xyz_matrix(&display);
     float luma[3]={xyz.m[1][0],xyz.m[1][1],xyz.m[1][2]};
-    float cap=plan->policy.tv.peak_nits/203;
-    if((double)cap*203>plan->policy.tv.peak_nits)cap=nextafterf(cap,0);
+    float cap=cb1_hdr10_expert_linear_cap(&plan->policy);
     struct pl_shader_var vars[]={
         {.var=pl_var_vec2("expert_chroma"),.data=chroma,.dynamic=true},
         {.var=pl_var_vec3("expert_luma"),.data=luma,.dynamic=true},

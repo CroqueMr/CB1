@@ -3,7 +3,11 @@
 #define CB1_HDR10PLUS_ANALYSIS_H
 #include <libplacebo/gpu.h>
 #include <libplacebo/opengl.h>
+#if defined(DVBRIDGE_DESKTOP_GL)
+#include "dvbridge_gl_api.h"
+#else
 #include <GLES3/gl31.h>
+#endif
 #include "dvbridge_policy.h"
 #include "cb1_hdr10plus.h"
 #ifdef __cplusplus
@@ -31,7 +35,11 @@ struct cb1_hdr10plus_analysis;
 static inline bool cb1_hdr10plus_analysis_supported(pl_gpu gpu)
 {
     pl_opengl gl=gpu?pl_opengl_get(gpu):NULL;
+#if defined(DVBRIDGE_DESKTOP_GL)
+    if(!gl || !dvbridge_gl_glsl_es(gl,310))return false;
+#else
     if(!gl || !gpu->glsl.gles || gl->major<3 || (gl->major==3 && gl->minor<1))return false;
+#endif
     GLint size,threads,shared,groups,bindings;GLint64 storage;
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE,0,&size);
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT,0,&groups);
@@ -39,7 +47,7 @@ static inline bool cb1_hdr10plus_analysis_supported(pl_gpu gpu)
     glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE,&shared);
     glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS,&bindings);
     glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE,&storage);
-    return size>=128 && threads>=128 && shared>=5120 && groups>=64 && bindings>=1 &&
+    return size>=128 && threads>=128 && shared>=5632 && groups>=64 && bindings>=1 &&
         storage>=64*518*4 && glGetError()==GL_NO_ERROR;
 }
 struct cb1_hdr10plus_analysis *cb1_hdr10plus_analysis_create(pl_log log, pl_gpu gpu);
@@ -50,9 +58,18 @@ void cb1_hdr10plus_analysis_clear_scene(struct cb1_hdr10plus_analysis *ctx);
 enum cb1_hdr10plus_analysis_status cb1_hdr10plus_analysis_submit(
     struct cb1_hdr10plus_analysis *ctx, pl_tex rgb, pl_rect2d area,
     struct dvbridge_identity identity, unsigned application_version);
+/* Kodi-owned GL_TEXTURE_2D, RGB10_A2, copied from the opaque PQ film draw before GUI.
+ * Check the attachment size/format when creating it. Keep one analysis context per route. */
+enum cb1_hdr10plus_analysis_status cb1_hdr10plus_analysis_submit_rgb10(
+    struct cb1_hdr10plus_analysis *ctx,GLuint texture,int width,int height,bool limited,
+    struct dvbridge_identity identity,unsigned application_version);
 enum cb1_hdr10plus_analysis_status cb1_hdr10plus_analysis_poll(
     struct cb1_hdr10plus_analysis *ctx, struct dvbridge_identity identity,
     struct cb1_hdr10plus_statistics *out);
+/* Wait only for the compute that produced this identity, within the caller's deadline. */
+enum cb1_hdr10plus_analysis_status cb1_hdr10plus_analysis_poll_wait(
+    struct cb1_hdr10plus_analysis *ctx,struct dvbridge_identity id,
+    struct cb1_hdr10plus_statistics *out,uint64_t timeout_ns);
 /* Accumulate on the pending scene snapshot and commit it with the picture. */
 void cb1_hdr10plus_analysis_stage_scene(struct cb1_hdr10plus_analysis *ctx,
     struct cb1_hdr10plus_statistics *statistics, bool scene_refresh);

@@ -892,6 +892,7 @@ static void spatial(void)
     fel_spatial();
 }
 
+static bool studio_peak_test;
 static void transport(bool lifecycle,bool rows)
 {
     struct reference_gpu g=reference_gpu_create();
@@ -951,7 +952,17 @@ static void transport(bool lifecycle,bool rows)
 
     dvbridge_renderer_set_fel_filter(renderer,DVBRIDGE_FEL_BILINEAR);
     dvbridge_renderer_set_processing_optimizations(renderer,true);
+    const struct dvbridge_identity studio_id={1,2,3};
+    if(studio_peak_test)dvbridge_renderer_begin_studio_peak(renderer,&studio_id);
     assert(dvbridge_render_master_reference(renderer,&source,m,bytes,1,lifecycle?NAN:1,geometry,output,false,NULL)==CB1_MASTER_READY);
+    if(studio_peak_test){
+        glFinish();
+        float peak=-1;
+        assert(dvbridge_renderer_read_studio_peak(renderer,&studio_id,&peak));
+        printf("raw Master peak: %.6f nits\n",peak);
+        assert(peak>0 && peak<=10000);
+        dvbridge_renderer_begin_studio_peak(renderer,NULL);
+    }
     assert(!renderer->rgb && "Full-raster Master writes transport directly");
     const struct dvbridge_candidate *candidate=dvbridge_render_candidate(renderer);assert(candidate);
     unsigned count;const uint32_t *packets=dvbridge_packets(candidate,&count);assert(packets && count);
@@ -991,6 +1002,44 @@ static void transport(bool lifecycle,bool rows)
     }
     free(pixels);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);
     assert(dvbridge_render_commit(renderer));assert(!dvbridge_render_candidate(renderer));
+    if(studio_peak_test){
+        // A nonzero residual changes actual reconstructed light, not RPU L1.
+        pl_tex_clear(g.gl->gpu,enhancement.planes[0].texture,(float[4]){40960.f/65535,0,0,1});
+        const struct dvbridge_identity residual_id={1,3,3};
+        dvbridge_renderer_begin_studio_peak(renderer,&residual_id);
+        assert(dvbridge_render_master_reference(renderer,&source,m,bytes,2,2,geometry,output,false,NULL)==CB1_MASTER_READY);
+        glFinish();
+        float residual_peak=-1;
+        assert(dvbridge_renderer_read_studio_peak(renderer,&residual_id,&residual_peak));
+        printf("raw Master residual peak: %.6f nits\n",residual_peak);
+        assert(residual_peak>40);
+        dvbridge_renderer_begin_studio_peak(renderer,NULL);
+        assert(dvbridge_render_commit(renderer));
+
+        // P5 uses reconstructed IPT, not nominal mastering metadata; compact
+        // and full Master share the native stage, including the flip variant.
+        source.enhancement_layer=NULL;
+        h->disable_residual_flag=1;h->bl_video_full_range_flag=1;
+        color->signal_color_space=2;
+        color->ycc_to_rgb_offset[0]=(AVRational){0,1};
+        assert(dvbridge_dv_profile5_transport(m));
+        float p5_peak=-1;
+        for(unsigned compact=0;compact<2;compact++){
+            const struct dvbridge_identity p5_id={1,4+compact,3};
+            dvbridge_renderer_begin_studio_peak(renderer,&p5_id);
+            enum cb1_master_status status=compact?
+                dvbridge_render_reference_compact(renderer,&source,m,bytes,3+compact,NAN,geometry,output,true,NULL):
+                dvbridge_render_master_reference(renderer,&source,m,bytes,3+compact,NAN,geometry,output,false,NULL);
+            assert(status==CB1_MASTER_READY);
+            glFinish();
+            float measured=-1;
+            assert(dvbridge_renderer_read_studio_peak(renderer,&p5_id,&measured) && measured>0);
+            if(compact)assert(fabsf(measured-p5_peak)<.01f);
+            else p5_peak=measured;
+            dvbridge_renderer_begin_studio_peak(renderer,NULL);
+            assert(dvbridge_render_commit(renderer));
+        }
+    }
     if(lifecycle){
         pl_fmt overlay_format=pl_find_fmt(g.gl->gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
         pl_tex gui=pl_tex_create(g.gl->gpu,pl_tex_params(.w=3840,.h=2160,.format=overlay_format,
@@ -1268,9 +1317,17 @@ static void resolutions(bool placement)
             r->fragment_quad=fragment_quad;observed_reference_passes=0;actual_scaled_quad=false;
         }
         reference_intermediates=0;
+        const struct dvbridge_identity studio_id={1,1+2*test+flip,4};
+        if(studio_peak_test)dvbridge_renderer_begin_studio_peak(r,&studio_id);
         enum cb1_master_status status=dvbridge_render_master_reference(r,&source,m,bytes,test*2,NAN,geometry,output,flip,test==6?&overlay:NULL);
         if(status!=CB1_MASTER_READY)fprintf(stderr,"source %dx%d status %d\n",w,h,status);
         assert(status==CB1_MASTER_READY);
+        if(studio_peak_test){
+            glFinish();
+            float measured=-1;
+            assert(dvbridge_renderer_read_studio_peak(r,&studio_id,&measured) && measured>0);
+            dvbridge_renderer_begin_studio_peak(r,NULL);
+        }
         if(placement && w==geometry.width && h==geometry.height)assert(!reference_intermediates);
         unsigned margins[4];assert(dvbridge_active_area(dvbridge_render_candidate(r),margins));
         assert(margins[0]==geometry.x && margins[1]==3840-geometry.x-geometry.width &&
@@ -1389,6 +1446,8 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"capabilities")){raw_contract();return 0;}
     if(!strcmp(argv[2],"reconstruction")){arithmetic();return 0;}
     if(!strcmp(argv[2],"spatial")){spatial();return 0;}
+    if(!strcmp(argv[2],"studio-peak")){studio_peak_test=true;transport(false,false);return 0;}
+    if(!strcmp(argv[2],"studio-peak-scaled")){studio_peak_test=true;resolutions(false);return 0;}
     if(!strcmp(argv[2],"transport")){transport(false,false);return 0;}
     if(!strcmp(argv[2],"lifecycle")){transport(true,false);return 0;}
     if(!strcmp(argv[2],"rows")){transport(false,true);return 0;}

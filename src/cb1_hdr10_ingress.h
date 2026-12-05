@@ -8,10 +8,11 @@ extern "C" {
 #endif
 struct cb1_hdr10_ingress;
 /* Shared RGB48 integer decoder for analysis, never movie rendering. */
-#define CB1_HDR10_SOURCE_GLSL \
+#define CB1_HDR10_SOURCE_GLSL CB1_HDR10_SOURCE_CHANNELS("rg")
+#define CB1_HDR10_SOURCE_CHANNELS(UV) \
     "int sample_y(ivec2 p){return int(roundEven(texelFetch(Y_input,p+origin,0).r*65535.0))>>bit_shift;}" \
     "ivec2 sample_uv(ivec2 p){vec2 q;" \
-    "p+=subsampled!=0u?origin/2:origin;if(source_packed!=0u)q=texelFetch(U_input,p,0).rg;" \
+    "p+=subsampled!=0u?origin/2:origin;if(source_packed!=0u)q=texelFetch(U_input,p,0)." UV ";" \
     "else q=vec2(texelFetch(U_input,p,0).r,texelFetch(V_input,p,0).r);" \
     "return ivec2(roundEven(q*65535.0))>>ivec2(bit_shift);}" \
     "ivec3 analysis_code(int code_y,ivec2 chroma){" \

@@ -7,6 +7,7 @@ struct cb1_hdr10_temporal;
 struct cb1_hdr10_temporal_result {
     struct cb1_ai_identity id;
     double pts,observed_until,peak;
+    bool source_refresh;
     uint16_t base[3];float calibration[222];
 };
 struct cb1_hdr10_temporal *cb1_hdr10_temporal_create(void);
@@ -14,6 +15,8 @@ void cb1_hdr10_temporal_destroy(struct cb1_hdr10_temporal **ctx);
 void cb1_hdr10_temporal_reset(struct cb1_hdr10_temporal *ctx,uint64_t stream,uint64_t revision);
 enum cb1_ai_status cb1_hdr10_temporal_push(struct cb1_hdr10_temporal *ctx,
     const struct cb1_hdr10_descriptor *descriptor,const float motion[1728],struct cb1_ai_identity id);
+enum cb1_ai_status cb1_hdr10_temporal_push_scene(struct cb1_hdr10_temporal *ctx,
+    const struct cb1_hdr10_descriptor *descriptor,const float motion[1728],struct cb1_ai_identity id,bool source_refresh);
 /* Explicit EOF supplies a short final lookahead, never a guessed timeout. */
 void cb1_hdr10_temporal_end(struct cb1_hdr10_temporal *ctx);
 /* Seal a decoded timestamp frontier after every preceding picture was submitted. */

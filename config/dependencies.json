@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/58cb63dd1c5d8ef4998aa524cb435077883e8c03.tar.gz",
-    "archive": "libplacebo-58cb63dd1c5d8ef4998aa524cb435077883e8c03.tar.gz",
-    "archive_sha256": "e6527260400aac2b538358bfed71f0576b238db152329b9900806dfa52940106",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/5f00846ac146d6afd8dd024ca070230994913e89.tar.gz",
+    "archive": "libplacebo-5f00846ac146d6afd8dd024ca070230994913e89.tar.gz",
+    "archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -57,7 +57,7 @@
       "pl_opengl_create_with_gles_compute (explicit opt-in to core GLES compute; default constructor and parameters ABI unchanged)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "58cb63dd1c5d8ef4998aa524cb435077883e8c03"
+    "fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89"
   },
   "patches": {
     "patches/libplacebo/libplacebo-9919-player-led-host.patch": "a6de071a3a0b8d9e4ce0e4e2dcb31dc5124838aaaf33948adc903346019cfb24",
@@ -100,13 +100,13 @@
     "libplacebo/src/dispatch.c": "13911ddb985ee425d6c09f0006b626161eb7fbe0bbb9cd5e20440e5c5c709fe8",
     "libplacebo/src/opengl/gpu.c": "fb94ef0781513c28db9903f4c7f5bb8553b759817a320f4a3e2f3d803ad1ab18",
     "libplacebo/src/opengl/formats.c": "9dc956a19092a05d448f177496f805b8aeb901c3e1fb1f6c71fc7892cc631720",
-    "libplacebo/src/include/libplacebo/renderer.h": "995732231af373f16e20637b7790e188ceb34ef89356f54d9a7245b04c558c40",
+    "libplacebo/src/include/libplacebo/renderer.h": "fabc00421825af8321349f741fe02e759e7d5960c1da847c73739d9141bb305d",
     "libplacebo/src/include/libplacebo/shaders/sampling.h": "f04810908f907a5a16320b18b9222b0b5006647e2f0a1f66d1002bcdc2ad4496",
     "libplacebo/src/include/libplacebo/shaders.h": "bdc29cddb6545d09ce4b2c6602237cbb5d50c5ac2c1c55cecf9fa4794086bb60",
     "libplacebo/src/include/libplacebo/dispatch.h": "2208cbf66dc61069377d645309852319657be4b12fee6297315a2310ceb75d26",
-    "libplacebo/src/renderer.c": "6c77d2c5b66039c68c2af95d646bbe529192987daf8ed2f8e74aafad0a5498ea",
-    "libplacebo/src/shaders/colorspace.c": "a35005b50acfda8b97eb585c5a798422150d582717472f0d4faed4d88316d265",
-    "libplacebo/src/include/libplacebo/shaders/colorspace.h": "06cfd7e11da80971552d28eab8ecc455d2e9591aca6f3bc2cf316603a9aa390d",
+    "libplacebo/src/renderer.c": "a04ebbb0243d77cb2c6248b18cb89882bfc50acb8868fa9013367063cd477892",
+    "libplacebo/src/shaders/colorspace.c": "f6104237197c35f5f0568aa82f918a59df48eba230c952e368dbb0e86db7c236",
+    "libplacebo/src/include/libplacebo/shaders/colorspace.h": "7a1e64c79be0d7322167d2dc3254bf00243b8c9a34631491a5b2c63a6df71441",
     "libplacebo/src/shaders/sampling.c": "1dcfcf4335cf98dbe2e0a1982cf1f367ed968d1867c883738cf240b434bd5300",
     "ffmpeg/libavcodec/itut35.c": "37147695cfb37df916a4a58859c496ca225b3602fdd483a0ea277564b7a39f02",
     "ffmpeg/libavcodec/itut35.h": "003f72cd64cf053996ff5b32adb05497f6feae627ba8f432c2258957ec60b3f8",
@@ -125,10 +125,12 @@
     "libplacebo/src/colorspace.h": "be89c90273f853dc7cf3add68a96950fce52abf07a9926386bd25234449cbb5a",
     "libplacebo/src/gamut_mapping.c": "1f87d68549d20096e4c76e9b206a70e5c2b4755cb91b06b086ea034b0018843f",
     "libplacebo/src/include/libplacebo/utils/libav.h": "1a7e026d7b2bc1c11791b93c141a3451bb722fcd9a85c8388886acff027c81c6",
-    "libplacebo/src/opengl/gpu.h": "e3e13b9f0bf9119d865e3ff8cb450ed0ae34ca45d515a7f64c5046ade9f39dcb",
+    "libplacebo/src/opengl/gpu.h": "865f1606af7a77ed675eeb19e508b841ad313372fe852488f18bda44fd202cfa",
     "libplacebo/src/include/libplacebo/opengl.h": "65bd73b1125972ca9cd56c4d4319f80800cceedb1994910248bbbc03944b475c",
     "libplacebo/src/opengl/context.c": "87684c2a9a1136035d28a93fc7942a412cef31422c782b85cf1698bd0f40e063",
     "libplacebo/src/opengl/stubs.c": "56055d40d30105c567df4807eae6167e09274ed9af95ff3e5a0cc6de42b8bfec",
-    "libplacebo/src/tests/test_gles_compute_optin.py": "01ef73269fa60fabd18e5e16cda4ad3d794b9011111d7f4b1ce118a39802452c"
+    "libplacebo/src/tests/test_gles_compute_optin.py": "01ef73269fa60fabd18e5e16cda4ad3d794b9011111d7f4b1ce118a39802452c",
+    "libplacebo/src/meson.build": "e13fedcc871e53232d9c9719cf5c73f827bc7d6ca24be83b2ba0ac9cabd21ee9",
+    "libplacebo/src/include/libplacebo/cb1_processing.h": "552c47850f1e8536cbfa4ed67e02ad8bb42c228f59a214853797aae82bab5704"
   }
 }

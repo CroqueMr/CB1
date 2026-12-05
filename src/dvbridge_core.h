@@ -70,6 +70,11 @@ void dvbridge_set_overlay_visible(struct dvbridge_context *context, bool visible
 void dvbridge_candidate_destroy(struct dvbridge_candidate *candidate);
 bool dvbridge_commit(struct dvbridge_context *context, const struct dvbridge_candidate *candidate);
 const uint32_t *dvbridge_packets(const struct dvbridge_candidate *candidate, unsigned *count);
+/* Color coefficients in this picture's serialized TV-led output declaration. */
+struct dvbridge_carrier_color {
+    float nonlinear[3][3], offset[3], linear[3][3];
+};
+bool dvbridge_candidate_color(const struct dvbridge_candidate *candidate, struct dvbridge_carrier_color *color);
 /* Left, right, top, bottom blanking margins in the final target raster. */
 bool dvbridge_active_area(const struct dvbridge_candidate *candidate, unsigned margins[4]);
 

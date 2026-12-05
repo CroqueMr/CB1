@@ -59,6 +59,25 @@ static void compare_hdr10_paths(pl_gpu gpu, struct dvbridge_renderer *renderer,
         }
     }
     struct dvbridge_geometry g={w,h,0,0,w,h,w,h};
+    struct dvbridge_curve_config profile={
+        .revision=id.revision+1,.output_hdr10=true,.target_nits=1000,
+        .sdr_white_nits=203,.gamut=DVBRIDGE_GAMUT_BT2020,
+        .profile_id=42,.profile_revision=2,
+        .num_points=2,.points={{0,0},{100,700}},
+    };
+    for (unsigned staged=0;staged<2;++staged) {
+        if (staged) {g.y=1;g.height=h-2;}
+        ++id.picture;
+        profile.revision=id.revision+1;
+        // Stale runtime revision must be rejected before either rendering path.
+        assert(!dvbridge_render_sdr_hdr10_curve(renderer,&policy,&id,source,-.5,g,&profile));
+        assert(!dvbridge_render_policy_output(renderer));
+        profile.revision=id.revision;
+        assert(dvbridge_render_sdr_hdr10_curve(renderer,&policy,&id,source,-.5,g,&profile));
+        assert(dvbridge_render_policy_output(renderer));
+        dvbridge_render_policy_cancel(renderer);
+    }
+    g=(struct dvbridge_geometry){w,h,0,0,w,h,w,h};
     assert(!dvbridge_render_sdr_hdr10(renderer,&policy,&id,source,NAN,g));
     assert(!dvbridge_render_policy_output(renderer));
     free(actual);free(expected);
@@ -289,7 +308,7 @@ static unsigned temporal_cadence(unsigned fps)
     struct cb1_ai_result raw={.id={7,1,7},.raw={.l1_min=30,.l1_max=1799,.l1_avg=1000,
         .l3_min=2048,.l3_max=2048,.l3_avg=2048},.source_flags=CB1_SOURCE_SDR_EXPANDED};
     struct cb1_ai_result signal;
-    cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,&pending,&signal);
+    cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,600,&pending,&signal);
     const unsigned avg=signal.raw.l1_avg, max=signal.raw.l1_max;
     assert(signal.source_flags&CB1_SOURCE_SCENE_REFRESH && !signal.raw.l1_min);
     committed=pending;
@@ -297,12 +316,22 @@ static unsigned temporal_cadence(unsigned fps)
         raw.id.picture++;raw.id.revision++;raw.pts=step/(double)fps;
         raw.raw.l1_min=0;raw.raw.l1_max=step%7 ? 2851 : 0;
         raw.raw.l1_avg=step%7 ? 2400 : 0;
-        cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,&pending,&signal);
+        cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,600,&pending,&signal);
         assert(!(signal.source_flags&CB1_SOURCE_SCENE_REFRESH));
         assert(!signal.raw.l1_min && signal.raw.l1_avg==avg && signal.raw.l1_max==max);
         assert(signal.raw.l1_max>=raw.raw.l1_max);
         committed=pending;
     }
+    // A changed target while paused invalidates the previous fixed envelope.
+    raw.id.revision++;
+    cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,200,&pending,&signal);
+    const unsigned lower_max=signal.raw.l1_max;
+    assert(lower_max<max && lower_max>avg && signal.raw.l1_avg==avg &&
+           (signal.source_flags&CB1_SOURCE_SCENE_REFRESH));
+    committed=pending;
+    raw.pts-=2.;
+    cb1_sdr_l1_stabilize(&committed,&raw,1920,1080,200,&pending,&signal);
+    assert(signal.raw.l1_max==lower_max && (signal.source_flags&CB1_SOURCE_SCENE_REFRESH));
     return avg;
 }
 
@@ -404,6 +433,35 @@ int main(void)
         }
     }
     assert(fabs(mids[0]-mids[1]) < .0005);
+    const enum pl_cb1_base_mode presets[] = {PL_CB1_BASE_BT2408, PL_CB1_BASE_BT2446A_INVERSE};
+    for (unsigned p=0; p<2; ++p) {
+        const float peak = p ? 1000 : 203;
+        for (unsigned dv=0; dv<2; ++dv) {
+            ++id.picture;
+            struct dvbridge_curve_config profile={.revision=id.revision,.output_hdr10=true,
+                .target_nits=peak,.sdr_white_nits=peak,.conversion_preset=true,
+                .hdr_mapping={.mode=presets[p],.target_peak=peak}};
+            struct cb1_ai_result description={0};
+            enum cb1_ai_status status=dvbridge_prepare_sdr_expansion_curve(renderer,&id,&source,
+                id.picture,dv,&output,&description,&profile);
+            glFinish();
+            if (status==CB1_AI_PENDING)
+                status=dvbridge_prepare_sdr_expansion_curve(renderer,&id,NULL,id.picture,
+                    dv,&output,&description,&profile);
+            assert(status==CB1_AI_READY && output.color.hdr.max_luma==peak);
+            uint16_t wire[20*4*4];
+            read_pq(gpu.gl->gpu,output.planes[0].texture,w,h,wire);
+            assert(wire[0]==0);
+            for (int x=1; x<w; ++x) {
+                const float source_nits=100*powf(x/(float)(w-1),2.4f);
+                const float expected=pl_cb1_standard_mapping_sample(presets[p],source_nits);
+                assert(fabs(wire[4*x]/65535.f-encode_pq(expected))<.0007);
+                assert(wire[4*x]>=wire[4*(x-1)]);
+            }
+            if (dv)
+                assert(description.raw.l1_max+1>=lround(wire[4*(w-1)]/65535.f*4095));
+        }
+    }
     ++id.picture;
     float black[20*4*4]={0};
     pl_tex black_input=reference_texture(gpu.gl->gpu,w,h,black);

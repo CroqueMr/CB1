@@ -52,5 +52,19 @@ int main(void)
         p.mode = unknown[i];
         assert(dvbridge_policy_validate(&p) == DVBRIDGE_POLICY_INVALID_VALUE);
     }
+    struct dvbridge_curve_config q={.source_hdr=true,.output_hdr10=true,
+        .target_nits=1000,.sdr_white_nits=203,.processing.quick={
+            .white_nits=203,.peak_nits=1000,.shadow_end_nits=203,.shadow_strength=.6,.domain_nits=1000}};
+    assert(dvbridge_curve_validate(&q));
+    q.processing.quick.domain_nits=999;
+    assert(!dvbridge_curve_validate(&q));
+    q.processing.quick.domain_nits=1000;
+    q.num_points=2;
+    q.points[1]=(struct dvbridge_curve_point){10000,1000};
+    assert(!dvbridge_curve_validate(&q));
+    q.num_points=0;
+    q.processing.mask=PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_MAPPING);
+    q.processing.values[PL_CB1_TWEAK_MAPPING]=1;
+    assert(!dvbridge_curve_validate(&q));
     puts("PASS: preference bounds, complete profile and immutable validation");
 }

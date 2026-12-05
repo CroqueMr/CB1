@@ -170,6 +170,16 @@ int main(void)
                 assert(status==CB1_MASTER_READY);
                 if(r->fragment_quad && test>=1 && test<=3)assert(!scaled_materializations);
                 unsigned count;const uint32_t *packets=dvbridge_packets(dvbridge_render_candidate(r),&count);assert(count);
+                struct dvbridge_carrier_color carrier;
+                assert(dvbridge_candidate_color(dvbridge_render_candidate(r), &carrier));
+                for (int row = 0; row < 3; ++row) {
+                    assert(carrier.offset[row] == av_q2d(c->ycc_to_rgb_offset[row]));
+                    for (int col = 0; col < 3; ++col) {
+                        int i = 3 * row + col;
+                        assert(carrier.nonlinear[row][col] == av_q2d(c->ycc_to_rgb_matrix[i]));
+                        assert(carrier.linear[row][col] == av_q2d(c->rgb_to_lms_matrix[i]));
+                    }
+                }
                 unsigned margins[4];assert(dvbridge_active_area(dvbridge_render_candidate(r),margins));
                 GLuint fbo;glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
                 glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,pl_opengl_unwrap(g.gl->gpu,output,NULL,NULL,NULL),0);

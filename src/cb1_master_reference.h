@@ -16,6 +16,13 @@ enum cb1_master_status {
 enum cb1_master_status cb1_master_reference_map(struct pl_cb1_dovi_reference *out,
     const void *metadata,size_t bytes,bool enhancement_layer_paired);
 bool cb1_master_reference_transport(const void *metadata,size_t bytes);
+struct cb1_master_el_source {
+    enum pl_cb1_dovi_el_filter filter;
+    int native_width,native_height,native_phase;
+};
+int cb1_master_chroma_phase(const struct pl_frame *source);
+bool cb1_master_reference_select_el(struct pl_cb1_dovi_reference *raw,
+    const struct pl_frame *source,const void *metadata,const struct cb1_master_el_source *el);
 /* Native-size RGBA32F. RGB lanes carry reconstructed source-domain codes
  * divided by (2^vdr_bit_depth - 1). An optional output hook can consume the
  * codes in the same pass before they are written to the target. Active rows
@@ -23,6 +30,14 @@ bool cb1_master_reference_transport(const void *metadata,size_t bytes);
 enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
     const struct pl_frame *source,const void *metadata,size_t bytes,
     double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2], pl_buf host);
+/* Final normalized PQ after the regrade hook may use RGBA16 UNORM. */
+enum cb1_master_status cb1_master_reconstruct_regrade_filtered(pl_renderer renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2],
+    const struct cb1_master_el_source *el_source);
+enum cb1_master_status cb1_master_reconstruct_regrade(pl_renderer renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2]);
 #ifdef __cplusplus
 }
 #endif

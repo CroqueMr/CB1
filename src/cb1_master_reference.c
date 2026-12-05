@@ -106,9 +106,53 @@ enum cb1_master_status cb1_master_reference_map(struct pl_cb1_dovi_reference *ou
     return reference_map(out,&mapped,metadata,bytes,paired);
 }
 
-enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
+int cb1_master_chroma_phase(const struct pl_frame *source)
+{
+    if(!source || source->num_planes<2 || source->num_planes>3)return -1;
+    int phase=-1;
+    for(int p=0;p<source->num_planes;p++){
+        const struct pl_plane *plane=&source->planes[p];
+        if(plane->components<1 || plane->components>4)return -1;
+        for(int c=0;c<plane->components;c++)if(plane->component_mapping[c]>0){
+            if(plane->shift_x!=-.5f || (plane->shift_y!=0 && plane->shift_y!=-.5f))return -1;
+            int current=plane->shift_y==-.5f;
+            if(phase>=0 && phase!=current)return -1;
+            phase=current;
+        }
+    }
+    return phase;
+}
+
+bool cb1_master_reference_select_el(struct pl_cb1_dovi_reference *raw,
+    const struct pl_frame *source,const void *metadata,const struct cb1_master_el_source *hint)
+{
+    if(!raw || !source || !metadata)return false;
+    raw->el_filter=PL_CB1_DOVI_EL_MASTER;
+    if(!raw->residual)return true;
+    const struct pl_frame *el=source->enhancement_layer;
+    if(!el || el->num_overlays)return false;
+    const int phase=cb1_master_chroma_phase(source);
+    if(phase<0)return false;
+    int scale=av_dovi_get_header(metadata)->el_spatial_resampling_filter_flag?2:1;
+    enum pl_cb1_dovi_el_filter filter=hint?hint->filter:PL_CB1_DOVI_EL_MASTER;
+    if(filter==PL_CB1_DOVI_EL_PREFILTERED){
+        if(scale!=2 || hint->native_width<=0 || hint->native_width!=source->crop.x1/2 ||
+           hint->native_height<=0 || hint->native_height!=source->crop.y1/2 || hint->native_phase!=phase ||
+           !pl_cb1_dovi_reference_prefiltered_supported(el,raw->el_depth,source->crop.x1,source->crop.y1))
+            return false;
+    }else{
+        if(filter!=PL_CB1_DOVI_EL_MASTER && filter!=PL_CB1_DOVI_EL_BILINEAR)return false;
+        if(!pl_cb1_dovi_reference_frame_supported(el,raw->el_depth) ||
+           el->crop.x1*scale!=source->crop.x1 || el->crop.y1*scale!=source->crop.y1 ||
+           cb1_master_chroma_phase(el)!=phase)return false;
+    }
+    raw->el_filter=filter;
+    return true;
+}
+
+static enum cb1_master_status master_reconstruct(pl_renderer renderer,
     const struct pl_frame *source,const void *metadata,size_t bytes,
-    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2], pl_buf host)
+    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2], pl_buf host,bool regrade,const struct cb1_master_el_source *el_source)
 {
     if(!renderer || !source || !target || !isfinite(pts))return CB1_MASTER_INVALID;
     const struct pl_frame *el=source->enhancement_layer;
@@ -117,13 +161,8 @@ enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
     enum cb1_master_status status=reference_map(&raw,&mapped,metadata,bytes,el && pts==el_pts);
     if(status!=CB1_MASTER_READY)return status;
     if(!pl_cb1_dovi_reference_frame_supported(source,raw.bl_depth) || source->num_overlays ||
-       (raw.residual && (!pl_cb1_dovi_reference_frame_supported(el,raw.el_depth) || el->num_overlays)))
+       !cb1_master_reference_select_el(&raw,source,metadata,el_source))
         return CB1_MASTER_UNSUPPORTED;
-    if(raw.residual){
-        int scale=av_dovi_get_header(metadata)->el_spatial_resampling_filter_flag?2:1;
-        if(el->crop.x1*scale!=source->crop.x1 || el->crop.y1*scale!=source->crop.y1)
-            return CB1_MASTER_UNSUPPORTED;
-    }
     const struct pl_tex_params *out=&target->params;
     const pl_fmt fmt=out->format;
     if(!out->renderable || !fmt || out->w!=source->crop.x1 || out->h!=source->crop.y1 ||
@@ -134,9 +173,12 @@ enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
            out->w!=3840 || out->h!=2160 || !host->data || !host->params.storable ||
            host->params.size<3840ULL*2160*16)
             return CB1_MASTER_UNSUPPORTED;
-    }else if(fmt->type!=PL_FMT_FLOAT || fmt->component_depth[0]!=32 ||
-             fmt->component_depth[1]!=32 || fmt->component_depth[2]!=32){
-        return CB1_MASTER_UNSUPPORTED;
+    }else{
+        bool fp32=fmt->type==PL_FMT_FLOAT && fmt->component_depth[0]==32 &&
+                  fmt->component_depth[1]==32 && fmt->component_depth[2]==32;
+        bool compact=regrade && finish && fmt->type==PL_FMT_UNORM;
+        for(int i=0;i<4;i++)compact=compact && fmt->component_depth[i]==16;
+        if(!fp32 && !compact)return CB1_MASTER_UNSUPPORTED;
     }
 
     struct pl_frame image=*source;
@@ -177,4 +219,26 @@ enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
     const bool ok=prune?pl_render_image_cb1_active_rows(renderer,&image,&output,&params,
         active_rows[0],active_rows[1]):pl_render_image(renderer,&image,&output,&params);
     return ok?CB1_MASTER_READY:CB1_MASTER_FAILED;
+}
+
+enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2],pl_buf host)
+{
+    return master_reconstruct(renderer,source,metadata,bytes,pts,el_pts,target,finish,active_rows,host,false,NULL);
+}
+
+enum cb1_master_status cb1_master_reconstruct_regrade_filtered(pl_renderer renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2],
+    const struct cb1_master_el_source *el_source)
+{
+    return master_reconstruct(renderer,source,metadata,bytes,pts,el_pts,target,finish,active_rows,NULL,true,el_source);
+}
+
+enum cb1_master_status cb1_master_reconstruct_regrade(pl_renderer renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2])
+{
+    return cb1_master_reconstruct_regrade_filtered(renderer,source,metadata,bytes,pts,el_pts,target,finish,active_rows,NULL);
 }

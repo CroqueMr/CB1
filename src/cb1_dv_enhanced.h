@@ -34,6 +34,8 @@ bool dvbridge_creative_enhanced_source(struct cb1_dv_enhanced_source *,
     const void *, size_t, const struct dvbridge_policy *);
 bool dvbridge_creative_enhanced_source_b(struct cb1_dv_enhanced_source *,
     const void *, size_t, const struct dvbridge_policy *);
+bool dvbridge_creative_prepare_enhanced(struct dvbridge_creative_plan *, struct cb1_dv_enhanced_source *,
+    const void *, size_t, const struct dvbridge_policy *);
 enum cb1_dv_enhanced_status cb1_dv_enhanced_build(struct cb1_dv_enhanced_plan *,
     const struct cb1_dv_enhanced_source *, const struct dvbridge_policy *);
 /* AI guidance has effective L1 but no authored creative anchors. */

@@ -6,7 +6,7 @@
 #include <string.h>
 
 enum { MAX_SAMPLES=256, MOTION_VALUES=1728 };
-struct sample { struct cb1_hdr10_descriptor d;struct cb1_ai_identity id;float motion[MOTION_VALUES],difference,shape;bool exposure,candidate,settled,gap; };
+struct sample { struct cb1_hdr10_descriptor d;struct cb1_ai_identity id;float motion[MOTION_VALUES],difference,shape;bool exposure,candidate,settled,gap,source_refresh; };
 struct cb1_hdr10_temporal {
     struct sample samples[MAX_SAMPLES];size_t count;
     uint64_t stream,revision;bool active,ended,calibrated;
@@ -84,6 +84,11 @@ static bool cut_candidate(const struct cb1_hdr10_temporal *ctx,size_t i,size_t o
 enum cb1_ai_status cb1_hdr10_temporal_push(struct cb1_hdr10_temporal *ctx,
     const struct cb1_hdr10_descriptor *d,const float motion[MOTION_VALUES],struct cb1_ai_identity id)
 {
+    return cb1_hdr10_temporal_push_scene(ctx,d,motion,id,false);
+}
+enum cb1_ai_status cb1_hdr10_temporal_push_scene(struct cb1_hdr10_temporal *ctx,
+    const struct cb1_hdr10_descriptor *d,const float motion[MOTION_VALUES],struct cb1_ai_identity id,bool source_refresh)
+{
     if(!ctx || !ctx->active || !d || !motion || id.stream!=ctx->stream || id.revision!=ctx->revision ||
         !isfinite(d->pts) || d->pts<0)return CB1_AI_INVALID;
     for(unsigned i=0;i<35;++i)if(!isfinite(d->global[i]))return CB1_AI_INVALID;
@@ -92,7 +97,7 @@ enum cb1_ai_status cb1_hdr10_temporal_push(struct cb1_hdr10_temporal *ctx,
     if(d->global[0]<0 || d->global[1]>1 || d->global[0]>d->global[2] || d->global[2]>d->global[1])return CB1_AI_INVALID;
     if(ctx->count){
         struct sample *last=&ctx->samples[ctx->count-1];
-        if(last->id.picture==id.picture)return d->pts==last->d.pts?CB1_AI_READY:CB1_AI_INVALID;
+        if(last->id.picture==id.picture)return d->pts==last->d.pts && source_refresh==last->source_refresh?CB1_AI_READY:CB1_AI_INVALID;
         /* A presentation hold may extend lookahead beyond the next decoded sample.
          * Only decoded samples determine ordering; a new sample reanchors lookahead. */
         if(d->pts<=last->d.pts || id.picture<=last->id.picture)return CB1_AI_INVALID;
@@ -101,7 +106,8 @@ enum cb1_ai_status cb1_hdr10_temporal_push(struct cb1_hdr10_temporal *ctx,
     if(ctx->count==MAX_SAMPLES)return CB1_AI_PENDING;
     struct sample *s=&ctx->samples[ctx->count];s->d=*d;s->id=id;memcpy(s->motion,motion,sizeof(s->motion));
     s->difference=s->shape=0;s->exposure=s->candidate=s->settled=false;
-    s->gap=ctx->count && d->pts-ctx->samples[ctx->count-1].d.pts>1.;
+    s->source_refresh=source_refresh;
+    s->gap=ctx->count && (source_refresh || d->pts-ctx->samples[ctx->count-1].d.pts>1.);
     if(ctx->count && !s->gap)motion_edge(ctx->samples[ctx->count-1].motion,motion,s);
     else if(!ctx->count)ctx->active_cut=d->pts;
     ctx->frontier=d->pts;++ctx->count;
@@ -193,7 +199,7 @@ enum cb1_ai_status cb1_hdr10_temporal_poll(struct cb1_hdr10_temporal *ctx,
         ctx->history_energy=ctx->history_mass=0;
     }
     while(start<end && ctx->samples[start].d.pts<ctx->active_cut)++start;
-    struct cb1_hdr10_temporal_result result={.id=id,.pts=pts,.observed_until=ctx->samples[observed-1].d.pts};
+    struct cb1_hdr10_temporal_result result={.id=id,.pts=pts,.source_refresh=ctx->samples[requested].source_refresh,.observed_until=ctx->samples[observed-1].d.pts};
     bool ok=start<end && baseline(ctx,start,end,end<observed,result.base,&result.peak);
     memcpy(result.calibration,ctx->calibration,sizeof(result.calibration));
     if(fesetround(rounding) || !ok)return CB1_AI_INVALID;

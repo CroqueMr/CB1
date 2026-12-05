@@ -201,6 +201,31 @@ pl_tex cb1_processing_pq_encoder(struct cb1_processing *state, pl_gpu gpu)
     return prepare_colour(state,gpu) ? state->pq_texture[1] : NULL;
 }
 
+bool cb1_processing_layout_get(struct cb1_processing_layout *out,const struct pl_frame *source)
+{
+    if(!out || !source || source->num_planes<1 || source->num_planes>4)return false;
+    memset(out,0,sizeof(*out));
+    out->crop=source->crop;
+    out->bits=source->repr.bits;
+    out->levels=source->repr.levels;
+    out->alpha=source->repr.alpha;
+    out->planes=source->num_planes;
+    for (int p=0;p<source->num_planes;p++) {
+        const struct pl_plane *in=&source->planes[p];
+        if (!in->texture) return false;
+        out->plane[p].width=in->texture->params.w;
+        out->plane[p].height=in->texture->params.h;
+        out->plane[p].type=in->texture->params.format->type;
+        out->plane[p].components=in->components;
+        memcpy(out->plane[p].mapping,in->component_mapping,sizeof(in->component_mapping));
+        for (int c=0;c<4;c++) out->plane[p].depth[c]=in->texture->params.format->component_depth[c];
+        out->plane[p].shift_x=in->shift_x;
+        out->plane[p].shift_y=in->shift_y;
+        out->plane[p].flipped=in->flipped;
+    }
+    return true;
+}
+
 bool cb1_processing_prepare(struct cb1_processing *state, pl_gpu gpu,
     const struct pl_frame *source, const void *metadata, size_t bytes,
     bool paired, uint32_t requested)
@@ -239,23 +264,7 @@ bool cb1_processing_prepare(struct cb1_processing *state, pl_gpu gpu,
             }
         }
     } else if (bytes) return false;
-    next.layout.crop=source->crop;
-    next.layout.bits=source->repr.bits;
-    next.layout.levels=source->repr.levels;
-    next.layout.planes=source->num_planes;
-    for (int p=0;p<source->num_planes;p++) {
-        const struct pl_plane *in=&source->planes[p];
-        if (!in->texture) return false;
-        next.layout.plane[p].width=in->texture->params.w;
-        next.layout.plane[p].height=in->texture->params.h;
-        next.layout.plane[p].type=in->texture->params.format->type;
-        next.layout.plane[p].components=in->components;
-        memcpy(next.layout.plane[p].mapping,in->component_mapping,sizeof(in->component_mapping));
-        for (int c=0;c<4;c++) next.layout.plane[p].depth[c]=in->texture->params.format->component_depth[c];
-        next.layout.plane[p].shift_x=in->shift_x;
-        next.layout.plane[p].shift_y=in->shift_y;
-        next.layout.plane[p].flipped=in->flipped;
-    }
+    if(!cb1_processing_layout_get(&next.layout,source))return false;
     next.lookup_supported=gpu && gpu->glsl.version>=300 &&
         pl_find_fmt(gpu,PL_FMT_FLOAT,1,32,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR);
     next.compute_supported=gpu && gpu->glsl.compute;

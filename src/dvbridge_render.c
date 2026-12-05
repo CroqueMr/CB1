@@ -28,17 +28,34 @@
 #include <libplacebo/filters.h>
 #include <libplacebo/dispatch.h>
 #include <libplacebo/opengl.h>
+#if defined(DVBRIDGE_DESKTOP_GL)
+#include "dvbridge_gl_api.h"
+#define DVBRIDGE_BUFFER_STORAGE "glBufferStorage"
+#else
 #include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
+#define DVBRIDGE_BUFFER_STORAGE "glBufferStorageEXT"
+#endif
 #include <EGL/egl.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "cb1_processing.h"
+
+struct reference_source_key {
+    struct cb1_processing_layout layout[2];
+    double pts, el_pts;
+    enum dvbridge_fel_filter filter;
+    struct cb1_master_el_source el_source;
+    uint32_t failed_groups;
+    bool paired, optimizations;
+};
+
 struct dvbridge_dv_slot {
     bool active, retiring, ready, quarantined;
-    bool borrowed_storage, ordered_handoff;
+    bool borrowed_storage, ordered_handoff, reference_curve, reference_writable;
     GLsync fence;
     PFNGLCLIENTWAITSYNCPROC wait_sync;
     PFNGLDELETESYNCPROC delete_sync;
@@ -52,6 +69,9 @@ struct dvbridge_dv_slot {
     GLuint buffers[3], program, sampler;
     const uint32_t *mapped;
     void *source_metadata;
+    size_t reference_source_bytes;
+    uint64_t reference_profile_id, reference_profile_revision;
+    struct reference_source_key reference_source_key;
     unsigned groups;
     pl_tex packed_target;
     pl_tex ai_direct_target;
@@ -84,6 +104,7 @@ struct direct_output {
     bool flip, custom_quantize, limited;
     unsigned bits;
     const struct pl_color_space *sdr_target;
+    const struct pl_cb1_luminance_curve *curve;
     float sdr_gamma[3];
     bool custom_gamma;
     struct reference_resolve quantize;
@@ -103,9 +124,9 @@ static struct pl_hook_res sdr_intermediate(void *priv,const struct pl_hook_param
 static bool render_sdr_direct(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct dvbridge_identity *id,
     const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
-    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits);
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits,
+    const struct pl_cb1_luminance_curve *curve);
 
-#include "cb1_processing.h"
 
 struct player_led_compute {
     GLuint program, sampler;
@@ -115,6 +136,9 @@ struct player_led_compute {
 
 struct dvbridge_renderer {
     pl_gpu gpu;
+    pl_buf studio_peak;
+    bool studio_peak_failed,studio_peak_expansion;
+    struct dvbridge_identity studio_peak_id;
     struct cb1_sdr_expansion *sdr_expansion;
     struct cb1_sdr_l1_history sdr_l1_committed, sdr_l1_pending;
     uint64_t sdr_source_epoch;
@@ -131,6 +155,7 @@ struct dvbridge_renderer {
     struct dvbridge_candidate *pending;
     bool ready, direct_output, overlay_visible;
     bool sdr_reconstruction; /* Call-scoped: no DV transport candidate for SDR. */
+    pl_rect2df sdr_picture; /* Active rectangle of the staged video surface. */
     bool l2_trims_disabled;
     struct cb1_cmv40_options cmv40;
     enum cb1_cmv40_status cmv40_status;
@@ -141,7 +166,7 @@ struct dvbridge_renderer {
     bool enhanced_analytic_pq, enhanced_authored, enhanced_skip_aux, enhanced_authored_curve;
     bool enhanced_prepack, ai_enhanced_fused, ai_fusion_failed;
     int enhanced_placed_y;
-    unsigned enhanced_program_key;
+    unsigned enhanced_program_key, enhanced_previous_program_key;
     bool ai_enhanced_prepack;
     GLuint ai_enhanced_stats_texture;
     pl_tex ai_enhanced_stats;
@@ -149,6 +174,7 @@ struct dvbridge_renderer {
     pl_tex ai_enhanced_native, ai_enhanced_packed;
     bool processing_optimizations;
     enum dvbridge_fel_filter fel_filter;
+    struct cb1_master_el_source reference_el;
     uint32_t processing_failed_groups;
     struct cb1_processing processing;
     struct pl_color_space reconstructed_color;
@@ -161,14 +187,19 @@ struct dvbridge_renderer {
     bool authored_analytic_pq;
     bool authored_fel_lookup;
     bool master_ipt_compact;
-#ifdef CB1_TEST_LEGACY_ANALYSIS
     GLuint dv_analysis_program;
-#endif
-    GLuint enhanced_program, enhanced_texture;
+    GLuint enhanced_program, enhanced_previous_program, enhanced_texture;
     GLuint enhanced_packed_texture, enhanced_packed_fbo;
     bool enhanced_pq_lookup;
     struct dvbridge_gl_packer *dv_transport_packer;
     struct dvbridge_dv_policy_snapshot dv_committed;
+    struct {
+        void *metadata;
+        size_t bytes;
+        uint64_t profile_id, profile_revision;
+        struct reference_source_key source;
+        pl_tex film;
+    } reference_cache;
     bool dv_has_committed;
     struct cb1_dv_enhanced_plan enhanced_committed;
     uint64_t enhanced_stream;
@@ -184,6 +215,72 @@ static bool ai_render_pixels(struct dvbridge_renderer *r,const struct pl_frame *
     struct direct_output *sdr);
 static bool dve_requirements(pl_gpu gpu);
 static double dv_ideal_pq(double nits);
+static struct pl_cb1_luminance_curve luminance_curve(
+    const struct dvbridge_curve_config *config, float scale);
+
+static float authored_mastering_peak(const AVDOVIMetadata *metadata);
+
+static void resolve_hdr_base(struct pl_cb1_luminance_curve *curve, const struct pl_frame *frame,
+                             const void *metadata, size_t bytes)
+{
+    if (!pl_cb1_hdr_peak_expansion(curve->hdr_mapping) ||
+        (frame && frame->color.transfer != PL_COLOR_TRC_PQ && !metadata))
+        return;
+    float peak = dvbridge_metadata_bounds(metadata, bytes) ? authored_mastering_peak(metadata) : 0;
+    if (!peak && frame) {
+        const struct pl_hdr_metadata *hdr = &frame->color.hdr;
+        if (hdr->max_luma > 0 && hdr->max_luma <= 10000)
+            peak = hdr->max_luma;
+        else if (hdr->max_cll > 0 && hdr->max_cll <= 10000)
+            peak = hdr->max_cll;
+    }
+    if (peak)
+        curve->hdr_mapping.source_peak = peak;
+    else if (!curve->hdr_mapping.source_peak)
+        curve->hdr_mapping.source_peak = 1000;
+}
+
+static bool processing_supported(const struct dvbridge_curve_config *c)
+{
+    // Mastering mapping needs verified raw PQ mastering metadata and a separate
+    // principal mapper. Never apply it as another output-referred correction.
+    return !c || (pl_cb1_processing_controls_valid(&c->processing) &&
+                   !pl_cb1_processing_value(&c->processing,PL_CB1_TWEAK_MAPPING));
+}
+
+/* Quick is resolved in the actual output owner's linear display domain.
+ * Keep the legacy point/tweak admission behavior unchanged. */
+static bool quick_matches_display(const struct dvbridge_curve_config *c,
+                                  const struct dvbridge_policy *policy)
+{
+    return !pl_cb1_processing_quick_active(&c->processing) ||
+        (c->black_nits==(float)policy->expert_black_nits &&
+         c->processing.quick.black_nits==c->black_nits &&
+         c->gamut==policy->tv.gamut);
+}
+
+static bool raw_processing_supported(const struct dvbridge_curve_config *c,
+                                     const struct pl_frame *source)
+{
+    if (processing_supported(c))
+        return true;
+    if (!c || !source || !pl_cb1_processing_controls_valid(&c->processing))
+        return false;
+    float ignored;
+    const unsigned mode = pl_cb1_processing_value(&c->processing,PL_CB1_TWEAK_MAPPING);
+    return mode &&
+        c->source_hdr && c->output_hdr10 && !c->num_points && !c->black_nits &&
+        source->color.transfer==PL_COLOR_TRC_PQ && !source->enhancement_layer && !source->repr.dovi &&
+        isfinite(source->color.hdr.min_luma) && source->color.hdr.min_luma>=0 &&
+        source->color.hdr.min_luma<source->color.hdr.max_luma &&
+        pl_cb1_processing_map(mode,0,source->color.hdr.max_luma,c->target_nits,c->sdr_white_nits,&ignored);
+}
+
+static bool local_curve_active(const struct pl_cb1_luminance_curve *curve)
+{
+    return curve->compressor.ratio || curve->hdr_mapping.target_peak ||
+        curve->count || pl_cb1_processing_active(curve->processing);
+}
 static enum dvbridge_dv_policy_status dv_retire(struct dvbridge_renderer *r);
 static void dv_delete_storage(GLuint buffers[3],GLuint sampler,const void *mapped);
 
@@ -199,6 +296,8 @@ struct reference_hook {
     bool expert;
     struct pl_tone_map_params expert_tone;
     float expert_shape[3];
+    const struct pl_cb1_luminance_curve *curve;
+    pl_buf studio_peak;
     float expert_pq_cap;
     struct dvbridge_creative_plan creative_plan;
     const struct dvbridge_cm4_coefficients *cm4;
@@ -330,10 +429,25 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             .description="Retain exact signal black before Expert mapping"};
         h->failed = !pl_shader_custom(p->sh, &capture);
         if(h->expert){
-            pl_shader_color_map_ex(p->sh,&h->creative_mapper,pl_color_map_args(
+            struct pl_cb1_luminance_curve authored={0};
+            const struct pl_cb1_processing *processing=NULL;
+            if(h->curve){
+                authored=*h->curve;
+                processing=authored.processing;
+                authored.processing=NULL;
+            }
+            const bool replace = pl_cb1_hdr_mapping_active(authored.hdr_mapping);
+            struct pl_color_map_args args = {
                 .src=h->creative_source,.dst=h->creative_target,.state=h->creative_state,
-                .prelinearized=p->color.transfer==PL_COLOR_TRC_LINEAR,.cb1_tone_map=&h->expert_tone,
-                .cb1_tone_shape={h->expert_shape[0],h->expert_shape[1],h->expert_shape[2]}));
+                .prelinearized=p->color.transfer==PL_COLOR_TRC_LINEAR,
+                .cb1_tone_map=replace ? NULL : &h->expert_tone};
+            if (replace)
+                args.dst.hdr.min_luma = h->creative_plan.policy.expert_black_nits;
+            else
+                memcpy(args.cb1_tone_shape,h->expert_shape,sizeof(args.cb1_tone_shape));
+            pl_shader_cb1_sample_source_peak(p->sh,h->studio_peak,&args.src,args.prelinearized,h->rect);
+            pl_shader_color_map_cb1_curve(p->sh,&h->creative_mapper,&args,
+                                          authored.count || replace ? &authored : NULL);
             if(h->cm4){
                 if(h->expert_tone.output_min==0 && h->cm4->sop[1]>0)
                     h->failed|=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
@@ -342,6 +456,15 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 h->failed|=!dvbridge_creative_cm4_shader(p->sh,h->cm4);
             }
             h->failed|=!cb1_hdr10_expert_trim(p->sh,&h->creative_plan,h->creative_target.primaries);
+            if(h->studio_peak)pl_shader_cb1_sample_peak(p->sh,h->studio_peak,
+                pl_raw_primaries_get(h->creative_target.primaries),h->rect);
+            h->failed|=!pl_shader_cb1_apply_processing_bounded(p->sh,h->creative_state,processing,
+                pl_raw_primaries_get(h->creative_target.primaries),h->creative_target.hdr.max_luma,
+                cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),
+                replace ? authored.hdr_mapping.target_peak : 0);
+            if (!h->failed && h->studio_peak)
+                pl_shader_cb1_sample_output_peak(p->sh,h->studio_peak,
+                    pl_raw_primaries_get(h->creative_target.primaries),h->rect);
             const struct pl_custom_shader domain={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
                 .output_w=abs(p->dst_rect.x1-p->dst_rect.x0),
                 .output_h=abs(p->dst_rect.y1-p->dst_rect.y0),.body="",
@@ -383,7 +506,10 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
         h->failed = h->failed || !pl_shader_custom(p->sh,&enhance);
     }
     /* Preserve zero at OLED black unless the authored CM4 offset lifts it. */
-    const int keep_black=!h->expert || (h->expert_tone.output_min==0 && (!h->cm4 || h->cm4->sop[1]<=0));
+    float calibrated_black[3]={0};
+    if(h->curve)pl_cb1_processing_calibrate(h->curve->processing,calibrated_black);
+    const bool lifts_black=calibrated_black[0]>0 || calibrated_black[1]>0 || calibrated_black[2]>0;
+    const int keep_black=!h->expert || (h->expert_tone.output_min==0 && (!h->cm4 || h->cm4->sop[1]<=0) && !lifts_black);
     struct pl_shader_var vars[] = {
         {.var=pl_var_mat3("reference_bt2020"),.data=&h->to_bt2020,.dynamic=true},
         {.var=pl_var_vec4("reference_area"),.data=h->rect,.dynamic=true},
@@ -506,15 +632,51 @@ static struct dvbridge_geometry source_geometry(struct dvbridge_geometry source)
 }
 
 /* Allocate full-size RGB backing only for an actual consumer. */
-static bool ensure_rgb(struct dvbridge_renderer *r)
+static void clear_reference_cache(struct dvbridge_renderer *r)
 {
+    av_free(r->reference_cache.metadata);
+    memset(&r->reference_cache,0,sizeof(r->reference_cache));
+}
+
+void dvbridge_render_dv_reference_curve_forget(struct dvbridge_renderer *r)
+{
+    if(!r)return;
+    clear_reference_cache(r);
+    if(r->dv.reference_curve)r->dv.reference_writable=true;
+}
+
+static bool ensure_rgb_format(struct dvbridge_renderer *r,pl_fmt fmt)
+{
+    clear_reference_cache(r);
     int width=r->target_width?r->target_width:3840;
     int height=r->target_height?r->target_height:2160;
-    if(r->rgb && r->rgb->params.w==width && r->rgb->params.h==height)return true;
-    pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,
-        PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE);
+    if(r->rgb && r->rgb->params.w==width && r->rgb->params.h==height &&
+       r->rgb->params.format==fmt)return true;
     return fmt && pl_tex_recreate(r->gpu,&r->rgb,pl_tex_params(.w=width,.h=height,.format=fmt,
         .sampleable=true,.renderable=true,.blit_dst=true));
+}
+
+static bool ensure_rgb(struct dvbridge_renderer *r)
+{
+    return ensure_rgb_format(r,pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,
+        PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE));
+}
+
+static bool compact_reference_format(pl_fmt fmt)
+{
+    if(!fmt || fmt->type!=PL_FMT_UNORM || fmt->num_components!=4)return false;
+    for(int i=0;i<4;i++)if(fmt->component_depth[i]!=16)return false;
+    return true;
+}
+
+/* Only the final normalized PQ picture is reduced; reconstruction and all
+ * other users of rgb retain their FP32 contract. Alpha carries validity. */
+static bool ensure_reference_rgb(struct dvbridge_renderer *r,bool compact)
+{
+    if(!compact)return ensure_rgb(r);
+    pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_UNORM,4,16,16,
+        PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_BLENDABLE);
+    return (compact_reference_format(fmt) && ensure_rgb_format(r,fmt)) || ensure_rgb(r);
 }
 
 static bool p5_preserve_backing(struct dvbridge_renderer *r)
@@ -538,12 +700,16 @@ struct active_mask {
     pl_shader native_shader;
     bool early_mask, source_domain, source_overlay, straight_overlay, linear_output;
     bool reference_transport, exact_reference, profile5_transport, scaled_quad;
-    bool ipt_quad, gui_quad;
+    bool ipt_quad, gui_quad, canonical_ipt;
     const struct cb1_master_ipt *ipt;
     const pl_tex *ipt_pq;
     pl_tex reference_target;
     pl_tex reference_source;
     pl_tex scaled_reference;
+    pl_buf studio_peak;
+    const struct pl_dovi_metadata *peak_dovi;
+    unsigned peak_depth;
+    float peak_rect[4];
     float scaled_rect[4];
     const struct dvbridge_native_overlay *overlay;
     float nonlinear[9], offset[3], linear[9];
@@ -656,6 +822,24 @@ static struct pl_hook_res reuse_source_picture(struct active_mask *mask,const st
         .repr=p->repr,.color=p->color,.components=p->components,.rect=p->rect};
 }
 
+static const char canonical_ipt_pack[] =
+    "ivec2 p=ivec2(gl_FragCoord.xy);if(flip_y!=0u)p.y=raster_size.y-1-p.y;\n"
+    "bool odd=(p.x&1)!=0;vec3 own=vec3(0),peer=vec3(0);\n"
+    "#ifdef CB1_IPT_QUAD\n int fetches=1;\n#else\n int fetches=odd?2:1;\n#endif\n"
+    "for(int i=0;i<fetches;i++){ivec2 q=ivec2(p.x-i,p.y);\n"
+    "bool inside=float(q.x)>=active_area.x && float(q.x)<active_area.z && "
+    "float(q.y)>=active_area.y && float(q.y)<active_area.w;\n"
+    "vec3 rgb=inside?clamp(texelFetch(scaled_reference,q,0).rgb,0.0,1.0):vec3(0);\n"
+    "#ifdef CB1_NATIVE_OVERLAY\n"
+    "if(float(q.x)>=overlay_area.x && float(q.x)<overlay_area.z && "
+    "float(q.y)>=overlay_area.y && float(q.y)<overlay_area.w){\n"
+    "vec4 gui=texture(subtitle_gui,vec2((float(q.x)+.5)/float(raster_size.x),"
+    "(float(raster_size.y-1-q.y)+.5)/float(raster_size.y)));\n"
+    "#ifdef CB1_OVERLAY_PQ\n rgb=clamp(gui.rgb+rgb*(1.0-gui.a),0.0,1.0);\n"
+    "#else\n if(gui.a>0.0)rgb=clamp(cb1_gui_pq(gui.rgb)*gui.a+rgb*(1.0-gui.a),0.0,1.0);\n"
+    "#endif\n }\n#endif\n if(i==0)own=rgb;else peer=rgb;}\n"
+    "color=cb1_carrier(cb1_packet(cb1_source_codes(own,peer,odd),uint(p.y*raster_size.x+p.x)));\n";
+
 /* Public libplacebo hook/resource adapter for the replacement fused kernels. */
 static struct pl_hook_res pack_active_area(void *priv, const struct pl_hook_params *p)
 {
@@ -738,7 +922,7 @@ static struct pl_hook_res pack_active_area(void *priv, const struct pl_hook_para
     struct pl_custom_shader shader = {
         /* Fused AI already declares extensions before its image uniforms. */
         .prelude=!mask->scaled_quad && !mask->ipt_quad &&
-            (mask->ai_renderer || (!mask->gui_quad && mask->reference_transport)) ? NULL : "#extension GL_KHR_shader_subgroup_basic : require\n"
+            (mask->ai_renderer || mask->canonical_ipt || (!mask->gui_quad && mask->reference_transport)) ? NULL : "#extension GL_KHR_shader_subgroup_basic : require\n"
                  "#extension GL_KHR_shader_subgroup_quad : require\n",
         .header=header,
         .input=mask->scaled_reference?PL_SHADER_SIG_NONE:PL_SHADER_SIG_COLOR, .output=PL_SHADER_SIG_COLOR,
@@ -747,7 +931,7 @@ static struct pl_hook_res pack_active_area(void *priv, const struct pl_hook_para
         .variables=vars, .num_variables=
             mask->ipt ? 14 : mask->scaled_reference ? 10 : mask->overlay ? 9 : 5,
         .descriptors=desc, .num_descriptors=descriptors,
-        .body=CB1_COMPOSITE_BODY_GLSL};
+        .body=mask->canonical_ipt ? canonical_ipt_pack : CB1_COMPOSITE_BODY_GLSL};
     // An early return must reach the transport target, never an intermediate image.
     mask->failed = mask->failed || p->stage != PL_HOOK_OUTPUT ||
                    (mask->early_mask && mask->native_shader != p->sh) || pl_shader_is_compute(p->sh) ||
@@ -823,7 +1007,7 @@ static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_para
 
 struct dvbridge_renderer *dvbridge_renderer_create(pl_gpu gpu)
 {
-    if (!gpu || pl_cb1_processing_abi()!=PL_CB1_PROCESSING_ABI ||
+    if (!gpu || pl_cb1_curve_abi()!=PL_CB1_CURVE_ABI || pl_cb1_processing_abi()!=PL_CB1_PROCESSING_ABI ||
         pl_cb1_chroma_filter_abi()!=PL_CB1_CHROMA_FILTER_API ||
         pl_cb1_expert_tone_abi()!=PL_CB1_EXPERT_TONE_ABI)
         return NULL;
@@ -911,6 +1095,11 @@ enum cb1_cmv40_status dvbridge_renderer_cmv40_status(const struct dvbridge_rende
     return r && r->ready?r->cmv40_status:CB1_CMV40_OFF;
 }
 
+void dvbridge_renderer_set_reference_el_source(struct dvbridge_renderer *r,const struct cb1_master_el_source *el)
+{
+    if(r)r->reference_el=el?*el:(struct cb1_master_el_source){0};
+}
+
 void dvbridge_renderer_set_fel_filter(struct dvbridge_renderer *r, enum dvbridge_fel_filter filter)
 {
     if (r) r->fel_filter = filter>=DVBRIDGE_FEL_DEFAULT && filter<=DVBRIDGE_FEL_REFERENCE ? filter : DVBRIDGE_FEL_DEFAULT;
@@ -961,16 +1150,78 @@ static void dve_release_images(struct dvbridge_renderer *r)
     glDeleteFramebuffers(1,&r->enhanced_packed_fbo);r->enhanced_packed_fbo=0;
 }
 
+void dvbridge_renderer_begin_studio_peak_for_domain(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, bool source)
+{
+    if (!r || (!id && !r->studio_peak) ||
+        (id && r->studio_peak && dvbridge_identity_equal(id,&r->studio_peak_id))) return;
+    pl_buf_destroy(r->gpu,&r->studio_peak);
+    r->studio_peak_id=(struct dvbridge_identity){0};
+    r->studio_peak_expansion=false;
+    if (!id || r->studio_peak_failed || !r->gpu || r->gpu->limits.max_ssbo_size < 512*sizeof(uint32_t) ||
+        r->gpu->glsl.version < (r->gpu->glsl.gles ? 310 : 430)) return;
+    GLint blocks=0;
+    glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS,&blocks);
+    if (blocks < 1) return;
+    const uint32_t zero[768]={0};
+    const size_t size = source && r->gpu->limits.max_ssbo_size >= sizeof(zero) ?
+        sizeof(zero) : 512 * sizeof(uint32_t);
+    r->studio_peak=pl_buf_create(r->gpu,pl_buf_params(.size=size,
+        .storable=true,.host_readable=true,.initial_data=zero));
+    if (r->studio_peak) r->studio_peak_id=*id;
+}
+
+void dvbridge_renderer_begin_studio_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id)
+{
+    dvbridge_renderer_begin_studio_peak_for_domain(r,id,false);
+}
+
+static bool read_studio_peak(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, float *nits, unsigned bank)
+{
+    uint32_t bins[256];
+    if (!r || !id || !nits || !r->studio_peak ||
+        r->studio_peak->params.size < (bank + 1) * sizeof(bins) ||
+        !dvbridge_identity_equal(id,&r->studio_peak_id) ||
+        pl_buf_poll(r->gpu,r->studio_peak,0) ||
+        !pl_buf_read(r->gpu,r->studio_peak,bank * sizeof(bins),bins,sizeof(bins))) return false;
+    uint32_t peak=0;
+    for (unsigned i=0;i<256;i++) if (bins[i]>peak) peak=bins[i];
+    if (!peak) return false;
+    peak--;
+    memcpy(nits,&peak,sizeof(peak));
+    return isfinite(*nits) && *nits>=0;
+}
+
+bool dvbridge_renderer_read_studio_peak(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, float *nits)
+{
+    return read_studio_peak(r,id,nits,0);
+}
+
+bool dvbridge_renderer_read_studio_source_peak(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, float *nits)
+{
+    return read_studio_peak(r,id,nits,2);
+}
+
+bool dvbridge_renderer_read_studio_output_peak(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, float *nits)
+{
+    return read_studio_peak(r,id,nits,1);
+}
+
 static void renderer_free(struct dvbridge_renderer *r)
 {
+    pl_buf_destroy(r->gpu,&r->studio_peak);
+    clear_reference_cache(r);
     cb1_sdr_expansion_destroy(&r->sdr_expansion);
     if(r->analysis_storage.mapped)
         dv_delete_storage(r->analysis_storage.buffers,r->analysis_storage.sampler,r->analysis_storage.mapped);
     cb1_processing_reset(&r->processing,r->gpu);
-#ifdef CB1_TEST_LEGACY_ANALYSIS
     glDeleteProgram(r->dv_analysis_program);
-#endif
     glDeleteProgram(r->enhanced_program);
+    glDeleteProgram(r->enhanced_previous_program);
     dvbridge_gl_packer_destroy(r->dv_transport_packer);
     dvbridge_candidate_destroy(r->pending);
     dvbridge_destroy(r->context);
@@ -1025,10 +1276,43 @@ static bool fit_picture(struct dvbridge_renderer *r,const struct pl_frame *image
     return true;
 }
 
+static bool retire_failed_studio_peak(struct dvbridge_renderer *r)
+{
+    if (!r->studio_peak || r->dv.quarantined || r->retired_packed.quarantined || pl_gpu_is_failed(r->gpu))
+        return false;
+    r->studio_peak_failed=true;
+    dvbridge_renderer_begin_studio_peak(r,NULL);
+    pl_renderer_reset_errors(r->renderer,NULL);
+    return true;
+}
+
+static bool render_video(struct dvbridge_renderer *r,const struct pl_frame *image,
+    const struct pl_frame *target,const struct pl_render_params *params,
+    const struct pl_cb1_luminance_curve *curve,pl_buf peak,const float rect[4])
+{
+    return curve || peak ? pl_render_image_cb1_curve_peak(r->renderer,image,target,params,curve,peak,rect) :
+                          pl_render_image(r->renderer,image,target,params);
+}
+
+static bool render_video_retry(struct dvbridge_renderer *r,const struct pl_frame *image,
+    const struct pl_frame *target,const struct pl_render_params *params,
+    const struct pl_cb1_luminance_curve *curve)
+{
+    bool ok=render_video(r,image,target,params,curve,r->studio_peak,NULL);
+    if (r->studio_peak) {
+        const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
+        if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r))
+            ok=render_video(r,image,target,params,curve,NULL,NULL);
+    }
+    return ok;
+}
+
 static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *image,
     const struct pl_frame *target,struct pl_render_params *params,
-    struct active_mask *mask,struct reference_hook *reference,bool active_rows)
+    struct active_mask *mask,struct reference_hook *reference,bool active_rows,
+    const struct pl_cb1_luminance_curve *curve)
 {
+    if(active_rows && curve)return false;
     if(mask){mask->raster[0]=target->planes[0].texture->params.w;
         mask->raster[1]=target->planes[0].texture->params.h;}
     struct pl_frame fitted;
@@ -1057,7 +1341,10 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
     }
     uint32_t optional=params->cb1_processing?params->cb1_processing->groups:0;
     bool processing_removed=false;
-    for(unsigned attempt=0;attempt<3;attempt++){
+    const bool samples_peak=r->studio_peak && (curve || (mask && mask->studio_peak) ||
+        (reference && reference->studio_peak));
+    const unsigned attempts=3+samples_peak;
+    for(unsigned attempt=0;attempt<attempts;attempt++){
         if(mask){mask->called=mask->failed=false;mask->native_shader=NULL;}
         if(reference){reference->called=reference->failed=false;
             reference->scaled_shader=NULL;}
@@ -1066,7 +1353,8 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
         bool ok=active_rows?
             pl_render_image_cb1_active_rows(r->renderer,image,target,params,
                 top,bottom):
-            pl_render_image(r->renderer,image,target,params);
+            render_video(r,image,target,params,curve,mask && mask->source_domain ? NULL :
+                (curve ? r->studio_peak : mask ? mask->studio_peak : NULL),mask ? mask->rect : NULL);
         struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
         ok=ok && !errors.errors && !errors.num_disabled_hooks &&
             (reference?reference->called && !reference->failed:mask->called && !mask->failed);
@@ -1079,6 +1367,11 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
         /* Same-context ordered retry, before publication. Keep every lease;
          * the caller's completion fence covers every attempt. GUI failure
          * alone must not alter or blacklist the movie processing contract. */
+        if (samples_peak && retire_failed_studio_peak(r)) {
+            if(mask) mask->studio_peak=NULL;
+            if (reference) reference->studio_peak=NULL;
+            continue;
+        }
         if(mask && mask->gui_quad)mask->gui_quad=false;
         else if(optional && params->cb1_processing){
             params->cb1_processing=NULL;processing_removed=true;
@@ -1121,6 +1414,28 @@ static struct dvbridge_candidate *prepare_picture_candidate(struct dvbridge_rend
     return changed;
 }
 
+static bool decode_master_codes(pl_shader sh,const struct pl_dovi_metadata *mapping,unsigned depth);
+
+static struct pl_hook_res raw_studio_peak(void *priv,const struct pl_hook_params *p)
+{
+    const struct active_mask *mask=priv;
+    if(!mask->studio_peak)return (struct pl_hook_res){.output=PL_HOOK_SIG_NONE};
+    const bool saved=pl_shader_custom(p->sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .header="vec4 cb1_peak_signal;\n",.body="cb1_peak_signal=color;\n"});
+    if(!saved || !decode_master_codes(p->sh,mask->peak_dovi,mask->peak_depth))
+        return (struct pl_hook_res){.failed=true};
+    const struct pl_color_space source_light = {
+        .primaries = PL_COLOR_PRIM_BT_2020, .transfer = PL_COLOR_TRC_LINEAR,
+    };
+    pl_shader_cb1_sample_source_peak(p->sh,mask->studio_peak,&source_light,true,mask->peak_rect);
+    pl_shader_cb1_sample_peak(p->sh,mask->studio_peak,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),mask->peak_rect);
+    return (struct pl_hook_res){.output=PL_HOOK_SIG_NONE,
+        .failed=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+            .body="color=cb1_peak_signal;\n"})};
+}
+
 static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *source,
                         const void *metadata, size_t bytes, double pts, double el_pts,
                         struct dvbridge_geometry geometry, pl_tex packed, bool flip,
@@ -1129,7 +1444,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
                         const struct dvbridge_native_overlay *overlay,bool force_refresh,
                         struct direct_output *direct,bool enhanced_reconstruction,
                         const struct pl_cb1_dovi_reference *master,bool p5_standard,
-                        const struct cb1_master_ipt *ipt,bool native_stage)
+                        const struct cb1_master_ipt *ipt,bool native_stage,
+                        const struct pl_cb1_luminance_curve *curve)
 {
     if (!r)
         return false;
@@ -1326,7 +1642,19 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if(direct && !direct->custom_quantize)params.dither_params=&pl_dither_default_params;
     params.frame_mixer = NULL;
     params.skip_caching_single_frame = true;
-    if(direct && direct->sdr_target)sdr_final_params(&params);
+    struct pl_cb1_luminance_curve resolved;
+    if (curve && pl_cb1_hdr_peak_expansion(curve->hdr_mapping)) {
+        resolved = *curve;
+        resolve_hdr_base(&resolved,source,metadata,bytes);
+        curve = &resolved;
+    }
+    if (session && curve && curve->hdr_mapping.target_peak)
+        target.color.hdr.max_luma = curve->hdr_mapping.target_peak;
+    const struct pl_cb1_luminance_curve *video_curve = session || (!policy && !direct && !packed && !master && !enhanced_reconstruction) ? curve : NULL;
+    if(direct && direct->sdr_target) {
+        sdr_final_params(&params);
+        video_curve=direct->curve;
+    }
     // Own exact PQ-zero borders below. Do not translate an sRGB clear color
     // through the output transfer function or clear a full-raster frame twice.
     params.border = PL_CLEAR_SKIP;
@@ -1492,6 +1820,20 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         params.sigmoid_params=NULL;
     }
     mask.flip = flip;
+    // The final video stage measures only the selected picture. SDR's staged
+    // reconstruction is measured by its resolve, not before tone mapping.
+    if(!policy && (!r->sdr_reconstruction || (direct && direct->sdr_target)))
+        mask.studio_peak=r->studio_peak;
+    if(mask.studio_peak && mask.source_domain){
+        mask.peak_depth=av_dovi_get_header(metadata)->vdr_bit_depth;
+        if(mask.peak_depth<8 || mask.peak_depth>16)mask.studio_peak=NULL;
+        mask.peak_dovi=&mapped.dovi;
+        memcpy(mask.peak_rect,mask.rect,sizeof(mask.peak_rect));
+        if(mask.flip){
+            mask.peak_rect[1]=target_height-mask.rect[3];
+            mask.peak_rect[3]=target_height-mask.rect[1];
+        }
+    }
     mask.packets = dvbridge_packets(r->pending, &mask.count);
     bool authored_linear = enhanced_reconstruction && r->enhanced_linear &&
                            paired && mapped.dovi.nlq_active;
@@ -1504,9 +1846,11 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         .priv = &mask, .hook = placed_reference ? pack_placed_reference :
             master && !direct_reference && !mask.scaled_quad ? pack_scaled_reference : packed ? pack_active_area : mask_active_area,
         .signature = ipt ? 0x4342314950540001ULL : packed ? 0x4456425246555302ULL : 0x445642524c350001ULL};
-    const struct pl_hook *hooks[] = {&hook};
+    const struct pl_hook peak_hook={.stages=PL_HOOK_PRE_OUTPUT,.input=PL_HOOK_SIG_COLOR,
+        .priv=&mask,.hook=raw_studio_peak,.signature=0x4342315045414b01ULL};
+    const struct pl_hook *hooks[] = {&hook,&peak_hook};
     params.hooks = hooks;
-    params.num_hooks = 1;
+    params.num_hooks = mask.peak_dovi?2:1;
     struct reference_hook reference = {
         .to_xyz=pl_get_rgb2xyz_matrix(pl_raw_primaries_get(target.color.primaries)),
         .to_bt2020=pl_get_xyz2rgb_matrix(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)),
@@ -1517,6 +1861,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
         params.cb1_hook_color_space=true;
         reference.expert=true;reference.expert_tone=expert.tone;
+        reference.curve=curve;
+        reference.studio_peak=r->studio_peak;
         memcpy(reference.expert_shape,expert.tone_shape,sizeof(reference.expert_shape));
         reference.expert_pq_cap=cb1_hdr10_expert_ceiling(policy);
         reference.creative_plan=creative;
@@ -1585,7 +1931,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         pl_tex_clear(r->gpu, target.planes[0].texture, (float[4]){black,black,black,1});
     }
     r->ready=render_image(r,&image,&target,&params,&mask,policy?&reference:NULL,
-        mask.source_domain && mask.early_mask);
+        mask.source_domain && mask.early_mask,video_curve);
     if(r->ready && direct && direct->custom_quantize)
         r->ready=direct->quantize.called && !direct->quantize.failed;
     if (!r->ready) {
@@ -1610,7 +1956,8 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
     const struct dvbridge_hdr10_session *session,const struct dvbridge_policy *policy,
     const struct dvbridge_native_overlay *overlay,bool force_refresh,
     struct direct_output *direct,bool enhanced_reconstruction,
-    const struct pl_cb1_dovi_reference *master,bool p5_standard,const struct cb1_master_ipt *ipt)
+    const struct pl_cb1_dovi_reference *master,bool p5_standard,const struct cb1_master_ipt *ipt,
+    const struct pl_cb1_luminance_curve *curve)
 {
     if(r && r->dv.active){dvbridge_render_dv_policy_cancel(r);return false;}
     if(r)r->ready=r->direct_output=r->policy_ready=false;
@@ -1630,7 +1977,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
         (geometry.crop[3] && geometry.crop[3]!=geometry.source_height);
     if(!hdr10 || !scaled || master || enhanced_reconstruction || (r && r->dv.active))
         return render_picture(r,source,metadata,bytes,pts,el_pts,geometry,packed,flip,
-            session,policy,overlay,force_refresh,direct,enhanced_reconstruction,master,p5_standard,ipt,false);
+            session,policy,overlay,force_refresh,direct,enhanced_reconstruction,master,p5_standard,ipt,false,curve);
     if(!r)return false;
     r->ready=r->direct_output=r->policy_ready=false;
     unsigned margins[4]={0};float area[4];
@@ -1648,7 +1995,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
         .sampleable=true,.renderable=true)))return false;
     struct dvbridge_geometry native=source_geometry(geometry);
     if(!render_picture(r,source,metadata,bytes,pts,el_pts,native,NULL,false,
-        session,policy,NULL,force_refresh,NULL,false,NULL,false,NULL,true))return false;
+        session,policy,NULL,force_refresh,NULL,false,NULL,false,NULL,true,curve))return false;
     struct pl_frame image={.num_planes=1,
         .planes={{.texture=r->native_picture,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=r->reconstructed_color,
@@ -1677,7 +2024,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
     params.cb1_fp32_scaler_lut=policy!=NULL;params.hooks=hooks;
     params.num_hooks=direct && direct->custom_quantize?2:1;
     if(!p5_preserve_backing(r))return false;
-    r->ready=render_image(r,&image,&target,&params,&mask,NULL,false);
+    r->ready=render_image(r,&image,&target,&params,&mask,NULL,false,NULL);
     if(direct && direct->custom_quantize)
         r->ready=r->ready && direct->quantize.called && !direct->quantize.failed;
     r->direct_output=r->ready && direct;
@@ -1689,20 +2036,48 @@ bool dvbridge_render_rgb(struct dvbridge_renderer *r, const struct pl_frame *sou
                         const void *metadata, size_t bytes, double pts, double el_pts,
                         struct dvbridge_geometry geometry)
 {
-    return render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, NULL, NULL, NULL,false,NULL,false,NULL,false,NULL);
+    return render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, NULL, NULL, NULL,false,NULL,false,NULL,false,NULL,NULL);
 }
 
-bool dvbridge_render_hdr10_rgb(struct dvbridge_renderer *r,
+bool dvbridge_render_hdr10plus_rgb_curve(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts, struct dvbridge_geometry geometry,
+    const struct dvbridge_curve_config *config)
+{
+    if (!dvbridge_curve_active(config) || !processing_supported(config) ||
+        !config->source_hdr || !config->output_hdr10 ||
+        !config->profile_id || !config->profile_revision || !dvbridge_curve_controls_validate(config))
+        return false;
+    const struct pl_cb1_luminance_curve points = luminance_curve(config,1);
+    return render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, NULL,
+                  NULL, NULL, false, NULL, false, NULL, false, NULL, &points);
+}
+
+static bool basic_curve_valid(const struct dvbridge_hdr10_session *session,
+                              const struct dvbridge_curve_config *curve)
+{
+    return processing_supported(curve) && (!dvbridge_curve_active(curve) ||
+        (session && curve->source_hdr && curve->output_hdr10 && curve->revision &&
+         (curve->target_nits==session->target.hdr.max_luma || curve->hdr_mapping.target_peak) &&
+         dvbridge_curve_controls_validate(curve)));
+}
+
+bool dvbridge_render_hdr10_rgb_curve(struct dvbridge_renderer *r,
                               const struct dvbridge_hdr10_session *session,
                               const struct pl_frame *source,
                               const void *metadata, size_t bytes, double pts, double el_pts,
-                              struct dvbridge_geometry geometry)
+    struct dvbridge_geometry geometry,const struct dvbridge_curve_config *config)
 {
     if (!session) {
         dvbridge_renderer_reset(r);
         return false;
     }
-    return render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, session, NULL, NULL,false,NULL,false,NULL,false,NULL);
+    if (!basic_curve_valid(session,config)) {
+        dvbridge_render_policy_cancel(r);
+        return false;
+    }
+    const struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    return render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, session, NULL, NULL,false,NULL,false,NULL,false,NULL,local_curve_active(&points) ? &points : NULL);
 }
 
 bool dvbridge_render_packed(struct dvbridge_renderer *r, const struct pl_frame *source,
@@ -1711,6 +2086,15 @@ bool dvbridge_render_packed(struct dvbridge_renderer *r, const struct pl_frame *
 {
     return dvbridge_render_packed_overlay(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,NULL);
 }
+bool dvbridge_render_hdr10_rgb(struct dvbridge_renderer *r,
+                              const struct dvbridge_hdr10_session *session,
+                              const struct pl_frame *source,
+                              const void *metadata, size_t bytes, double pts, double el_pts,
+                              struct dvbridge_geometry geometry)
+{
+    return dvbridge_render_hdr10_rgb_curve(r,session,source,metadata,bytes,pts,el_pts,geometry,NULL);
+}
+
 
 static bool packed_transport_supported(const struct dvbridge_renderer *r,pl_tex target,bool reference)
 {
@@ -1788,14 +2172,13 @@ static bool render_packed_overlay(struct dvbridge_renderer *r,const struct pl_fr
         return false;
     struct transport_write_state state;
     transport_write_begin(&state);
-    bool ok = render(r, source, metadata, bytes, pts, el_pts, geometry, target, flip, NULL, NULL, overlay,force_refresh,NULL,false,master,p5_standard,ipt);
+    bool ok = render(r, source, metadata, bytes, pts, el_pts, geometry, target, flip, NULL, NULL, overlay,force_refresh,NULL,false,master,p5_standard,ipt,NULL);
     ok = glGetError() == GL_NO_ERROR && ok;
     transport_write_end(&state);
     r->ready = ok && glGetError() == GL_NO_ERROR;
     return r->ready;
 }
 
-static int master_chroma_phase(const struct pl_frame *source);
 
 bool dvbridge_render_packed_overlay(struct dvbridge_renderer *r,const struct pl_frame *source,
     const void *metadata,size_t bytes,double pts,double el_pts,struct dvbridge_geometry geometry,
@@ -1804,7 +2187,7 @@ bool dvbridge_render_packed_overlay(struct dvbridge_renderer *r,const struct pl_
     struct pl_cb1_dovi_reference raw;
     unsigned margins[4];
     /* Only Standard P5 admits the approximate IPT recipe. Master keeps its exact recipe. */
-    if(r && source && r->optimized_dv && master_chroma_phase(source)==0 &&
+    if(r && source && r->optimized_dv && cb1_master_chroma_phase(source)==0 &&
        pl_cb1_dovi_reference_frame_supported(source,10) &&
        cb1_master_reference_transport(metadata,bytes) && dvbridge_dv_profile5_transport(metadata) &&
        cb1_master_reference_map(&raw,metadata,bytes,false)==CB1_MASTER_READY &&
@@ -1817,27 +2200,11 @@ bool dvbridge_render_packed_overlay(struct dvbridge_renderer *r,const struct pl_
     return render_packed_overlay(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,overlay,false,NULL,false,NULL);
 }
 
-static int master_chroma_phase(const struct pl_frame *source)
-{
-    if(!source || source->num_planes<2 || source->num_planes>3)return -1;
-    int phase=-1;
-    for(int p=0;p<source->num_planes;p++){
-        const struct pl_plane *plane=&source->planes[p];
-        if(plane->components<1 || plane->components>4)return -1;
-        for(int c=0;c<plane->components;c++)if(plane->component_mapping[c]>0){
-            if(plane->shift_x!=-.5f || (plane->shift_y!=0 && plane->shift_y!=-.5f))return -1;
-            int current=plane->shift_y==-.5f;
-            if(phase>=0 && phase!=current)return -1;
-            phase=current;
-        }
-    }
-    return phase;
-}
 
 static enum cb1_master_status render_master_reference(struct dvbridge_renderer *r,
     const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
     struct dvbridge_geometry geometry,pl_tex target,bool flip,
-    const struct dvbridge_native_overlay *overlay,bool ipt_output)
+    const struct dvbridge_native_overlay *overlay,bool ipt_output,bool compact)
 {
     if(r)r->ready=false;
     if(!r || !source)return CB1_MASTER_INVALID;
@@ -1845,15 +2212,12 @@ static enum cb1_master_status render_master_reference(struct dvbridge_renderer *
     enum cb1_master_status status=cb1_master_reference_map(&raw,metadata,bytes,
         source->enhancement_layer && isfinite(pts) && pts==el_pts);
     if(status!=CB1_MASTER_READY)return status;
-    const int phase=master_chroma_phase(source);
-    if(raw.residual){
-        const struct pl_frame *el=source->enhancement_layer;
-        const int scale=av_dovi_get_header((const AVDOVIMetadata*)metadata)->el_spatial_resampling_filter_flag?2:1;
-        if(el->crop.x1*scale!=source->crop.x1 || el->crop.y1*scale!=source->crop.y1)return CB1_MASTER_UNSUPPORTED;
-    }
-    /* A colour-converted intermediate is not an exact source-domain carrier. */
-    if(!target || !cb1_master_reference_transport(metadata,bytes) || phase<0 ||
-       (raw.residual && phase!=master_chroma_phase(source->enhancement_layer)))return CB1_MASTER_UNSUPPORTED;
+    /* Preserve the original BL/EL contract; a filtered EL needs explicit
+     * source provenance from the decoder owner. */
+    if(!target || !cb1_master_reference_transport(metadata,bytes) ||
+       cb1_master_chroma_phase(source)<0 ||
+       !cb1_master_reference_select_el(&raw,source,metadata,compact?&r->reference_el:NULL))
+        return CB1_MASTER_UNSUPPORTED;
     if(!dvbridge_renderer_supports_mode(r,DVBRIDGE_MODE_MASTER_REFERENCE))return CB1_MASTER_GPU_UNAVAILABLE;
     /* Paired rows preserve the integer result and avoid duplicate reconstruction. */
     raw.contract=2;
@@ -1871,7 +2235,15 @@ enum cb1_master_status dvbridge_render_master_reference(struct dvbridge_renderer
     struct dvbridge_geometry geometry,pl_tex target,bool flip,
     const struct dvbridge_native_overlay *overlay)
 {
-    return render_master_reference(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,overlay,false);
+    return render_master_reference(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,overlay,false,false);
+}
+
+enum cb1_master_status dvbridge_render_reference_compact(struct dvbridge_renderer *r,
+    const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,
+    const struct dvbridge_native_overlay *overlay)
+{
+    return render_master_reference(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,overlay,false,true);
 }
 
 enum cb1_master_status dvbridge_render_master_reference_ipt(struct dvbridge_renderer *r,
@@ -1879,12 +2251,14 @@ enum cb1_master_status dvbridge_render_master_reference_ipt(struct dvbridge_rend
     struct dvbridge_geometry geometry,pl_tex target,bool flip,
     const struct dvbridge_native_overlay *overlay)
 {
-    return render_master_reference(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,overlay,true);
+    return render_master_reference(r,source,metadata,bytes,pts,el_pts,geometry,target,flip,overlay,true,false);
 }
 
 static const uint64_t player_led_hook_signature=0x434231504c440001ULL;
 
 struct player_led_render {
+    const struct pl_cb1_luminance_curve *curve;
+    pl_buf studio_peak;
     struct cb1_hdr10_expert_plan plan;
     struct dvbridge_cm4_coefficients cm4;
     float area[4];
@@ -1895,16 +2269,19 @@ struct player_led_render {
 };
 
 static bool player_led_convert(pl_shader shader,const struct pl_raw_primaries *from,
-                               const struct pl_raw_primaries *to)
+                               const struct pl_raw_primaries *to, const char *uniform)
 {
     const pl_matrix3x3 m=pl_get_color_mapping_matrix(from,to,PL_INTENT_RELATIVE_COLORIMETRIC);
     float columns[3][3];
     for(int i=0;i<3;i++)for(int j=0;j<3;j++)columns[j][i]=m.m[i][j];
-    const struct pl_shader_var matrix={.var=pl_var_mat3("player_led_basis"),
+    const struct pl_shader_var matrix={.var=pl_var_mat3(uniform),
         .data=columns,.dynamic=true};
+    char body[80];
+    const int len=snprintf(body,sizeof(body),"color.rgb=%s*color.rgb;\n",uniform);
+    if(len<0 || (size_t)len>=sizeof(body))return false;
     return pl_shader_custom(shader,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
         .output=PL_SHADER_SIG_COLOR,.variables=&matrix,.num_variables=1,
-        .body="color.rgb=player_led_basis*color.rgb;\n",.description="LLDV linear RGB basis"});
+        .body=body,.description="LLDV linear RGB basis"});
 }
 
 static bool player_led_gui(pl_shader shader, const struct player_led_render *r)
@@ -1949,6 +2326,28 @@ static bool player_led_gui(pl_shader shader, const struct player_led_render *r)
     });
 }
 
+static bool decode_master_codes(pl_shader sh, const struct pl_dovi_metadata *mapping, unsigned depth)
+{
+    struct pl_dovi_metadata dovi=*mapping;
+    struct pl_color_repr repr={.sys=PL_COLOR_SYSTEM_DOLBYVISION,.levels=PL_COLOR_LEVELS_FULL,
+        .bits={.sample_depth=depth,.color_depth=depth},.dovi=&dovi};
+    /* Raw storage is code/(2^depth-1). RPU matrices work in code/2^depth,
+     * and libplacebo normally scales RPU offsets to the storage domain. */
+    float scale=1-ldexpf(1,-(int)depth);
+    for(int i=0;i<3;i++){
+        dovi.comp[i].num_pivots=0;
+        dovi.nonlinear_offset[i]*=scale;
+    }
+    dovi.nlq_active=false;
+    struct pl_shader_var storage={.var=pl_var_float("player_led_scale"),.data=&scale,.dynamic=true};
+    const struct pl_custom_shader normalize={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .variables=&storage,.num_variables=1,.body="color.rgb*=player_led_scale;\n",
+        .description="Normalize reconstructed Dolby Vision codes"};
+    if(!pl_shader_custom(sh,&normalize))return false;
+    pl_shader_decode_color_ex(sh,&(struct pl_color_decode_args){.repr=&repr,.cb1_dovi_linear=true});
+    return true;
+}
+
 static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params *p)
 {
     struct player_led_render *render=priv;
@@ -1971,30 +2370,22 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         if(!pl_shader_custom(p->sh,&mask))return (struct pl_hook_res){.failed=true};
     }
     const struct cb1_hdr10_expert_plan *plan=&render->plan;
-    struct pl_dovi_metadata dovi=plan->source.dovi;
-    struct pl_color_repr repr={.sys=PL_COLOR_SYSTEM_DOLBYVISION,.levels=PL_COLOR_LEVELS_FULL,
-        .bits={.sample_depth=render->depth,.color_depth=render->depth},.dovi=&dovi};
-    /* Raw storage is code/(2^depth-1). RPU matrices work in code/2^depth,
-     * and libplacebo normally scales RPU offsets to the storage domain. */
-    float scale=1-ldexpf(1,-(int)render->depth);
-    for(int i=0;i<3;i++){
-        dovi.comp[i].num_pivots=0;
-        dovi.nonlinear_offset[i]*=scale;
-    }
-    dovi.nlq_active=false;
-    struct pl_shader_var storage={.var=pl_var_float("player_led_scale"),.data=&scale,.dynamic=true};
-    const struct pl_custom_shader normalize={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .variables=&storage,.num_variables=1,.body="color.rgb*=player_led_scale;\n",
-        .description="Normalize reconstructed Dolby Vision codes"};
-    if(!pl_shader_custom(p->sh,&normalize))return (struct pl_hook_res){.failed=true};
-    pl_shader_decode_color_ex(p->sh,&(struct pl_color_decode_args){.repr=&repr,.cb1_dovi_linear=true});
+    if(!decode_master_codes(p->sh,&plan->source.dovi,render->depth))
+        return (struct pl_hook_res){.failed=true};
+    pl_shader_cb1_sample_source_peak(p->sh,render->studio_peak,&plan->source.color,true,NULL);
     const bool preserve_black=!plan->tone.output_min;
-    const bool lift_black=plan->creative.backend==DVBRIDGE_CREATIVE_CM4 && render->cm4.sop[1]>0;
+    const struct pl_cb1_processing *processing = render->curve ? render->curve->processing : NULL;
+    float adjusted_black[3]={0};
+    pl_cb1_processing_calibrate(processing,adjusted_black);
+    const bool lift_black=(plan->creative.backend==DVBRIDGE_CREATIVE_CM4 && render->cm4.sop[1]>0) ||
+        adjusted_black[0]>0 || adjusted_black[1]>0 || adjusted_black[2]>0;
     /* Exact signal black only needs the mapper when a calibrated floor is set.
-     * A positive CM4 offset still needs its creative stage on that pixel. */
+     * With an optional peak sample, defer the same exact-black return until
+     * the reduction: black is a real zero-nit sample, not a missing value. */
+    const bool sample_black=preserve_black && !lift_black && render->studio_peak;
     const struct pl_custom_shader capture={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .header=lift_black?"bool player_led_black;\n":NULL,
-        .body=lift_black?"player_led_black=all(lessThanEqual(color.rgb,vec3(0.0)));\n":
+        .header=lift_black || sample_black?"bool player_led_black;\n":NULL,
+        .body=lift_black || sample_black?"player_led_black=all(lessThanEqual(color.rgb,vec3(0.0)));\n":
             "if(all(lessThanEqual(color.rgb,vec3(0.0))))"
             "return CB1_LLDV_FINISH(vec4(0.0,0.0,0.0,1.0));\n",
         .description="Preserve exact signal black"};
@@ -2006,9 +2397,17 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     mapper.force_tone_mapping_lut=true;
     mapper.lut_size=plan->tone.lut_size;
     mapper.cb1_fp32_tone_lut=true;
-    pl_shader_color_map_ex(p->sh,&mapper,pl_color_map_args(.src=plan->source.color,.dst=plan->target,
-        .state=render->state,.prelinearized=true,.cb1_tone_map=&plan->tone,
-        .cb1_tone_shape={plan->tone_shape[0],plan->tone_shape[1],plan->tone_shape[2]}));
+    const bool replace = render->curve && pl_cb1_hdr_mapping_active(render->curve->hdr_mapping);
+    struct pl_color_map_args args = {.src=plan->source.color,.dst=plan->target,
+        .state=render->state,.prelinearized=true,.cb1_tone_map=replace ? NULL : &plan->tone};
+    if (replace) {
+        args.dst.hdr.min_luma = plan->creative.policy.expert_black_nits;
+        const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping};
+        pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
+    } else {
+        memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
+        pl_shader_color_map_ex(p->sh,&mapper,&args);
+    }
     const struct pl_custom_shader zero={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
         .body="if(player_led_black)color.rgb=vec3(0.0);\n",
         .description="Restore signal black before creative grading"};
@@ -2017,12 +2416,12 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const bool edid=plan->creative.policy.lldv_edid_version;
     const struct pl_raw_primaries *basis=pl_raw_primaries_get(plan->target.primaries);
     const struct pl_raw_primaries *target=&plan->target.hdr.prim;
-    if(edid && !player_led_convert(p->sh,basis,target))return (struct pl_hook_res){.failed=true};
+    if(edid && !player_led_convert(p->sh,basis,target,"player_led_edid"))return (struct pl_hook_res){.failed=true};
     if(plan->creative.backend==DVBRIDGE_CREATIVE_CM4){
         const struct pl_raw_primaries *trim=&plan->creative.cm4_output.primaries;
-        if((edid && !player_led_convert(p->sh,target,trim)) ||
+        if((edid && !player_led_convert(p->sh,target,trim,"player_led_to_trim")) ||
            !dvbridge_creative_cm4_shader(p->sh,&render->cm4) ||
-           (edid && !player_led_convert(p->sh,trim,target)))return (struct pl_hook_res){.failed=true};
+           (edid && !player_led_convert(p->sh,trim,target,"player_led_from_trim")))return (struct pl_hook_res){.failed=true};
     }
     /* libplacebo's final plane swizzle clips to [0,1], even on float targets. */
     float relative=PL_COLOR_SDR_WHITE/plan->creative.policy.tv.peak_nits;
@@ -2032,8 +2431,21 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         .body="color.rgb*=player_led_relative;\n"
               "color=CB1_LLDV_FINISH(color);\n",
         .description="Store linear RGB relative to target peak"};
-    render->rendered=cb1_hdr10_expert_trim(p->sh,&plan->creative,plan->target.primaries) &&
-        pl_shader_custom(p->sh,&output);
+    const bool trimmed=cb1_hdr10_expert_trim(p->sh,&plan->creative,plan->target.primaries) &&
+        (!render->curve || !render->curve->count ||
+         pl_shader_cb1_display_curve_at_cap(p->sh,render->state,render->curve,&plan->tone,target,
+             processing && processing->lut_count ? cb1_hdr10_expert_linear_cap(&plan->creative.policy) : 0));
+    if(trimmed && sample_black && !pl_shader_custom(p->sh,&zero))
+        return (struct pl_hook_res){.failed=true};
+    if (trimmed && render->studio_peak)
+        pl_shader_cb1_sample_peak(p->sh,render->studio_peak,target,NULL);
+    render->rendered=trimmed && pl_shader_cb1_apply_processing_at_cap(p->sh,render->state,processing,target,
+            plan->creative.policy.tv.peak_nits,cb1_hdr10_expert_linear_cap(&plan->creative.policy));
+    if (render->rendered && sample_black)
+        render->rendered=pl_shader_custom(p->sh,&zero);
+    if (render->rendered && render->studio_peak)
+        pl_shader_cb1_sample_output_peak(p->sh,render->studio_peak,target,NULL);
+    render->rendered=render->rendered && pl_shader_custom(p->sh,&output);
     return (struct pl_hook_res){.failed=!render->rendered,.output=PL_HOOK_SIG_NONE};
 }
 
@@ -2077,13 +2489,24 @@ static bool player_led_options(struct player_led_render *render,struct dvbridge_
 static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex target,pl_buf host,struct dvbridge_creative_plan *applied,
-    unsigned rendered_rows[2],const struct dvbridge_native_overlay *gui)
+    unsigned rendered_rows[2],const struct dvbridge_native_overlay *gui,
+    const struct dvbridge_curve_config *config)
 {
-    if(!r || !source || !target)return CB1_MASTER_INVALID;
+    if(!r || !policy || !source || !target)return CB1_MASTER_INVALID;
+    if(!processing_supported(config))return CB1_MASTER_UNSUPPORTED;
+    if(dvbridge_curve_active(config) &&
+       (policy->mode!=DVBRIDGE_MODE_PLAYER_LED || !policy->lldv_edid_version ||
+        config->revision!=policy->revision || !config->source_hdr || !config->output_hdr10 ||
+        config->target_nits!=(float)policy->tv.peak_nits || !dvbridge_curve_controls_validate(config) ||
+        !quick_matches_display(config,policy)))
+        return CB1_MASTER_INVALID;
     if(gui && (!gui->texture || !gui->degamma || gui->input_pq ||
         gui->texture->params.w != target->params.w || gui->texture->params.h != target->params.h))
         return CB1_MASTER_UNSUPPORTED;
-    struct player_led_render render={.state=&r->creative_state,.gui=gui};
+    struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    resolve_hdr_base(&points,source,metadata,bytes);
+    struct player_led_render render={.state=&r->creative_state,.gui=gui,.curve=local_curve_active(&points) ? &points : NULL,.studio_peak=r->studio_peak};
     const bool paired=source->enhancement_layer && pts==el_pts;
     const int w=target->params.w,h=target->params.h;
     const struct dvbridge_geometry geometry={w,h,0,0,w,h,w,h};
@@ -2100,6 +2523,14 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const int active_rows[]={area[1],area[3]};
     enum cb1_master_status status=cb1_master_reconstruct(r->renderer,source,metadata,bytes,
         pts,el_pts,target,&hook,gui?NULL:active_rows,host);
+    if (render.studio_peak) {
+        const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
+        if ((status!=CB1_MASTER_READY || !render.rendered || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r)) {
+            render.studio_peak=NULL;render.rendered=false;
+            status=cb1_master_reconstruct(r->renderer,source,metadata,bytes,
+                pts,el_pts,target,&hook,gui?NULL:active_rows,host);
+        }
+    }
     if(status!=CB1_MASTER_READY)return status;
     if(!render.rendered)return CB1_MASTER_FAILED;
     if(applied)*applied=render.plan.creative;
@@ -2110,11 +2541,27 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     return CB1_MASTER_READY;
 }
 
+enum cb1_master_status dvbridge_render_player_led_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex target,struct dvbridge_creative_plan *applied,
+    const struct dvbridge_curve_config *curve)
+{
+    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,NULL,curve);
+}
+
 enum cb1_master_status dvbridge_render_player_led(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex target,struct dvbridge_creative_plan *applied)
 {
-    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,NULL);
+    return dvbridge_render_player_led_curve(r,policy,source,metadata,bytes,pts,el_pts,target,applied,NULL);
+}
+
+enum cb1_master_status dvbridge_render_player_led_gui_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex target,const struct dvbridge_native_overlay *gui,
+    struct dvbridge_creative_plan *applied,const struct dvbridge_curve_config *curve)
+{
+    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,gui,curve);
 }
 
 enum cb1_master_status dvbridge_render_player_led_gui(struct dvbridge_renderer *r,
@@ -2122,7 +2569,16 @@ enum cb1_master_status dvbridge_render_player_led_gui(struct dvbridge_renderer *
     size_t bytes,double pts,double el_pts,pl_tex target,const struct dvbridge_native_overlay *gui,
     struct dvbridge_creative_plan *applied)
 {
-    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,gui);
+    return dvbridge_render_player_led_gui_curve(r,policy,source,metadata,bytes,pts,el_pts,target,gui,applied,NULL);
+}
+
+enum cb1_master_status dvbridge_render_player_led_host_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex scratch,pl_buf host,struct dvbridge_creative_plan *applied,
+    unsigned active_rows[2],const struct dvbridge_curve_config *curve)
+{
+    if(!host)return CB1_MASTER_INVALID;
+    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,scratch,host,applied,active_rows,NULL,curve);
 }
 
 enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer *r,
@@ -2130,8 +2586,8 @@ enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer 
     size_t bytes,double pts,double el_pts,pl_tex scratch,pl_buf host,struct dvbridge_creative_plan *applied,
     unsigned active_rows[2])
 {
-    if(!host)return CB1_MASTER_INVALID;
-    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,scratch,host,applied,active_rows,NULL);
+    return dvbridge_render_player_led_host_curve(r,policy,source,metadata,bytes,pts,el_pts,scratch,host,
+        applied,active_rows,NULL);
 }
 
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
@@ -2166,7 +2622,7 @@ pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
     params.skip_caching_single_frame=true;
     params.hooks=hooks;
     params.num_hooks=1;
-    return render_image(r,&image,&target,&params,&mask,NULL,false)?*fitted:NULL;
+    return render_image(r,&image,&target,&params,&mask,NULL,false,NULL)?*fitted:NULL;
 }
 
 #define PLAYER_LED_COLOR_GLSL \
@@ -2593,27 +3049,56 @@ bool dvbridge_render_commit(struct dvbridge_renderer *r)
 void dvbridge_render_policy_cancel(struct dvbridge_renderer *r)
 {
     if (!r) return;
+    clear_reference_cache(r);
     if (r->dv.active) dvbridge_render_dv_policy_cancel(r);
     r->policy_ready = r->ready = r->direct_output = false;
     memset(&r->policy_pending, 0, sizeof(r->policy_pending));
 }
 
-bool dvbridge_render_hdr10_policy_rgb(struct dvbridge_renderer *r,
+static bool expert_curve_valid(const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *identity, const struct dvbridge_curve_config *curve)
+{
+    return processing_supported(curve) && (!dvbridge_curve_active(curve) ||
+        (policy && identity && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
+         curve->source_hdr && curve->output_hdr10 && curve->revision==identity->revision &&
+         curve->target_nits==(float)policy->tv.peak_nits && dvbridge_curve_controls_validate(curve) &&
+         quick_matches_display(curve,policy)));
+}
+
+bool dvbridge_render_hdr10_policy_rgb_curve(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy, const struct dvbridge_identity *identity,
     const struct pl_frame *source, const void *metadata, size_t bytes,
-    double pts, double el_pts, struct dvbridge_geometry geometry)
+    double pts, double el_pts, struct dvbridge_geometry geometry,
+    const struct dvbridge_curve_config *config)
 {
     dvbridge_render_policy_cancel(r);
-    if (!r || !identity || !policy || policy->mode==DVBRIDGE_MODE_ENHANCED_DV || identity->revision != policy->revision ||
+    if (!expert_curve_valid(policy,identity,config) || !r || !identity || !policy || policy->mode==DVBRIDGE_MODE_ENHANCED_DV || identity->revision != policy->revision ||
         !isfinite(pts) || !isfinite(el_pts) || !source || source->num_overlays ||
         (source->enhancement_layer && source->enhancement_layer->num_overlays) ||
         !pl_find_fmt(r->gpu, PL_FMT_UNORM, 4, 16, 16, PL_FMT_CAP_LINEAR) ||
         !pl_find_fmt(r->gpu, PL_FMT_FLOAT, 1, 32, 32, PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR))
         return false;
-    if (!render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, NULL, policy, NULL,false,NULL,false,NULL,false,NULL))
+    const struct pl_cb1_luminance_curve curve = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    if (!render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, NULL, policy, NULL,false,NULL,false,NULL,false,NULL,local_curve_active(&curve) ? &curve : NULL))
         return false;
     r->policy_pending.identity = *identity;
     return true;
+}
+
+enum cb1_ai_status dvbridge_prepare_sdr_expansion_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
+    bool dv, struct pl_frame *pq, struct cb1_ai_result *description,
+    const struct dvbridge_curve_config *profile)
+{
+    if (!r) return CB1_AI_INVALID;
+    r->studio_peak_expansion=r->studio_peak!=NULL;
+    enum cb1_ai_status status=cb1_sdr_expansion_prepare_peak(&r->sdr_expansion,r->gpu,r->renderer,id,
+        source,pts,dv,pq,description,profile,r->studio_peak);
+    if(status==CB1_AI_INCOMPATIBLE && retire_failed_studio_peak(r))
+        status=cb1_sdr_expansion_prepare_curve(&r->sdr_expansion,r->gpu,r->renderer,id,
+            source,pts,dv,pq,description,profile);
+    return status;
 }
 
 void dvbridge_renderer_set_sdr_source_epoch(struct dvbridge_renderer *r,uint64_t epoch)
@@ -2627,9 +3112,7 @@ enum cb1_ai_status dvbridge_prepare_sdr_expansion(struct dvbridge_renderer *r,
     const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
     bool dv, struct pl_frame *pq, struct cb1_ai_result *description)
 {
-    if (!r) return CB1_AI_INVALID;
-    return cb1_sdr_expansion_prepare(&r->sdr_expansion, r->gpu, r->renderer, id,
-                                     source, pts, dv, pq, description);
+    return dvbridge_prepare_sdr_expansion_curve(r,id,source,pts,dv,pq,description,NULL);
 }
 
 static void expanded_hdr10_output(struct dvbridge_renderer *r,
@@ -2662,13 +3145,14 @@ bool dvbridge_render_expanded_hdr10(struct dvbridge_renderer *r,
     return true;
 }
 
-bool dvbridge_render_sdr_hdr10(struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
+bool dvbridge_render_sdr_hdr10_curve(struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
     const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
-    struct dvbridge_geometry geometry)
+    struct dvbridge_geometry geometry, const struct dvbridge_curve_config *profile)
 {
     if (!r) return false;
     dvbridge_render_policy_cancel(r);
     if (!id || !id->stream || !id->picture || !id->revision || !isfinite(pts) ||
+        (profile && profile->revision!=id->revision) ||
         !policy || policy->mode!=DVBRIDGE_MODE_HDR10_BASIC || policy->revision!=id->revision ||
         dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID || r->dv.active ||
         !source || source->crop.x1!=geometry.source_width || source->crop.y1!=geometry.source_height ||
@@ -2677,13 +3161,33 @@ bool dvbridge_render_sdr_hdr10(struct dvbridge_renderer *r, const struct dvbridg
     struct pl_frame pq;
     if (!r->target_identity || geometry.x || geometry.y ||
         geometry.width!=r->target_width || geometry.height!=r->target_height)
-        return dvbridge_prepare_sdr_expansion(r,id,source,pts,false,&pq,NULL)==CB1_AI_READY &&
+        return dvbridge_prepare_sdr_expansion_curve(r,id,source,pts,false,&pq,NULL,profile)==CB1_AI_READY &&
                dvbridge_render_expanded_hdr10(r,policy,id,geometry);
 
-    if (!ensure_rgb(r) || !p5_preserve_backing(r) ||
-        !cb1_sdr_expansion_hdr10_into(r->renderer,source,r->rgb,&pq)) return false;
+    if (!ensure_rgb(r) || !p5_preserve_backing(r)) return false;
+    r->studio_peak_expansion=r->studio_peak!=NULL;
+    bool ok=cb1_sdr_expansion_hdr10_into_peak(&r->sdr_expansion,r->gpu,r->renderer,source,r->rgb,&pq,
+        profile,r->studio_peak);
+    if(!ok && retire_failed_studio_peak(r))
+        ok=cb1_sdr_expansion_hdr10_into_curve(&r->sdr_expansion,r->gpu,r->renderer,source,r->rgb,&pq,profile);
+    if(!ok)return false;
     expanded_hdr10_output(r,policy,id,geometry,pq.color);
     return true;
+}
+
+bool dvbridge_render_sdr_hdr10(struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
+    struct dvbridge_geometry geometry)
+{
+    return dvbridge_render_sdr_hdr10_curve(r,policy,id,source,pts,geometry,NULL);
+}
+
+bool dvbridge_render_hdr10_policy_rgb(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy, const struct dvbridge_identity *identity,
+    const struct pl_frame *source, const void *metadata, size_t bytes,
+    double pts, double el_pts, struct dvbridge_geometry geometry)
+{
+    return dvbridge_render_hdr10_policy_rgb_curve(r,policy,identity,source,metadata,bytes,pts,el_pts,geometry,NULL);
 }
 
 static bool direct_target_valid_min(const struct dvbridge_renderer *r,pl_tex target,unsigned bits,unsigned minimum)
@@ -2722,30 +3226,44 @@ static void direct_target_init(struct direct_output *direct,pl_tex target,bool f
         .priv=&direct->quantize,.hook=reference_quantize,.signature=0x4342315245530001ULL};
 }
 
-bool dvbridge_render_hdr10_direct(struct dvbridge_renderer *r,
+bool dvbridge_render_hdr10_direct_curve(struct dvbridge_renderer *r,
     const struct dvbridge_hdr10_session *session,const struct pl_frame *source,
     const void *metadata,size_t bytes,double pts,double el_pts,
-    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits)
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits,
+    const struct dvbridge_curve_config *config)
 {
     dvbridge_render_policy_cancel(r);
-    if(!r || !session || !isfinite(pts) || !source ||
+    if(!r || !session || !basic_curve_valid(session,config) || !isfinite(pts) || !source ||
        (source->enhancement_layer && !isfinite(el_pts)) ||
        source->num_overlays || (source->enhancement_layer && source->enhancement_layer->num_overlays) ||
        !direct_geometry_valid(geometry) || !direct_target_valid(r,target,bits))return false;
     struct direct_output direct;
     direct_target_init(&direct,target,flip,limited,bits,false);
-    return render(r,source,metadata,bytes,pts,el_pts,geometry,NULL,false,session,NULL,NULL,false,&direct,false,NULL,false,NULL);
+    const struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    return render(r,source,metadata,bytes,pts,el_pts,geometry,NULL,false,session,NULL,NULL,false,&direct,false,NULL,false,NULL,local_curve_active(&points) ? &points : NULL);
 }
 
-bool dvbridge_render_hdr10_policy_direct(struct dvbridge_renderer *r,
-    const struct dvbridge_policy *policy,const struct dvbridge_identity *identity,
-    const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
+bool dvbridge_render_hdr10_direct(struct dvbridge_renderer *r,
+    const struct dvbridge_hdr10_session *session,const struct pl_frame *source,
+    const void *metadata,size_t bytes,double pts,double el_pts,
     struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits)
 {
+    return dvbridge_render_hdr10_direct_curve(r,session,source,metadata,bytes,pts,el_pts,
+        geometry,target,flip,limited,bits,NULL);
+}
+
+bool dvbridge_render_hdr10_policy_direct_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct dvbridge_identity *identity,
+    const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits,
+    const struct dvbridge_curve_config *config)
+{
     dvbridge_render_policy_cancel(r);
+    if (!expert_curve_valid(policy,identity,config)) return false;
     if(policy && policy->mode==DVBRIDGE_MODE_SDR)
         return render_sdr_direct(r,policy,identity,source,metadata,bytes,pts,el_pts,
-            geometry,target,flip,limited,bits);
+            geometry,target,flip,limited,bits,NULL);
     if(!r || !identity || !policy ||
        policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT ||
        identity->revision!=policy->revision || !isfinite(pts) || !source ||
@@ -2759,11 +3277,22 @@ bool dvbridge_render_hdr10_policy_direct(struct dvbridge_renderer *r,
     if(policy->expert_output_bits && (policy->expert_output_bits!=bits || policy->expert_output_limited!=limited))return false;
     struct dvbridge_policy target_policy=*policy;
     target_policy.expert_output_bits=bits;target_policy.expert_output_limited=limited;
-    if(!render(r,source,metadata,bytes,pts,el_pts,geometry,NULL,false,NULL,&target_policy,NULL,false,&direct,false,NULL,false,NULL))return false;
+    const struct pl_cb1_luminance_curve curve = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    if(!render(r,source,metadata,bytes,pts,el_pts,geometry,NULL,false,NULL,&target_policy,NULL,false,&direct,false,NULL,false,NULL,local_curve_active(&curve) ? &curve : NULL))return false;
     r->policy_pending.identity=*identity;
     r->policy_pending.resolved=true;
     r->policy_pending.final_target=target;
     return true;
+}
+
+bool dvbridge_render_hdr10_policy_direct(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct dvbridge_identity *identity,
+    const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits)
+{
+    return dvbridge_render_hdr10_policy_direct_curve(r,policy,identity,source,metadata,bytes,
+        pts,el_pts,geometry,target,flip,limited,bits,NULL);
 }
 
 const struct dvbridge_hdr10_policy_output *dvbridge_render_policy_output(const struct dvbridge_renderer *r)
@@ -2945,10 +3474,18 @@ bool dvbridge_render_sdr_policy_rgb(struct dvbridge_renderer *r,
        source->num_overlays || source->rotation || !isfinite(pts) || !isfinite(el_pts) ||
        (source->enhancement_layer && (pts!=el_pts || source->enhancement_layer->num_overlays)))return false;
     bool fel=false;
+    float picture[4];
+    if (!dvbridge_geometry_destination(geometry,picture)) return false;
     if(metadata || bytes){
         struct dvbridge_color mapped;
         if(!metadata || !bytes || !dvbridge_map_color(&mapped,metadata,bytes,
             source->enhancement_layer && pts==el_pts))return false;
+        unsigned margins[4];
+        int width,height;
+        if(!dvbridge_geometry_raster(geometry,&width,&height) ||
+           !dvbridge_frame_area(margins,metadata,bytes,geometry))return false;
+        picture[0]=margins[0];picture[1]=margins[2];
+        picture[2]=width-margins[1];picture[3]=height-margins[3];
         fel=source->enhancement_layer && mapped.dovi.nlq_active;
         r->sdr_reconstruction=true;
         bool ok=dvbridge_render_rgb(r,source,metadata,bytes,pts,el_pts,geometry);
@@ -2956,11 +3493,15 @@ bool dvbridge_render_sdr_policy_rgb(struct dvbridge_renderer *r,
         if(!ok)return false;
     }else{
         if(!raw_sdr_source_valid(source) || !configure_target(r,geometry) || !ensure_rgb(r))return false;
-        if(!ai_render_pixels(r,source,geometry,NULL,false,NULL,NULL))return false;
+        r->sdr_reconstruction=true;
+        const bool ok=ai_render_pixels(r,source,geometry,NULL,false,NULL,NULL);
+        r->sdr_reconstruction=false;
+        if(!ok)return false;
     }
     struct pl_color_space target=sdr_container(&policy->sdr,peak,gamma,black);
     r->policy_pending=(struct dvbridge_hdr10_policy_output){.identity=*id,.policy=*policy,
         .nominal_target=target,.container=target,.geometry=geometry,.fel_reconstructed=fel};
+    r->sdr_picture=(pl_rect2df){picture[0],picture[1],picture[2],picture[3]};
     r->policy_ready=r->ready=true;return true;
 }
 
@@ -2973,12 +3514,244 @@ static struct pl_hook_res sdr_gamma(void *priv,const struct pl_hook_params *p)
     return (struct pl_hook_res){.failed=!ok,.output=PL_HOOK_SIG_NONE};
 }
 
+static bool curve_source_valid(const struct pl_frame *source, bool hdr)
+{
+    if (!effective_no_alpha(source) || source->enhancement_layer || source->repr.dovi ||
+        source->rotation || source->num_overlays || source->profile.len || source->icc || source->lut ||
+        (source->repr.levels != PL_COLOR_LEVELS_FULL && source->repr.levels != PL_COLOR_LEVELS_LIMITED))
+        return false;
+    if (hdr)
+        return raw_sdr_source_valid(source) &&
+               (source->repr.sys == PL_COLOR_SYSTEM_BT_2020_NC || source->repr.sys == PL_COLOR_SYSTEM_RGB);
+    return source->color.transfer >= PL_COLOR_TRC_BT_1886 && source->color.transfer <= PL_COLOR_TRC_GAMMA28 &&
+           source->color.transfer != PL_COLOR_TRC_LINEAR &&
+           source->color.primaries > PL_COLOR_PRIM_UNKNOWN && source->color.primaries < PL_COLOR_PRIM_COUNT &&
+           (source->repr.sys == PL_COLOR_SYSTEM_BT_601 || source->repr.sys == PL_COLOR_SYSTEM_BT_709 ||
+            source->repr.sys == PL_COLOR_SYSTEM_BT_2020_NC || source->repr.sys == PL_COLOR_SYSTEM_RGB);
+}
+
+static struct pl_cb1_luminance_curve luminance_curve(const struct dvbridge_curve_config *c,
+                                                    float source_scale)
+{
+    struct pl_cb1_luminance_curve curve = {.revision=c->revision,.count=c->num_points,
+        .processing=pl_cb1_processing_active(&c->processing) ? &c->processing : NULL,
+        .compressor=c->compressor,.hdr_mapping=c->hdr_mapping};
+    for (unsigned i = 0; i < c->num_points; i++) {
+        curve.source[i] = c->points[i].source_nits * source_scale;
+        curve.output[i] = fmaxf(c->points[i].output_nits, c->black_nits);
+    }
+    return curve;
+}
+
+float dvbridge_sample_conversion(float source_nits, float source_peak,
+                                 float output_peak, float output_black,
+                                 float sdr_white, bool source_hdr)
+{
+    const float scale = source_hdr ? 1 : sdr_white / 100;
+    const struct pl_color_map_params *map = pl_render_default_params.color_map_params;
+    if (!map)
+        map = &pl_color_map_default_params;
+    struct pl_tone_map_params params = {
+        .function=map->tone_mapping_function,.constants=map->tone_constants,
+        .input_scaling=PL_HDR_PQ,.output_scaling=PL_HDR_PQ,
+        .input_max=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,source_peak * scale),
+        .output_min=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,output_black),
+        .output_max=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,output_peak),
+    };
+    pl_tone_map_params_infer(&params);
+    params.input_max = fmaxf(params.input_max,params.output_max);
+    const float x = pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,source_nits * scale);
+    const float mapped = pl_tone_map_sample(fminf(x, params.input_max), &params);
+    return fminf(output_peak, pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,mapped));
+}
+
+float dvbridge_sample_luminance_curve(const struct dvbridge_curve_config *c,
+                                     float source_nits,bool adjusted)
+{
+    if (!dvbridge_curve_validate(c) || !isfinite(source_nits)) return NAN;
+    const float white = c->output_hdr10 ? c->sdr_white_nits : c->target_nits;
+    const float scale = c->source_hdr ? 1 : white / 100;
+    const float source_peak = c->source_hdr ? 10000 : white;
+    const struct pl_color_map_params *map = &pl_color_map_default_params;
+    struct pl_tone_map_params reference = {
+        .function=map->tone_mapping_function,.constants=map->tone_constants,
+        .input_scaling=PL_HDR_PQ,.output_scaling=PL_HDR_PQ,
+        .input_max=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,source_peak),
+        .output_min=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,c->black_nits),
+        .output_max=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,c->target_nits),
+    };
+    pl_tone_map_params_infer(&reference);
+    reference.input_max = fmaxf(reference.input_max,reference.output_max);
+    float x=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,fmaxf(0,source_nits)*scale);
+    const float baseline=pl_tone_map_sample(fminf(x,reference.input_max),&reference);
+    if (!adjusted || !c->num_points) {
+        const float nits=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,baseline);
+        // The inverse PQ conversion can round slightly above the configured peak.
+        return isfinite(nits) ? fminf(nits,c->target_nits) : nits;
+    }
+
+    const struct pl_cb1_luminance_curve curve = luminance_curve(c,scale);
+    float previous=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,reference.output_min);
+    for (unsigned i=1;i<curve.count;i++) {
+        x=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,curve.source[i]);
+        const float knot=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,
+            pl_tone_map_sample(fminf(x,reference.input_max),&reference));
+        const float y=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,baseline);
+        if (y <= knot && knot > previous) {
+            const float t=fmaxf(0,(y-previous)/(knot-previous));
+            return curve.output[i-1]+t*(curve.output[i]-curve.output[i-1]);
+        }
+        if (knot <= previous && curve.output[i] != curve.output[i-1])
+            return NAN;
+        previous=knot;
+    }
+    return curve.output[curve.count-1];
+}
+
+static bool render_luminance_circuit(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy, const struct dvbridge_curve_config *c,
+    const struct dvbridge_identity *id, const struct pl_frame *source,
+    struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits)
+{
+    if (!r || r->dv.active)
+        return false;
+    dvbridge_render_policy_cancel(r);
+    int width, height;
+    float crop[4], dest[4];
+    if (!raw_processing_supported(c,source) || !dvbridge_curve_controls_validate(c) || !id || id->revision != c->revision ||
+        !curve_source_valid(source, c->source_hdr) ||
+        !direct_target_valid_min(r, output, bits, c->output_hdr10 ? 10 : 8) ||
+        !dvbridge_geometry_source(geometry, crop) || !dvbridge_geometry_destination(geometry, dest) ||
+        !dvbridge_geometry_raster(geometry, &width, &height) ||
+        width != output->params.w || height != output->params.h ||
+        geometry.source_width > source->planes[0].texture->params.w ||
+        geometry.source_height > source->planes[0].texture->params.h)
+        return false;
+    for (int i = 0; i < source->num_planes; i++)
+        if (source->planes[i].texture == output)
+            return false;
+
+    const float gamma = c->sdr_gamma ? c->sdr_gamma : 2.4f;
+    struct pl_frame image = *source;
+    image.crop = (pl_rect2df){crop[0], crop[1], crop[2], crop[3]};
+    const float white = c->hdr_mapping.target_peak ? 100 :
+        c->output_hdr10 ? c->sdr_white_nits : c->target_nits;
+    if (!c->source_hdr) {
+        // Source code white is display-referred. The authoring domain stays at
+        // 100 cd/m2 independently of the chosen rendering white.
+        image.color.hdr = (struct pl_hdr_metadata){.max_luma=white,.min_luma=PL_COLOR_HDR_BLACK};
+    }
+    const enum dvbridge_gamut gamut = c->gamut ? c->gamut : policy ?
+        (c->output_hdr10 ? policy->tv.gamut : policy->sdr.gamut) : DVBRIDGE_GAMUT_UNSET;
+    const enum pl_color_primaries map_primaries = gamut == DVBRIDGE_GAMUT_BT709 ? PL_COLOR_PRIM_BT_709 :
+        gamut == DVBRIDGE_GAMUT_P3_D65 ? PL_COLOR_PRIM_DISPLAY_P3 :
+        (gamut == DVBRIDGE_GAMUT_BT2020 || c->output_hdr10) ? PL_COLOR_PRIM_BT_2020 : PL_COLOR_PRIM_BT_709;
+    struct pl_frame target = {
+        .num_planes = 1,
+        .planes = {{.texture=output,.flipped=flip,.components=output->params.format->num_components,
+                    .component_mapping={0,1,2,3}}},
+        .repr = pl_color_repr_rgb,
+        .color = {
+            .primaries = c->output_hdr10 ? PL_COLOR_PRIM_BT_2020 : map_primaries,
+            .transfer = c->output_hdr10 ? PL_COLOR_TRC_PQ :
+                        gamma == 2.2f ? PL_COLOR_TRC_GAMMA22 : PL_COLOR_TRC_GAMMA24,
+            .hdr = {.min_luma=fmaxf(c->black_nits, PL_COLOR_HDR_BLACK),.max_luma=c->target_nits},
+        },
+        .crop = {dest[0], dest[1], dest[2], dest[3]},
+    };
+    target.color.hdr.prim = *pl_raw_primaries_get(map_primaries);
+    target.repr.levels = limited ? PL_COLOR_LEVELS_LIMITED : PL_COLOR_LEVELS_FULL;
+    target.repr.bits.sample_depth = target.repr.bits.color_depth = bits;
+    struct pl_render_params params = pl_render_default_params;
+    sdr_final_params(&params);
+    params.cb1_nearest_identity = true;
+    params.cb1_stable_pq = true;
+    params.cb1_fast_chroma = true;
+
+    if (source->color.transfer == PL_COLOR_TRC_HLG) {
+        // Normalize once at the fixed HLG reference, independently of the
+        // destination display. Reuse the renderer's source-size GPU surface.
+        pl_fmt fmt = pl_find_fmt(r->gpu, PL_FMT_FLOAT, 4, 32, 32,
+                                 PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_RENDERABLE);
+        if (!fmt || !pl_tex_recreate(r->gpu, &r->native_picture, pl_tex_params(
+            .w=geometry.source_width, .h=geometry.source_height, .format=fmt,
+            .sampleable=true, .renderable=true)))
+            return false;
+        struct pl_frame normalized = {
+            .num_planes=1,.planes={{.texture=r->native_picture,.components=4,.component_mapping={0,1,2,3}}},
+            .repr=pl_color_repr_rgb,.color=cb1_hlg_reference_color(PL_COLOR_TRC_PQ),
+        };
+        image.color = cb1_hlg_reference_color(PL_COLOR_TRC_HLG);
+        image.crop = (pl_rect2df){0, 0, geometry.source_width, geometry.source_height};
+        struct pl_render_params normalize = params;
+        normalize.dither_params = NULL;
+        if (!pl_render_image(r->renderer, &image, &normalized, &normalize))
+            return false;
+        image = normalized;
+        image.crop = (pl_rect2df){crop[0], crop[1], crop[2], crop[3]};
+    }
+    struct pl_cb1_luminance_curve curve = luminance_curve(c, c->source_hdr ? 1 : white / 100);
+    resolve_hdr_base(&curve,&image,NULL,0);
+    if (pl_cb1_processing_value(&c->processing,PL_CB1_TWEAK_MAPPING)) {
+        curve.mastering_peak=source->color.hdr.max_luma;
+        curve.reference_white_nits=c->sdr_white_nits;
+    }
+    float ratio[] = {2.4f/gamma, limited ? 16.f*(1u<<(bits-8))/((1u<<bits)-1) : 0,
+        limited ? 219.f*(1u<<(bits-8))/((1u<<bits)-1) : 1};
+    const struct pl_hook hook = {.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
+        .priv=ratio,.hook=sdr_gamma,.signature=0x4342315344520001ULL};
+    const struct pl_hook *hooks[] = {&hook};
+    if (!c->output_hdr10 && gamma != 2.2f && gamma != 2.4f) {
+        params.hooks = hooks;
+        params.num_hooks = 1;
+    }
+    // The renderer selects its existing scaled or direct GPU path. Both pass
+    // the same video-only correction to its final colorspace stage.
+    if (!render_video_retry(r,&image,&target,&params,local_curve_active(&curve) ? &curve : NULL))
+        return false;
+    struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
+    if (errors.errors || errors.num_disabled_hooks)
+        return false;
+
+    r->policy_pending = (struct dvbridge_hdr10_policy_output) {
+        .identity=*id,.policy=policy ? *policy : (struct dvbridge_policy){
+            .mode=c->output_hdr10 ? DVBRIDGE_MODE_HDR10_EXPERT : DVBRIDGE_MODE_SDR},
+        .nominal_target=target.color,.container=target.color,.geometry=geometry,
+        .hdr10={.max_luminance=c->output_hdr10 ? (unsigned)ceilf(c->target_nits) : 0,
+                .min_luminance=c->output_hdr10 ? (unsigned)lroundf(10000*c->black_nits) : 0},
+        .resolved=true,.final_target=output,
+    };
+    r->policy_pending.policy.revision = c->revision;
+    r->policy_pending.nominal_target.primaries = map_primaries;
+    if (c->output_hdr10) {
+        r->policy_pending.policy.tv = (struct dvbridge_tv_profile){.peak_nits=c->target_nits,
+            .gamut=gamut ? gamut : DVBRIDGE_GAMUT_BT2020};
+        r->policy_pending.policy.expert_black_nits = c->black_nits;
+        r->policy_pending.policy.expert_output_bits = bits;
+        r->policy_pending.policy.expert_output_limited = limited;
+    } else {
+        r->policy_pending.policy.sdr = (struct dvbridge_sdr_profile){.preset=DVBRIDGE_SDR_CUSTOM,
+            .peak_nits=c->target_nits,.gamma=gamma,.black_nits=c->black_nits,
+            .gamut=gamut ? gamut : DVBRIDGE_GAMUT_BT709};
+    }
+    r->policy_ready = r->ready = r->direct_output = true;
+    return true;
+}
+
+bool dvbridge_render_curve(struct dvbridge_renderer *r, const struct dvbridge_curve_config *c,
+    const struct dvbridge_identity *id, const struct pl_frame *source,
+    struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits)
+{
+    return render_luminance_circuit(r,NULL,c,id,source,geometry,output,flip,limited,bits);
+}
+
 /* Private Phase A. Eligibility is decided before drawing; failure after the
  * draw starts remains a failed picture, never an implicit staged retry. */
 static bool render_sdr_direct(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct dvbridge_identity *id,
     const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
-    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits)
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits,
+    const struct pl_cb1_luminance_curve *curve)
 {
     if(!dvbridge_render_sdr_policy_direct_eligible(r,policy,id,source,metadata,bytes,
         pts,el_pts,geometry,target,bits) || r->dv.active)return false;
@@ -2990,6 +3763,7 @@ static bool render_sdr_direct(struct dvbridge_renderer *r,
     struct direct_output direct;
     direct_target_init(&direct,target,flip,limited,bits,false);
     direct.sdr_target=&container;
+    direct.curve=curve;
     direct.custom_gamma=gamma!=2.2 && gamma!=2.4;
     direct.sdr_gamma[0]=2.4/gamma;
     direct.sdr_gamma[1]=limited?16.*(1u<<(bits-8))/((1u<<bits)-1):0;
@@ -2999,7 +3773,7 @@ static bool render_sdr_direct(struct dvbridge_renderer *r,
     r->l2_trims_disabled=false;dvbridge_renderer_set_cmv40(r,NULL);r->cmv40_status=CB1_CMV40_OFF;
     r->sdr_reconstruction=true;
     bool ok=metadata ? render(r,source,metadata,bytes,pts,el_pts,geometry,NULL,false,
-        NULL,NULL,NULL,false,&direct,false,NULL,false,NULL) :
+        NULL,NULL,NULL,false,&direct,false,NULL,false,NULL,NULL) :
         configure_target(r,geometry) && ai_render_pixels(r,source,geometry,NULL,false,NULL,&direct);
     r->sdr_reconstruction=false;
     if(!ok)return false;
@@ -3010,8 +3784,8 @@ static bool render_sdr_direct(struct dvbridge_renderer *r,
     return true;
 }
 
-bool dvbridge_render_sdr_policy_resolve(struct dvbridge_renderer *r,pl_tex output,
-    bool flip,bool limited,unsigned bits)
+static bool render_sdr_resolve(struct dvbridge_renderer *r,pl_tex output,
+    bool flip,bool limited,unsigned bits,const struct pl_cb1_luminance_curve *curve)
 {
     if(!r || !r->policy_ready || !r->ready || r->policy_pending.policy.mode!=DVBRIDGE_MODE_SDR ||
        !r->rgb || !output || output==r->rgb || bits<8 || bits>16 || !output->params.renderable ||
@@ -3025,6 +3799,9 @@ bool dvbridge_render_sdr_policy_resolve(struct dvbridge_renderer *r,pl_tex outpu
     struct pl_frame source={.num_planes=1,
         .planes={{.texture=r->rgb,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=r->reconstructed_color};
+    // Grade only the film rectangle. The target's border clear writes signal
+    // black in the negotiated range before Kodi adds its subtitle and GUI layers.
+    if(curve) source.crop=r->sdr_picture;
     struct pl_frame target=source;target.planes[0].texture=output;target.planes[0].flipped=flip;
     target.color=r->policy_pending.container;
     target.repr.levels=limited?PL_COLOR_LEVELS_LIMITED:PL_COLOR_LEVELS_FULL;
@@ -3039,15 +3816,89 @@ bool dvbridge_render_sdr_policy_resolve(struct dvbridge_renderer *r,pl_tex outpu
     struct pl_render_params params=pl_render_default_params;
     sdr_final_params(&params);
     if(gamma!=2.2 && gamma!=2.4){params.hooks=hooks;params.num_hooks=1;}
-    bool ok=pl_render_image(r->renderer,&source,&target,&params);
+    bool ok=render_video_retry(r,&source,&target,&params,curve);
     struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
     if(!ok || errors.errors || errors.num_disabled_hooks){dvbridge_render_policy_cancel(r);return false;}
     r->policy_pending.resolved=true;r->policy_pending.final_target=output;return true;
 }
 
+static bool sdr_curve_valid(const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *identity, const struct dvbridge_curve_config *curve)
+{
+    double peak,gamma,black;
+    return processing_supported(curve) && (!dvbridge_curve_active(curve) ||
+        (policy && identity && policy->mode==DVBRIDGE_MODE_SDR &&
+         curve->source_hdr && !curve->output_hdr10 && curve->revision==identity->revision &&
+         dvbridge_sdr_target(&policy->sdr,&peak,&gamma,&black) &&
+         curve->target_nits==(float)peak && dvbridge_curve_controls_validate(curve)));
+}
 
-#ifdef CB1_TEST_LEGACY_ANALYSIS
-/* Historical test oracle. 128-lane reduction; counts carry an invalid-input
+bool dvbridge_render_sdr_policy_resolve_curve(struct dvbridge_renderer *r,pl_tex output,
+    bool flip,bool limited,unsigned bits,const struct dvbridge_curve_config *config)
+{
+    if (!r || !sdr_curve_valid(&r->policy_pending.policy,&r->policy_pending.identity,config)) {
+        dvbridge_render_policy_cancel(r);
+        return false;
+    }
+    const struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    return render_sdr_resolve(r,output,flip,limited,bits,local_curve_active(&points) ? &points : NULL);
+}
+
+bool dvbridge_render_sdr_policy_resolve(struct dvbridge_renderer *r,pl_tex output,
+    bool flip,bool limited,unsigned bits)
+{
+    return dvbridge_render_sdr_policy_resolve_curve(r,output,flip,limited,bits,NULL);
+}
+
+bool dvbridge_render_sdr_policy_direct_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct dvbridge_identity *id,
+    const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
+    struct dvbridge_geometry geometry,pl_tex target,bool flip,bool limited,unsigned bits,
+    const struct dvbridge_curve_config *config)
+{
+    dvbridge_render_policy_cancel(r);
+    if (!sdr_curve_valid(policy,id,config)) return false;
+    const struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
+        (struct pl_cb1_luminance_curve){0};
+    return render_sdr_direct(r,policy,id,source,metadata,bytes,pts,el_pts,
+        geometry,target,flip,limited,bits,local_curve_active(&points) ? &points : NULL);
+}
+
+bool dvbridge_render_circuit_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct dvbridge_curve_config *c,
+    const struct dvbridge_identity *id,const struct pl_frame *source,double pts,
+    struct dvbridge_geometry geometry,pl_tex output,bool flip,bool limited,unsigned bits)
+{
+    if (!r || !policy || !id || !raw_processing_supported(c,source) || !dvbridge_curve_controls_validate(c) ||
+        id->revision!=c->revision || !curve_source_valid(source,c->source_hdr) ||
+        policy->mode!=(c->output_hdr10 ? DVBRIDGE_MODE_HDR10_EXPERT : DVBRIDGE_MODE_SDR))
+        return false;
+    if (!c->source_hdr || c->output_hdr10)
+        return render_luminance_circuit(r,policy,c,id,source,geometry,output,flip,limited,bits);
+
+    // Use the same preparation and SDR transfer as HDR→SDR playback, with
+    // the correction passed only to its final video color mapping stage.
+    struct dvbridge_policy sdr = *policy;
+    sdr.revision = c->revision;
+    const double gamma = c->sdr_gamma==2.2f ? 2.2 :
+        c->sdr_gamma==2.4f || !c->sdr_gamma ? 2.4 : c->sdr_gamma;
+    sdr.sdr = (struct dvbridge_sdr_profile){.preset=DVBRIDGE_SDR_CUSTOM,
+        .peak_nits=c->target_nits,.gamma=gamma,
+        .black_nits=c->black_nits,.gamut=c->gamut ? c->gamut : policy->sdr.gamut};
+    const struct pl_cb1_luminance_curve points = luminance_curve(c,1);
+    const struct pl_cb1_luminance_curve *curve = local_curve_active(&points) ? &points : NULL;
+    if (dvbridge_render_sdr_policy_direct_eligible(r,&sdr,id,source,NULL,0,pts,pts,
+            geometry,output,bits)) {
+        dvbridge_render_policy_cancel(r);
+        return render_sdr_direct(r,&sdr,id,source,NULL,0,pts,pts,geometry,output,flip,limited,bits,curve);
+    }
+    return dvbridge_render_sdr_policy_rgb(r,&sdr,id,source,NULL,0,pts,pts,geometry) &&
+           render_sdr_resolve(r,output,flip,limited,bits,curve);
+}
+
+
+/* Output-film analysis. 128-lane reduction; counts carry an invalid-input
  * bit, while the fixed48-byte record has a separate flag. */
 static const char dv_analysis_shader[] =
     "#version 310 es\nprecision highp float;precision highp int;\n"
@@ -3056,7 +3907,7 @@ static const char dv_analysis_shader[] =
     "layout(std430,binding=0)readonly buffer Input{uvec4 input_part[];};\n"
     "layout(std430,binding=1)writeonly buffer Output{uvec4 output_part[];};\n"
     "layout(std430,binding=2)coherent buffer Scalar{uint scalar[12];};\n"
-    "uniform uvec4 area;uniform uint count;uniform uint pass;uniform uint final_pass;\n"
+    "uniform uvec4 area;uniform uint count;uniform uint pass;uniform uint final_pass;uniform bool validate_alpha;\n"
     "uniform uvec2 stream_id,picture_id,revision_id;\n"
     "shared vec3 values[128];shared uint counts[128];\n"
     "float decode_pq(float q){if(q<=0.0)return 0.0;float z=log(q)/78.84375,y=z/16.0;"
@@ -3070,12 +3921,21 @@ static const char dv_analysis_shader[] =
     "void main(){uint lane=gl_LocalInvocationID.x,index=gl_GlobalInvocationID.x;"
     "vec3 value=vec3(uintBitsToFloat(0x7f800000u),0.0,uintBitsToFloat(0xff800000u));uint n=0u;"
     "if(index<count){if(pass==0u){uint width=(area.z-area.x+1u)/2u;"
-    "uvec2 origin=area.xy+2u*uvec2(index%width,index/width);vec3 sum=vec3(0.0);uint pixels=0u,bad=0u;"
+    "uvec2 origin=area.xy+2u*uvec2(index%width,index/width);vec3 qv[4];uint pixels=0u,bad=0u;"
     "for(uint y=0u;y<2u;y++)for(uint x=0u;x<2u;x++){uvec2 p=origin+uvec2(x,y);"
-    "if(p.x>=area.z||p.y>=area.w)continue;vec3 q=texelFetch(video,ivec2(p),0).rgb;"
-    "if(any(isnan(q))||any(isinf(q))||any(lessThan(q,vec3(0.0)))||any(greaterThan(q,vec3(1.0))))bad=0x80000000u;"
-    "else sum+=vec3(decode_pq(q.r),decode_pq(q.g),decode_pq(q.b));pixels++;}"
-    "float sample_pq=encode_pq(max(sum.r,max(sum.g,sum.b))/float(pixels));"
+    "if(p.x>=area.z||p.y>=area.w)continue;vec4 pixel=texelFetch(video,ivec2(p),0);vec3 q=pixel.rgb;"
+    "if((validate_alpha&&pixel.a!=1.0)||any(isnan(q))||any(isinf(q))||any(lessThan(q,vec3(0.0)))||any(greaterThan(q,vec3(1.0)))){bad=0x80000000u;q=vec3(0.0);}"
+    "qv[pixels++]=q;}"
+    /* A channel that dominates at every pixel also dominates the summed
+     * linear light. A one-code PQ12 gap avoids near-tie rounding; equal
+     * samples are exact. Crossings retain the full analytic calculation. */
+    "vec3 first=qv[0];int c=first.r>=first.g&&first.r>=first.b?0:(first.g>=first.b?1:2);"
+    "int a=(c+1)%3,b=(c+2)%3;bool dominant=true;"
+    "for(uint i=0u;i<pixels;i++){float d=qv[i][c],u=qv[i][a],v=qv[i][b];"
+    "dominant=dominant&&(d==u||d-u>=0.000244140625)&&(d==v||d-v>=0.000244140625);}"
+    "float peak=0.0;for(uint i=0u;i<pixels;i++)peak+=decode_pq(qv[i][c]);"
+    "if(!dominant){vec2 sum=vec2(0.0);for(uint i=0u;i<pixels;i++){vec3 q=qv[i];sum+=vec2(decode_pq(q[a]),decode_pq(q[b]));}"
+    "peak=max(peak,max(sum.x,sum.y));}float sample_pq=encode_pq(peak/float(pixels));"
     "if(isnan(sample_pq)||isinf(sample_pq)||sample_pq<0.0||sample_pq>1.0)bad=0x80000000u;"
     "value=vec3(sample_pq);n=1u|bad;"
     "}else{uvec4 partial=input_part[index];value=uintBitsToFloat(partial.xyz);n=partial.w;}}"
@@ -3101,7 +3961,6 @@ static GLuint dv_compute_program(void)
     if(!ok){glDeleteProgram(program);return 0;}return program;
 }
 
-#endif
 
 static void dv_delete_storage(GLuint buffers[3],GLuint sampler,const void *mapped)
 {
@@ -3191,10 +4050,15 @@ bool dvbridge_retirement_owner_destroy(struct dvbridge_retirement_owner **owner)
 static bool dv_gpu_requirements(pl_gpu gpu)
 {
     pl_opengl gl=pl_opengl_get(gpu);
+#if defined(DVBRIDGE_DESKTOP_GL)
+    if(!gl || gl->major<3 || (gl->major==3 && gl->minor<2) ||
+       !pl_opengl_has_ext(gl,"GL_ARB_buffer_storage"))return false;
+#else
     const char *version=(const char *)glGetString(GL_VERSION);
     if(!gl || !version || strncmp(version,"OpenGL ES ",10) ||
        gl->major<3 || (gl->major==3 && gl->minor<1) ||
        !pl_opengl_has_ext(gl,"GL_EXT_buffer_storage"))return false;
+#endif
     GLint precision,range[2],size,groups,invocations,bindings;GLint64 storage;
     for(unsigned i=0;i<2;i++){
         glGetShaderPrecisionFormat(i?GL_FRAGMENT_SHADER:GL_VERTEX_SHADER,GL_HIGH_FLOAT,range,&precision);
@@ -3205,7 +4069,7 @@ static bool dv_gpu_requirements(pl_gpu gpu)
     glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS,&bindings);
     glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE,&storage);
     if(invocations<128 || size<128 || groups<16200 || bindings<3 || storage<259200 || glGetError()!=GL_NO_ERROR)return false;
-    return eglGetProcAddress("glBufferStorageEXT") && eglGetProcAddress("glClientWaitSync") &&
+    return eglGetProcAddress(DVBRIDGE_BUFFER_STORAGE) && eglGetProcAddress("glClientWaitSync") &&
            eglGetProcAddress("glDeleteSync") && eglGetProcAddress("glFenceSync") &&
            eglGetProcAddress("glMapBufferRange") && eglGetProcAddress("glDispatchCompute") &&
            eglGetProcAddress("glMemoryBarrier");
@@ -3214,8 +4078,12 @@ static bool dv_gpu_requirements(pl_gpu gpu)
 static bool dv_transport_requirements(pl_gpu gpu)
 {
     pl_opengl gl=pl_opengl_get(gpu);
+#if defined(DVBRIDGE_DESKTOP_GL)
+    if(!gl || gl->major<3 || (gl->major==3 && gl->minor<2))return false;
+#else
     const char *version=(const char *)glGetString(GL_VERSION);
     if(!gl || !version || strncmp(version,"OpenGL ES ",10) || gl->major<3)return false;
+#endif
     GLint precision,range[2];
     glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER,GL_HIGH_FLOAT,range,&precision);
     return precision>=23 && range[0]>=127 && range[1]>=127 && glGetError()==GL_NO_ERROR &&
@@ -3228,7 +4096,7 @@ bool dvbridge_renderer_supports_mode(struct dvbridge_renderer *r,enum dvbridge_m
     if(!r || mode<=DVBRIDGE_MODE_DISABLED || mode>=DVBRIDGE_MODE_COUNT ||
        !r->gpu || !r->renderer ||
        !pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE))return false;
-    if(mode==DVBRIDGE_MODE_MASTER_REFERENCE || mode==DVBRIDGE_MODE_PLAYER_LED)
+    if(dvbridge_mode_native_reference(mode) || mode==DVBRIDGE_MODE_PLAYER_LED)
         return r->gpu->glsl.version >= (r->gpu->glsl.gles?310:400) &&
             pl_find_fmt(r->gpu,PL_FMT_FLOAT,1,32,32,PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE) &&
             pl_find_fmt(r->gpu,PL_FMT_FLOAT,2,32,32,PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE);
@@ -3243,7 +4111,11 @@ bool dvbridge_renderer_supports_mode(struct dvbridge_renderer *r,enum dvbridge_m
 static bool hdr10_ai_gpu_requirements(pl_gpu gpu)
 {
     pl_opengl gl=pl_opengl_get(gpu);
+#if defined(DVBRIDGE_DESKTOP_GL)
+    if(!gl || !dvbridge_gl_glsl_es(gl,310))return false;
+#else
     if(!gl || !gpu->glsl.gles || gl->major<3 || (gl->major==3 && gl->minor<1))return false;
+#endif
     if(!pl_find_fmt(gpu,PL_FMT_UNORM,4,16,16,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE) ||
        !pl_find_fmt(gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_HOST_READABLE) ||
        !pl_find_fmt(gpu,PL_FMT_FLOAT,1,32,32,PL_FMT_CAP_SAMPLEABLE))return false;
@@ -3289,20 +4161,18 @@ static bool dv_last_use(struct dvbridge_renderer *r)
     return true;
 }
 
-static bool dv_allocate(struct dvbridge_renderer *r,size_t scratch_bytes)
+static bool dv_allocate(struct dvbridge_renderer *r,size_t scratch_bytes,bool reuse)
 {
     if(!dv_gpu_requirements(r->gpu))return false;
     struct dvbridge_dv_slot *s=&r->dv;
-    bool reuse=r->enhanced_authored && r->reuse_authored_storage;
     if(reuse && (s->active || s->fence || s->mapped || s->buffers[0] || s->sampler))return false;
-    s->buffer_storage=(PFNGLBUFFERSTORAGEEXTPROC)eglGetProcAddress("glBufferStorageEXT");
+    s->buffer_storage=(PFNGLBUFFERSTORAGEEXTPROC)eglGetProcAddress(DVBRIDGE_BUFFER_STORAGE);
     s->wait_sync=(PFNGLCLIENTWAITSYNCPROC)eglGetProcAddress("glClientWaitSync");
     s->delete_sync=(PFNGLDELETESYNCPROC)eglGetProcAddress("glDeleteSync");
     s->fence_sync=(PFNGLFENCESYNCPROC)eglGetProcAddress("glFenceSync");
     size_t result_size=r->enhanced_authored?64:48;
     struct dvbridge_analysis_storage *storage=&r->analysis_storage;
-    /* Authored DV alone borrows storage; AI keeps its existing frame ownership.
-     * Admission still waits the transaction's final fence, including late GUI. */
+    /* Shared storage is single-owner. Its final use includes late GUI. */
     if(reuse && storage->mapped &&
        (storage->scratch_bytes<scratch_bytes || storage->result_bytes<result_size)){
         dv_delete_storage(storage->buffers,storage->sampler,storage->mapped);
@@ -3367,7 +4237,6 @@ static bool dv_allocate_transport(struct dvbridge_renderer *r)
 }
 
 
-#ifdef CB1_TEST_LEGACY_ANALYSIS
 static bool dv_analyze(struct dvbridge_renderer *r,pl_tex texture)
 {
     if(!texture)return false;
@@ -3389,6 +4258,7 @@ static bool dv_analyze(struct dvbridge_renderer *r,pl_tex texture)
     glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(r->gpu,texture,NULL,NULL,NULL));
     glBindSampler(0,s->sampler);
     glUniform4ui(glGetUniformLocation(s->program,"area"),m[0],m[2],3840-m[1],2160-m[3]);
+    glUniform1i(glGetUniformLocation(s->program,"validate_alpha"),s->reference_curve && compact_reference_format(texture->params.format));
     const struct dvbridge_identity *id=&s->output.value.identity;
     glUniform2ui(glGetUniformLocation(s->program,"stream_id"),id->stream,id->stream>>32);
     glUniform2ui(glGetUniformLocation(s->program,"picture_id"),id->picture,id->picture>>32);
@@ -3417,7 +4287,6 @@ static bool dv_analyze(struct dvbridge_renderer *r,pl_tex texture)
     return dv_last_use(r) && ok && glGetError()==GL_NO_ERROR;
 }
 
-#endif
 
 static uint16_t dv_wire_code(double pq)
 { return (uint16_t)fmin(4095,floor(4096*pq+.5)); }
@@ -3450,31 +4319,40 @@ static bool dve_program(struct dvbridge_renderer *r,bool pq_lookup)
         (unsigned)r->ai_enhanced_fused<<4 | (unsigned)quad<<5 |
         (unsigned)r->enhanced_authored<<6 | (unsigned)r->enhanced_skip_aux<<7 |
         (unsigned)r->enhanced_authored_curve<<8;
-    if(r->enhanced_program && r->enhanced_program_key!=key){
-        glDeleteProgram(r->enhanced_program);r->enhanced_program=0;
-    }
-    if(!r->enhanced_program){
-        GLuint shader=glCreateShader(GL_COMPUTE_SHADER);
-        const char *text[]={"#version 310 es\n",pq_lookup?"#define CB1_DVE_PQ_LOOKUP 1\n":"",
-            r->enhanced_analytic_pq?"#define CB1_DVE_ANALYTIC_PQ 1\n":"",
-            r->enhanced_linear?"#define CB1_DVE_LINEAR_INPUT 1\n":"",
-            r->enhanced_prepack?"#define CB1_DVE_PREPACK 1\n":"",
-            r->ai_enhanced_fused?"#define CB1_DVE_STATS_ONLY 1\n":"",
-            quad?"#define CB1_DVE_QUAD_STATS 1\n":"",
-            r->enhanced_authored?"#define CB1_DVE_AUTHORED 1\n":"",
-            r->enhanced_skip_aux?"#define CB1_DVE_SKIP_AUX 1\n":"",
-            r->enhanced_authored_curve?"#define CB1_DVE_AUTHORED_CURVE 1\n":"",
-            dve_shader_uniforms,dve_math,dve_shader};
-        glShaderSource(shader,sizeof(text)/sizeof(*text),text,NULL);glCompileShader(shader);GLint ok;
-        glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
-        if(!ok){char log[4096];glGetShaderInfoLog(shader,sizeof(log),NULL,log);fprintf(stderr,"CB1 Enhanced: %s\n",log);glDeleteShader(shader);return false;}
-        r->enhanced_program=glCreateProgram();glAttachShader(r->enhanced_program,shader);
-        glLinkProgram(r->enhanced_program);glDeleteShader(shader);
-        glGetProgramiv(r->enhanced_program,GL_LINK_STATUS,&ok);
-        if(!ok){glDeleteProgram(r->enhanced_program);r->enhanced_program=0;return false;}
-        r->enhanced_pq_lookup=pq_lookup;
+    if(!r->enhanced_program || r->enhanced_program_key!=key){
+        GLuint program=r->enhanced_previous_program_key==key?r->enhanced_previous_program:0;
+        if(!program){
+            GLuint shader=glCreateShader(GL_COMPUTE_SHADER);
+            if(!shader)return false;
+            const char *text[]={"#version 310 es\n",pq_lookup?"#define CB1_DVE_PQ_LOOKUP 1\n":"",
+                r->enhanced_analytic_pq?"#define CB1_DVE_ANALYTIC_PQ 1\n":"",
+                r->enhanced_linear?"#define CB1_DVE_LINEAR_INPUT 1\n":"",
+                r->enhanced_prepack?"#define CB1_DVE_PREPACK 1\n":"",
+                r->ai_enhanced_fused?"#define CB1_DVE_STATS_ONLY 1\n":"",
+                quad?"#define CB1_DVE_QUAD_STATS 1\n":"",
+                r->enhanced_authored?"#define CB1_DVE_AUTHORED 1\n":"",
+                r->enhanced_skip_aux?"#define CB1_DVE_SKIP_AUX 1\n":"",
+                r->enhanced_authored_curve?"#define CB1_DVE_AUTHORED_CURVE 1\n":"",
+                dve_shader_uniforms,dve_math,dve_shader};
+            glShaderSource(shader,sizeof(text)/sizeof(*text),text,NULL);glCompileShader(shader);GLint ok=GL_FALSE;
+            glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
+            if(!ok){char log[4096];glGetShaderInfoLog(shader,sizeof(log),NULL,log);fprintf(stderr,"CB1 Enhanced: %s\n",log);glDeleteShader(shader);return false;}
+            program=glCreateProgram();
+            if(!program){glDeleteShader(shader);return false;}
+            glAttachShader(program,shader);
+            glLinkProgram(program);glDeleteShader(shader);
+            ok=GL_FALSE;
+            glGetProgramiv(program,GL_LINK_STATUS,&ok);
+            if(!ok){glDeleteProgram(program);return false;}
+            glDeleteProgram(r->enhanced_previous_program);
+        }
+        /* GUI or subtitle changes can alternate two variants during playback. */
+        r->enhanced_previous_program=r->enhanced_program;
+        r->enhanced_previous_program_key=r->enhanced_program_key;
+        r->enhanced_program=program;
         r->enhanced_program_key=key;
     }
+    r->enhanced_pq_lookup=pq_lookup;
     r->dv.program=r->enhanced_program;
     return true;
 }
@@ -3495,14 +4373,30 @@ static bool dve_immutable(struct dvbridge_renderer *r,pl_tex *texture,GLuint *na
     }
     return *texture!=NULL;
 }
+static unsigned dve_group_lanes(bool analytic_pq)
+{
+    return analytic_pq?64:128;
+}
+
 static bool dve_allocate(struct dvbridge_renderer *r,unsigned width,unsigned height,
     bool ai_fused,bool analytic_pq,int placed_y)
 {
     if(r->enhanced_authored){GLint shared;glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE,&shared);if(shared<3584)return false;}
     if(!width || !height || width>3840 || height>2160 || !dve_requirements(r->gpu))return false;
     r->enhanced_analytic_pq=analytic_pq;
-    size_t scratch_bytes=analytic_pq?1036800:((width*height+127)/128)*16;
-    if(!dv_allocate(r,scratch_bytes))return false;
+    /* Reserve the full reconstruction grid, including a retry without AI fusion. */
+    size_t pixels=width*height;
+    size_t raster=(size_t)r->target_width*r->target_height;
+    size_t scratch_bytes;
+    if(raster>3840u*2160u){
+        /* Keep the legacy capacity for output rasters larger than UHD. */
+        scratch_bytes=analytic_pq?1036800:((pixels+127)/128)*16;
+    }else{
+        unsigned group_pixels=8*dve_group_lanes(analytic_pq);
+        size_t groups=(pixels+group_pixels-1)/group_pixels;
+        scratch_bytes=groups*(r->enhanced_authored?32u:16u);
+    }
+    if(!dv_allocate(r,scratch_bytes,r->enhanced_authored && r->reuse_authored_storage))return false;
     bool pq_lookup=!analytic_pq && cb1_processing_pq_encoder(&r->processing,r->gpu)!=NULL;
     GLint images;glGetIntegerv(GL_MAX_COMPUTE_IMAGE_UNIFORMS,&images);
     GLint fragment_images;glGetIntegerv(GL_MAX_FRAGMENT_IMAGE_UNIFORMS,&fragment_images);
@@ -3679,7 +4573,8 @@ static bool dve_run(struct dvbridge_renderer *r,const struct cb1_dv_enhanced_pla
     {
         unsigned count=w*(end-first),pass=0,input=1,output=0;
         while(count){
-            unsigned tile=pass?(r->enhanced_analytic_pq?64:128):(r->enhanced_analytic_pq?512:1024),dispatch=(count+tile-1)/tile;
+            unsigned tile=dve_group_lanes(r->enhanced_analytic_pq)*(pass?1:8);
+            unsigned dispatch=(count+tile-1)/tile;
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,s->buffers[input]);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,s->buffers[output]);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER,2,s->buffers[2]);
@@ -3736,6 +4631,27 @@ static float dv_constant_sum(float common,unsigned count)
         if(count==1)return tail;
     }
 }
+static bool master_curve_ipt(const struct dvbridge_dv_slot *s)
+{
+    return s->reference_curve && s->output.value.policy.mode==DVBRIDGE_MODE_MASTER_REFERENCE &&
+        s->output.value.policy.master_ipt;
+}
+
+/* The metadata sent for a canonical IPT carrier is generated afresh. The
+ * serializer's input contract is an admitted canonical YCbCr description. */
+static void canonical_source_metadata(AVDOVIMetadata *m)
+{
+    av_dovi_get_header(m)->vdr_bit_depth=12;
+    AVDOVIColorMetadata *c=av_dovi_get_color(m);
+    c->signal_bit_depth=12;c->signal_full_range_flag=1;c->source_diagonal=42;
+    c->ycc_to_rgb_offset[0]=(AVRational){1,16};
+    c->ycc_to_rgb_offset[1]=c->ycc_to_rgb_offset[2]=(AVRational){1,2};
+    for(int i=0;i<9;i++){
+        c->ycc_to_rgb_matrix[i]=(AVRational){dvbridge_output_ycc[i],8192};
+        c->rgb_to_lms_matrix[i]=(AVRational){dvbridge_output_lms[i],16384};
+    }
+}
+
 static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
 {
     struct dvbridge_dv_slot *s=&r->dv;struct dvbridge_dv_policy_snapshot *v=&s->output.value;
@@ -3772,8 +4688,9 @@ static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
     l5->l5.top_offset=v->margins[2];l5->l5.bottom_offset=v->margins[3];
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
         r->dv_committed.identity.revision!=v->identity.revision || r->dv_committed.output_generation!=v->output_generation;
-    r->pending=dvbridge_prepare_output(r->context,m,s->output_bytes,s->pts,
-        carrier_geometry(v->geometry),v->fel_reconstructed,force);
+    if(master_curve_ipt(s))canonical_source_metadata(m);
+    r->pending=(master_curve_ipt(s)?dvbridge_prepare_ipt_output:dvbridge_prepare_output)(
+        r->context,m,s->output_bytes,s->pts,carrier_geometry(v->geometry),v->fel_reconstructed,force);
     if(!r->pending)return false;
     s->output.output_metadata=m;s->output.bytes=s->output_bytes;s->output.candidate=r->pending;
     return true;
@@ -3782,6 +4699,7 @@ static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
 void dvbridge_render_dv_policy_cancel(struct dvbridge_renderer *r)
 {
     if(!r)return;
+    clear_reference_cache(r);
     r->dv.ordered_handoff=false;
     if(r->dv.active){r->dv.retiring=true;r->dv.ready=false;}
     r->ready=false;
@@ -3820,14 +4738,13 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
        (source->enhancement_layer && source->enhancement_layer->num_overlays))return DVBRIDGE_DV_FAILED;
     unsigned margins[4];struct dvbridge_color color;struct pl_color_space nominal;
     struct dvbridge_creative_plan creative;
+    struct cb1_dv_enhanced_source guidance;
     if(!dvbridge_frame_area(margins,metadata,bytes,geometry) ||
        !dvbridge_map_color(&color,metadata,bytes,source->enhancement_layer && pts==el_pts) ||
-       dvbridge_creative_resolve(&creative,metadata,bytes,policy)==DVBRIDGE_CREATIVE_INVALID)return DVBRIDGE_DV_FAILED;
+       !dvbridge_creative_prepare_enhanced(&creative,&guidance,metadata,bytes,policy))return DVBRIDGE_DV_FAILED;
     if(!configure_target(r,geometry))return DVBRIDGE_DV_FAILED;
-    struct cb1_dv_enhanced_source guidance;struct cb1_dv_enhanced_plan plan;
+    struct cb1_dv_enhanced_plan plan;
     bool guided=policy->adaptive!=DVBRIDGE_ADAPTIVE_A;
-    if(!(guided?dvbridge_creative_enhanced_source_b(&guidance,metadata,bytes,policy):
-         dvbridge_creative_enhanced_source(&guidance,metadata,bytes,policy)))return DVBRIDGE_DV_FAILED;
     enum cb1_dv_enhanced_status status=cb1_dv_enhanced_build(&plan,&guidance,policy);
     if(status==CB1_DVE_INVALID)return DVBRIDGE_DV_FAILED;
     bool reset=!r->enhanced_has_committed || r->enhanced_stream!=id->stream ||
@@ -3880,7 +4797,7 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=id->stream ||
         r->dv_committed.identity.revision!=id->revision;
     bool ok=packed && !pixels ? render_packed_overlay(r,source,metadata,bytes,pts,el_pts,geometry,packed,flip,overlay,force,NULL,false,NULL) :
-        render(r,source,metadata,bytes,pts,el_pts,reconstruction,NULL,false,NULL,NULL,NULL,force,NULL,pixels,NULL,false,NULL);
+        render(r,source,metadata,bytes,pts,el_pts,reconstruction,NULL,false,NULL,NULL,NULL,force,NULL,pixels,NULL,false,NULL,NULL);
     ok=configure_target(r,geometry) && ok;
     s->active=true;s->pts=pts;s->final_fitted=!native_grid;
     if(!ok){dv_last_use(r);dvbridge_render_dv_policy_cancel(r);return DVBRIDGE_DV_FAILED;}
@@ -3926,6 +4843,376 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
     return DVBRIDGE_DV_READY;
 }
 
+bool dvbridge_renderer_supports_reference_curve(struct dvbridge_renderer *r)
+{
+    return r && r->owner && dv_gpu_requirements(r->gpu) &&
+        pl_find_fmt(r->gpu, PL_FMT_FLOAT, 4, 32, 32, PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE) &&
+        pl_find_fmt(r->gpu, PL_FMT_FLOAT, 1, 32, 32, PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_LINEAR);
+}
+
+static bool reference_curve_planes(const struct pl_frame *frame)
+{
+    if (!frame || frame->num_planes < 1 || frame->num_planes > 4 || frame->rotation ||
+        frame->num_overlays || frame->profile.len || frame->icc || frame->lut)
+        return false;
+    for (int i = 0; i < frame->num_planes; ++i)
+        if (!frame->planes[i].texture || !frame->planes[i].texture->params.sampleable)
+            return false;
+    return true;
+}
+
+/* Detect invalid results before the UNORM render target can clamp them. */
+static bool reference_curve_validity(pl_shader sh)
+{
+    return pl_shader_custom(sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
+        .output=PL_SHADER_SIG_COLOR,
+        .body="if(any(isnan(color.rgb))||any(isinf(color.rgb))||any(lessThan(color.rgb,vec3(0.0)))||any(greaterThan(color.rgb,vec3(1.0))))color=vec4(0.0);else color.a=1.0;\n",
+        .description="Validate normalized PQ before storage"});
+}
+
+static struct pl_hook_res reference_curve_guard(void *priv,const struct pl_hook_params *p)
+{
+    (void)priv;
+    return (struct pl_hook_res){.failed=!reference_curve_validity(p->sh),.output=PL_HOOK_SIG_NONE};
+}
+
+struct master_curve_render {
+    bool compact;
+    struct pl_dovi_metadata dovi;
+    unsigned depth;
+    pl_shader_obj *state;
+    const struct pl_cb1_luminance_curve *curve;
+    pl_buf studio_peak;
+    struct pl_color_space pq;
+    float area[4];
+    bool rendered;
+};
+
+static struct pl_hook_res master_curve_map(void *priv,const struct pl_hook_params *p)
+{
+    struct master_curve_render *render=priv;
+    const struct pl_shader_var area={.var=pl_var_vec4("master_curve_area"),.data=render->area,.dynamic=true};
+    if(!pl_shader_custom(p->sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
+            .output=PL_SHADER_SIG_COLOR,.variables=&area,.num_variables=1,
+            .body="vec2 pos=gl_FragCoord.xy;\n"
+                  "if(any(lessThan(pos,master_curve_area.xy)) || any(greaterThanEqual(pos,master_curve_area.zw)))"
+                  "return vec4(0.0,0.0,0.0,1.0);\n",
+            .description="Master regrade active picture"}) ||
+       !decode_master_codes(p->sh,&render->dovi,render->depth))
+        return (struct pl_hook_res){.failed=true};
+    struct pl_color_map_params params=pl_color_map_default_params;
+    params.metadata=PL_HDR_METADATA_HDR10;
+    params.gamut_expansion=false;
+    params.force_tone_mapping_lut=true;
+    params.cb1_fp32_tone_lut=true;
+    params.lut_size=4096;
+    pl_shader_color_map_cb1_curve_peak(p->sh,&params,pl_color_map_args(
+        .src=render->pq,.dst=render->pq,.prelinearized=true,.state=render->state),render->curve,render->studio_peak,NULL);
+    if(render->compact && !reference_curve_validity(p->sh))
+        return (struct pl_hook_res){.failed=true};
+    render->rendered=true;
+    return (struct pl_hook_res){.output=PL_HOOK_SIG_NONE};
+}
+
+static bool render_master_curve(struct dvbridge_renderer *r,const struct pl_frame *source,
+    const void *metadata,size_t bytes,double pts,double el_pts,struct dvbridge_geometry g,
+    const struct dvbridge_color *mapped,const struct pl_color_space *pq,
+    const struct pl_cb1_luminance_curve *curve,const unsigned margins[4],
+    const struct cb1_master_el_source *el_source)
+{
+    pl_tex target=r->rgb;
+    const bool placed=g.x || g.y || g.width!=target->params.w || g.height!=target->params.h;
+    if(placed){
+        if(!pl_tex_recreate(r->gpu,&r->native_picture,pl_tex_params(.w=g.source_width,.h=g.source_height,
+            .format=target->params.format,.sampleable=true,.renderable=true,.blit_src=true)))return false;
+        target=r->native_picture;
+    }
+    const int left=(int)margins[0]-g.x,top=(int)margins[2]-g.y;
+    const int right=r->rgb->params.w-(int)margins[1]-g.x,bottom=r->rgb->params.h-(int)margins[3]-g.y;
+    if(left<0||top<0||right>target->params.w||bottom>target->params.h||left>=right||top>=bottom)return false;
+    struct master_curve_render render={.compact=compact_reference_format(target->params.format),.dovi=mapped->dovi,.depth=av_dovi_get_header(metadata)->vdr_bit_depth,
+        .state=&r->creative_state,.curve=curve,.studio_peak=r->studio_peak,.pq=*pq,.area={left,top,right,bottom}};
+    const struct pl_hook hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
+        .priv=&render,.hook=master_curve_map,.signature=0x434231444d435631ULL};
+    const int rows[]={top,bottom};
+    enum cb1_master_status status=cb1_master_reconstruct_regrade_filtered(r->renderer,source,metadata,bytes,pts,el_pts,target,&hook,rows,el_source);
+    if (render.studio_peak) {
+        const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
+        if ((status!=CB1_MASTER_READY || !render.rendered || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r)) {
+            render.studio_peak=NULL;render.rendered=false;
+            status=cb1_master_reconstruct_regrade_filtered(r->renderer,source,metadata,bytes,pts,el_pts,target,&hook,rows,el_source);
+        }
+    }
+    if(status!=CB1_MASTER_READY || !render.rendered)return false;
+    if(placed){
+        pl_tex_clear(r->gpu,r->rgb,(float[4]){0,0,0,1});
+        pl_tex_blit(r->gpu,pl_tex_blit_params(.src=target,.dst=r->rgb,
+            .src_rc={.x1=g.width,.y1=g.height},
+            .dst_rc={.x0=g.x,.y0=g.y,.x1=g.x+g.width,.y1=g.y+g.height}));
+    }
+    return true;
+}
+
+enum { REFERENCE_CURVE_WIDTH=3840, REFERENCE_CURVE_HEIGHT=2160 };
+
+bool dvbridge_reference_curve_geometry_supported(enum dvbridge_mode mode,struct dvbridge_geometry g)
+{
+    int width,height;
+    if ((mode!=DVBRIDGE_MODE_STANDARD && !dvbridge_mode_native_reference(mode)) ||
+        !dvbridge_geometry_raster(g,&width,&height) || width!=REFERENCE_CURVE_WIDTH ||
+        height!=REFERENCE_CURVE_HEIGHT || g.ignore_l5 ||
+        g.width!=g.source_width || g.height!=g.source_height ||
+        g.x<0 || g.x>width || g.width>width-g.x ||
+        g.y<0 || g.y>height || g.height>height-g.y)
+        return false;
+    if (mode==DVBRIDGE_MODE_MASTER_REFERENCE &&
+        (g.x || g.y || g.width!=width || g.height!=height))
+        return false;
+    float crop[4],dest[4];
+    return dvbridge_geometry_source(g,crop) && dvbridge_geometry_destination(g,dest) &&
+        crop[0]==0 && crop[1]==0 && crop[2]==g.source_width && crop[3]==g.source_height &&
+        dest[0]==g.x && dest[1]==g.y && dest[2]==g.x+g.width && dest[3]==g.y+g.height;
+}
+
+static float authored_mastering_peak(const AVDOVIMetadata *metadata)
+{
+    float peak=0;
+    for(int i=0;i<metadata->num_ext_blocks;i++) {
+        const AVDOVIDmData *block=av_dovi_get_ext(metadata,i);
+        if(block->level!=6)continue;
+        if(peak || !block->l6.max_luminance || block->l6.max_luminance>10000 ||
+           block->l6.min_luminance/10000.0>=block->l6.max_luminance)
+            return 0;
+        peak=block->l6.max_luminance;
+    }
+    return peak;
+}
+
+bool dvbridge_reference_curve_mapping_supported(const void *metadata, size_t bytes,
+    const struct dvbridge_curve_config *curve)
+{
+    if (!curve) return false;
+    const unsigned mapping = pl_cb1_processing_value(&curve->processing,PL_CB1_TWEAK_MAPPING);
+    if (!mapping) return true;
+    if (!dvbridge_metadata_bounds(metadata,bytes)) return false;
+    const float mastering_peak = authored_mastering_peak(metadata);
+    const float creative_target = curve->processing_target_nits ?
+        curve->processing_target_nits : curve->target_nits;
+    float ignored;
+    return !curve->num_points && mastering_peak &&
+        pl_cb1_processing_map(mapping,0,mastering_peak,creative_target,curve->sdr_white_nits,&ignored);
+}
+
+static enum dvbridge_dv_policy_status reference_curve_prepare(
+    struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *id, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry g, const struct dvbridge_curve_config *curve,
+    const struct dvbridge_identity *prior)
+{
+    if(r && !prior)clear_reference_cache(r);
+    const bool master = policy && dvbridge_mode_native_reference(policy->mode);
+    if (!r || !policy || !id || !id->stream || !id->picture || !id->revision ||
+        id->revision != policy->revision || (!master && policy->mode != DVBRIDGE_MODE_STANDARD) ||
+        dvbridge_policy_validate(policy) != DVBRIDGE_POLICY_VALID || !isfinite(pts) ||
+        !dvbridge_curve_active(curve) ||
+        curve->revision != id->revision || !curve->source_hdr || !curve->output_hdr10 ||
+        !dvbridge_curve_controls_validate(curve) || curve->target_nits != 10000 || curve->black_nits ||
+        (curve->gamut && curve->gamut != DVBRIDGE_GAMUT_BT2020) ||
+        !reference_curve_planes(source))
+        return DVBRIDGE_DV_FAILED;
+    if (r->dv.active || r->dv.retiring || r->retired_packed.retiring)
+        return r->dv.quarantined || r->retired_packed.quarantined ? DVBRIDGE_DV_FAILED : DVBRIDGE_DV_BUSY;
+    if (!dvbridge_reference_curve_geometry_supported(policy->mode,g) ||
+        source->crop.x0 || source->crop.y0 || source->crop.x1 != g.source_width ||
+        source->crop.y1 != g.source_height)
+        return DVBRIDGE_DV_UNSUPPORTED;
+    const int width=REFERENCE_CURVE_WIDTH, height=REFERENCE_CURVE_HEIGHT;
+    if (master && (!cb1_master_reference_transport(metadata,bytes) || cb1_master_chroma_phase(source)<0 ||
+        !dvbridge_renderer_supports_mode(r,DVBRIDGE_MODE_MASTER_REFERENCE)))
+        return DVBRIDGE_DV_UNSUPPORTED;
+    const bool paired = source->enhancement_layer != NULL;
+    if (paired && (pts != el_pts || !reference_curve_planes(source->enhancement_layer) ||
+        source->enhancement_layer->enhancement_layer))
+        return DVBRIDGE_DV_FAILED;
+    unsigned margins[4];
+    struct dvbridge_color mapped;
+    if (!dvbridge_frame_area(margins, metadata, bytes, g) ||
+        !dvbridge_map_color(&mapped, metadata, bytes, paired))
+        return DVBRIDGE_DV_FAILED;
+    const unsigned mapping = pl_cb1_processing_value(&curve->processing,PL_CB1_TWEAK_MAPPING);
+    const float mastering_peak = mapping ? authored_mastering_peak(metadata) : 0;
+    const float creative_target = curve->processing_target_nits ?
+        curve->processing_target_nits : curve->target_nits;
+    if (!dvbridge_reference_curve_mapping_supported(metadata,bytes,curve))
+        return DVBRIDGE_DV_UNSUPPORTED;
+    const bool fel = mapped.dovi.nlq_active;
+    const struct cb1_master_el_source *el_source=policy->mode==DVBRIDGE_MODE_REFERENCE_COMPACT?&r->reference_el:NULL;
+    if(master && fel){
+        struct pl_cb1_dovi_reference raw;
+        if(cb1_master_reference_map(&raw,metadata,bytes,paired)!=CB1_MASTER_READY ||
+           !cb1_master_reference_select_el(&raw,source,metadata,el_source))return DVBRIDGE_DV_UNSUPPORTED;
+    }
+    /* Validate the original authored payload through its actual circuit. */
+    struct dvbridge_candidate *original = master ?
+        dvbridge_prepare_master_source_output(r->context,metadata,bytes,pts,g,fel,true) :
+        dvbridge_prepare_output(r->context,metadata,bytes,pts,g,fel,true);
+    if (!original)
+        return DVBRIDGE_DV_FAILED;
+    dvbridge_candidate_destroy(original);
+    if (!dvbridge_renderer_supports_reference_curve(r) ||
+        (master && policy->master_ipt && !cb1_master_ipt_tables(r->gpu,r->ipt_pq,r->master_ipt_compact)))
+        return DVBRIDGE_DV_UNSUPPORTED;
+    if (!r->dv_analysis_program)
+        r->dv_analysis_program = dv_compute_program();
+    if (!r->dv_analysis_program)
+        return DVBRIDGE_DV_UNSUPPORTED;
+    const unsigned groups = ((width-margins[0]-margins[1]+1)/2) *
+                            ((height-margins[2]-margins[3]+1)/2);
+    struct reference_source_key key={0};
+    key.pts=pts;key.el_pts=paired?el_pts:0;
+    key.paired=paired;key.filter=r->fel_filter;key.optimizations=r->processing_optimizations;
+    if(el_source)key.el_source=*el_source;
+    key.failed_groups=r->processing_failed_groups;
+    if(!cb1_processing_layout_get(&key.layout[0],source) ||
+       (paired && !cb1_processing_layout_get(&key.layout[1],source->enhancement_layer)))
+        return DVBRIDGE_DV_FAILED;
+    if(prior){
+        const struct dvbridge_dv_policy_snapshot *v=&r->dv_committed;
+        const struct dvbridge_geometry *old=&v->geometry;
+        // The caller proves an overlay-only revision. The film owner proves
+        // that this exact picture, profile and source payload still exist.
+        if(!r->reference_cache.metadata || r->reference_cache.film!=r->rgb || !r->rgb ||
+           r->p5_native_pending || !r->dv_has_committed ||
+           !dvbridge_identity_equal(prior,&v->identity) || id->stream!=prior->stream ||
+           id->picture!=prior->picture || id->revision<=prior->revision ||
+           v->policy.mode!=policy->mode || v->policy.master_ipt!=policy->master_ipt ||
+           !curve->profile_id || !curve->profile_revision ||
+           r->reference_cache.profile_id!=curve->profile_id ||
+           r->reference_cache.profile_revision!=curve->profile_revision ||
+           memcmp(&r->reference_cache.source,&key,sizeof(key)) ||
+           v->fel_reconstructed!=fel || v->sample_count!=groups ||
+           r->reference_cache.bytes!=bytes || memcmp(r->reference_cache.metadata,metadata,bytes) ||
+           memcmp(v->margins,margins,sizeof(margins)) ||
+           old->source_width!=g.source_width || old->source_height!=g.source_height ||
+           old->x!=g.x || old->y!=g.y || old->width!=g.width || old->height!=g.height ||
+           r->rgb->params.w!=width || r->rgb->params.h!=height)
+            return DVBRIDGE_DV_UNSUPPORTED;
+    }
+    if (!configure_target(r,g) || (!prior && (!p5_preserve_backing(r) || !ensure_reference_rgb(r,policy->mode!=DVBRIDGE_MODE_MASTER_REFERENCE))))
+        return DVBRIDGE_DV_FAILED;
+    const bool compact=compact_reference_format(r->rgb->params.format);
+    r->enhanced_authored = false;
+    if (!dv_allocate(r, ((groups+127)/128)*16, true))
+        return DVBRIDGE_DV_FAILED;
+    struct dvbridge_dv_slot *s = &r->dv;
+    s->program = r->dv_analysis_program;
+    s->source_metadata = av_memdup(metadata,bytes);
+    s->reference_source_bytes=bytes;
+    s->reference_profile_id=curve->profile_id;
+    s->reference_profile_revision=curve->profile_revision;
+    s->reference_source_key=key;
+    clear_reference_cache(r);
+    if (!s->source_metadata) {
+        dv_release(r);
+        return DVBRIDGE_DV_FAILED;
+    }
+    dvbridge_candidate_destroy(r->pending);
+    r->pending = NULL;
+    /* The regraded picture carries generated L1/L5 only. */
+    r->cmv40_status = CB1_CMV40_OFF;
+    s->reference_curve = s->active = s->final_fitted = true;
+    s->pts = pts;
+    const struct pl_color_space pq = {.primaries=PL_COLOR_PRIM_BT_2020,
+        .transfer=PL_COLOR_TRC_PQ,.hdr={.max_luma=10000}};
+    s->output.value = (struct dvbridge_dv_policy_snapshot){
+        .identity=*id,.policy=*policy,.geometry=g,.container=pq,.nominal_target=pq,
+        .output_generation=DVBRIDGE_ETSI_LEGACY_LITERAL,.nominal_max_nits=10000,
+        .measured=true,.fel_reconstructed=fel,.pixel_algorithm=policy->mode==DVBRIDGE_MODE_REFERENCE_COMPACT?(compact?"cb1-reference-compact-curve-v1":"cb1-reference-fp32-curve-v1"):master?"cb1-master-curve-v1":"cb1-reference-curve-v1",
+        .analysis_model="BT2020_LINEAR_2X2_MAXRGB_PQ_FRAME"};
+    memcpy(s->output.value.margins,margins,sizeof(margins));
+    if(prior){
+        const struct dvbridge_dv_policy_snapshot *v=&r->dv_committed;
+        const float raw[]={v->raw_statistics[0],v->raw_sum,v->raw_statistics[2]};
+        uint32_t record[12]={0};memcpy(record,raw,sizeof(raw));record[3]=s->groups=groups;
+        record[4]=id->stream;record[5]=id->stream>>32;record[6]=id->picture;record[7]=id->picture>>32;
+        record[8]=id->revision;record[9]=id->revision>>32;record[10]=1;
+        s->output.intermediate=r->rgb;
+        r->reconstructed_color=pq;
+        if(!dv_derive(r,record)){dvbridge_render_dv_policy_cancel(r);return DVBRIDGE_DV_FAILED;}
+        s->ready=r->ready=true;return DVBRIDGE_DV_READY;
+    }
+    struct pl_frame image = *source;
+    mapped.repr.bits = source->repr.bits;
+    mapped.repr.alpha = source->repr.alpha;
+    image.repr = mapped.repr;
+    image.color = mapped.color;
+    image.color.hdr = pq.hdr;
+    struct pl_frame film = {.num_planes=1,.repr=pl_color_repr_rgb,.color=pq,
+        .planes={{.texture=r->rgb,.components=4,.component_mapping={0,1,2,3}}},
+        .crop={margins[0],margins[2],width-margins[1],height-margins[3]}};
+    image.crop = (pl_rect2df){film.crop.x0-g.x,film.crop.y0-g.y,
+                             film.crop.x1-g.x,film.crop.y1-g.y};
+    struct pl_render_params params = pl_render_default_params;
+    params.cb1_fast_chroma = true;
+    params.cb1_fel_filter = paired && fel ? r->fel_filter : 0;
+    if (!master && r->processing_optimizations && cb1_processing_prepare(&r->processing, r->gpu,
+            source,metadata,bytes,paired,CB1_PROCESSING_ALL & ~r->processing_failed_groups))
+        params.cb1_processing = &r->processing.view;
+    params.min_fbo_precision = 32;
+    params.peak_detect_params = NULL;
+    params.dither_params = NULL;
+    params.cb1_stable_pq = true;
+    params.cb1_nearest_identity = true;
+    params.skip_caching_single_frame = true;
+    struct pl_cb1_luminance_curve points = luminance_curve(curve,1);
+    resolve_hdr_base(&points,source,metadata,bytes);
+    if (mapping) {
+        points.mastering_peak=mastering_peak;
+        points.reference_white_nits=curve->sdr_white_nits;
+        points.mapping_target_nits=creative_target;
+    }
+    r->ready = r->policy_ready = false;
+    r->reconstructed_color = pq;
+    params.border = PL_CLEAR_SKIP;
+    const struct pl_hook guard={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
+        .hook=reference_curve_guard,.signature=0x434231505156414cULL};
+    const struct pl_hook *guards[]={&guard};
+    if(!master && compact){params.hooks=guards;params.num_hooks=1;}
+    /* Master writes the whole raster, including black outside L5. Only
+     * Reference's cropped draw leaves pixels untouched. */
+    if (!master && (margins[0] || margins[1] || margins[2] || margins[3]))
+        pl_tex_clear(r->gpu,r->rgb,(float[4]){0,0,0,1});
+    bool rendered = master ? render_master_curve(r,source,metadata,bytes,pts,el_pts,g,
+        &mapped,&pq,&points,margins,el_source) : render_video_retry(r,&image,&film,&params,&points);
+    const struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
+    if (!rendered || errors.errors || errors.num_disabled_hooks || !dv_analyze(r,r->rgb)) {
+        dv_last_use(r);
+        dvbridge_render_dv_policy_cancel(r);
+        return DVBRIDGE_DV_FAILED;
+    }
+    return DVBRIDGE_DV_PENDING;
+}
+
+enum dvbridge_dv_policy_status dvbridge_render_dv_reference_curve_prepare(
+    struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *id, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry g, const struct dvbridge_curve_config *curve)
+{
+    return reference_curve_prepare(r,policy,id,source,metadata,bytes,pts,el_pts,g,curve,NULL);
+}
+
+enum dvbridge_dv_policy_status dvbridge_render_dv_reference_curve_reuse(
+    struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
+    const struct dvbridge_identity *id, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts,
+    struct dvbridge_geometry g, const struct dvbridge_curve_config *curve,
+    const struct dvbridge_identity *prior)
+{
+    return prior?reference_curve_prepare(r,policy,id,source,metadata,bytes,pts,el_pts,g,curve,prior):DVBRIDGE_DV_UNSUPPORTED;
+}
+
 enum dvbridge_dv_policy_status dvbridge_render_dv_policy_prepare(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct dvbridge_identity *id,const struct pl_frame *source,
     const void *metadata,size_t bytes,double pts,double el_pts,struct dvbridge_geometry geometry)
@@ -3945,13 +5232,13 @@ enum dvbridge_dv_policy_status dvbridge_render_dv_policy_prepare_packed(struct d
 static bool dve_refresh_candidate(struct dvbridge_renderer *r)
 {
     struct dvbridge_dv_slot *s=&r->dv;const struct dvbridge_dv_policy_snapshot *v=&s->output.value;
-    struct dvbridge_geometry geometry=s->ai_source || v->output_generation==DVBRIDGE_RECONSTRUCTED_ENHANCED?
+    struct dvbridge_geometry geometry=s->reference_curve || s->ai_source || v->output_generation==DVBRIDGE_RECONSTRUCTED_ENHANCED?
         carrier_geometry(v->geometry):v->geometry;
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
         r->dv_committed.identity.revision!=v->identity.revision ||
         r->dv_committed.output_generation!=v->output_generation;
-    struct dvbridge_candidate *candidate=dvbridge_prepare_output(r->context,s->output_metadata,
-        s->output_bytes,s->pts,geometry,v->fel_reconstructed,force);
+    struct dvbridge_candidate *candidate=(master_curve_ipt(s)?dvbridge_prepare_ipt_output:dvbridge_prepare_output)(
+        r->context,s->output_metadata,s->output_bytes,s->pts,geometry,v->fel_reconstructed,force);
     if(!candidate)return false;
     dvbridge_candidate_destroy(r->pending);r->pending=candidate;s->output.candidate=candidate;
     s->overlay_dirty=false;return true;
@@ -3961,11 +5248,13 @@ bool dvbridge_render_dv_policy_update_overlay(struct dvbridge_renderer *r,
 {
     if(!r)return false;
     struct dvbridge_dv_slot *s=&r->dv;
-    if(!s->active || !s->enhanced_pixels || s->retiring || s->quarantined || s->packed_target || s->ai_direct_lean ||
+    if(!s->active || (!s->enhanced_pixels && !s->reference_curve) ||
+       (s->reference_curve && overlay && !r->fragment_quad && !master_curve_ipt(s)) ||
+       s->retiring || s->quarantined || s->packed_target || s->ai_direct_lean ||
        s->output.value.resolved || (overlay && (!overlay->texture || !overlay->degamma || !overlay->pq)))return false;
     /* Late GUI needs an uncomposed image, not a new source reconstruction.
      * Materialize it once; later redraws only replace the final overlay. */
-    if(!s->ai_source && r->enhanced_skip_aux && s->enhanced_plan.status==CB1_DVE_READY){
+    if(!s->reference_curve && !s->ai_source && r->enhanced_skip_aux && s->enhanced_plan.status==CB1_DVE_READY){
         r->enhanced_skip_aux=r->enhanced_prepack=false;
         pl_tex input=r->enhanced_input?r->enhanced_input:r->rgb;
         if(!input || !dve_immutable(r,&r->enhanced_rgb,&r->enhanced_texture,input->params.w,input->params.h,GL_RGBA32F) ||
@@ -4140,7 +5429,7 @@ enum dvbridge_dv_policy_status dvbridge_render_dv_policy_wait(struct dvbridge_re
     if(!s->active)return dv_retire(r);
     if(s->retiring)return dv_retire(r);
     if(s->ready)return DVBRIDGE_DV_READY;
-    GLenum status=s->wait_sync(s->fence,0,r->enhanced_authored && s->enhanced_pixels?timeout_ns:0);
+    GLenum status=s->wait_sync(s->fence,0,(s->reference_curve || (r->enhanced_authored && s->enhanced_pixels))?timeout_ns:0);
     if(status==GL_TIMEOUT_EXPIRED)return DVBRIDGE_DV_PENDING;
     if(status!=GL_ALREADY_SIGNALED && status!=GL_CONDITION_SATISFIED){s->quarantined=true;dvbridge_render_dv_policy_cancel(r);return DVBRIDGE_DV_FAILED;}
     s->delete_sync(s->fence);s->fence=NULL;
@@ -4167,12 +5456,17 @@ static bool dv_final_framebuffer(unsigned framebuffer,unsigned alpha_bits)
     GLint draw,read,bits[4],encoding=0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
     glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
-    const GLenum channels[4]={GL_RED_BITS,GL_GREEN_BITS,GL_BLUE_BITS,GL_ALPHA_BITS};
     bool valid=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
     if(valid){
+#if defined(DVBRIDGE_DESKTOP_GL)
+        dvbridge_gl_color_bits(framebuffer,bits,&encoding);
+        for(unsigned i=0;i<4;i++)valid=valid && bits[i]==(i==3?alpha_bits:8);
+#else
+        const GLenum channels[4]={GL_RED_BITS,GL_GREEN_BITS,GL_BLUE_BITS,GL_ALPHA_BITS};
         for(unsigned i=0;i<4;i++){glGetIntegerv(channels[i],&bits[i]);valid=valid && bits[i]==(i==3?alpha_bits:8);}
         glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,framebuffer?GL_COLOR_ATTACHMENT0:GL_BACK,
             GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,&encoding);
+#endif
         valid=valid && encoding==GL_LINEAR;
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
@@ -4246,7 +5540,7 @@ static pl_tex dve_compose(struct dvbridge_renderer *r,pl_tex input,bool compose)
     params.frame_mixer=NULL;params.skip_caching_single_frame=true;params.sigmoid_params=NULL;
     params.cb1_nearest_identity=true;params.cb1_stable_pq=true;params.border=PL_CLEAR_SKIP;
     params.hooks=hooks;params.num_hooks=compose?2:1;
-    bool rendered=render_image(r,&image,&target,&params,&mask,NULL,false);
+    bool rendered=render_image(r,&image,&target,&params,&mask,NULL,false,NULL);
     /* Analysis has retired; final composition owns a new outstanding use. */
     return dv_last_use(r) && rendered?output:NULL;
 }
@@ -4270,6 +5564,28 @@ pl_tex dvbridge_render_dv_policy_rgb(struct dvbridge_renderer *r)
 }
 
 /* Compose after content analysis, directly into the existing packed transport. */
+static bool canonical_ipt_plan(struct cb1_master_ipt *out)
+{
+    pl_matrix3x3 encode,linear,rgb_to_lms;
+    for(int i=0;i<3;i++)for(int j=0;j<3;j++){
+        encode.m[i][j]=cb1_ipt_output_ycc[3*i+j]/8192.0f;
+        linear.m[i][j]=cb1_ipt_output_lms[3*i+j]/16384.0f;
+        rgb_to_lms.m[i][j]=dvbridge_output_lms[3*i+j]/16384.0f;
+    }
+    if(!invert_overlay_matrix(&encode) || !invert_overlay_matrix(&linear))return false;
+    pl_matrix3x3_mul(&linear,&rgb_to_lms);
+    *out=(struct cb1_master_ipt){0};
+    for(int i=0;i<3;i++){
+        // The existing source-domain shader normalizes by 4095/4096; cancel
+        // it for already-normalized canonical PQ RGB, with zero offsets.
+        out->decode[3*i+i]=4096.0/4095.0;
+        for(int j=0;j<3;j++){
+            out->linear[3*i+j]=linear.m[i][j];out->encode[3*i+j]=encode.m[i][j];
+        }
+    }
+    return true;
+}
+
 static bool dve_pack_overlay(struct dvbridge_renderer *r,pl_tex input,pl_tex output,
     bool flip,const uint32_t *packets,unsigned count,bool linear)
 {
@@ -4286,8 +5602,15 @@ static bool dve_pack_overlay(struct dvbridge_renderer *r,pl_tex input,pl_tex out
     target.color.transfer=PL_COLOR_TRC_PQ;
     const unsigned *m=r->dv.output.value.margins;
     struct active_mask mask={.rect={m[0],m[2],width-m[1],height-m[3]},.packets=packets,.count=count,
-        .flip=flip,.overlay=r->dv.enhanced_overlay?&r->dv.overlay:NULL,.straight_overlay=true};
+        .flip=flip,.overlay=r->dv.enhanced_overlay?&r->dv.overlay:NULL,.straight_overlay=!r->dv.reference_curve};
     mask.gui_quad=mask.overlay && mask.overlay->optimized && !mask.overlay->input_pq && r->fragment_quad;
+    struct cb1_master_ipt ipt;
+    if(master_curve_ipt(&r->dv)){
+        if(linear || !r->dv.final_fitted || input->params.w!=width || input->params.h!=height ||
+           !canonical_ipt_plan(&ipt))return false;
+        mask.canonical_ipt=true;mask.scaled_reference=input;mask.ipt=&ipt;mask.ipt_pq=r->ipt_pq;
+        mask.gui_quad=false;mask.ipt_quad=r->fragment_quad;
+    }
     if(!linear && (image.crop.x1-image.crop.x0!=width || image.crop.y1-image.crop.y0!=height) &&
        r->dv.enhanced_plan.status==CB1_DVE_READY)
         mask.maximum_pq=dv_ideal_pq(r->dv.enhanced_plan.envelope);
@@ -4314,7 +5637,21 @@ static bool dve_pack_overlay(struct dvbridge_renderer *r,pl_tex input,pl_tex out
     GLboolean enabled[sizeof(caps)/sizeof(*caps)],write_mask[4];glGetBooleanv(GL_COLOR_WRITEMASK,write_mask);
     for(unsigned i=0;i<sizeof(caps)/sizeof(*caps);i++){enabled[i]=glIsEnabled(caps[i]);glDisable(caps[i]);}
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    bool ok=render_image(r,&image,&target,&params,&mask,NULL,false);
+    bool ok;
+    if(mask.canonical_ipt){
+        if(!r->player_led_dispatch)r->player_led_dispatch=pl_dispatch_create(NULL,r->gpu);
+        ok=r->player_led_dispatch!=NULL;
+        if(ok){
+            pl_dispatch dispatch=r->player_led_dispatch;
+            pl_dispatch_reset_frame(dispatch);
+            pl_shader sh=pl_dispatch_begin(dispatch);
+            struct pl_hook_params hook_params={.stage=PL_HOOK_OUTPUT,.sh=sh,.dispatch=dispatch};
+            mask.raster[0]=width;mask.raster[1]=height;
+            ok=sh && !pack_active_area(&mask,&hook_params).failed;
+            if(ok)ok=pl_dispatch_finish(dispatch,pl_dispatch_params(.shader=&sh,.target=output));
+            pl_dispatch_abort(dispatch,&sh);
+        }
+    }else ok=render_image(r,&image,&target,&params,&mask,NULL,false,NULL);
     ok=glGetError()==GL_NO_ERROR && ok;
     glColorMask(write_mask[0],write_mask[1],write_mask[2],write_mask[3]);
     for(unsigned i=0;i<sizeof(caps)/sizeof(*caps);i++){
@@ -4392,7 +5729,7 @@ bool dvbridge_render_dv_policy_resolve(struct dvbridge_renderer *r,pl_tex target
     unsigned texture_target,count;
     pl_tex intermediate=out->intermediate;
     const uint32_t *packets=dvbridge_packets(r->pending,&count);
-    bool composed=r->dv.enhanced_pixels && r->dv.enhanced_overlay;
+    bool composed=(r->dv.reference_curve || r->dv.enhanced_pixels) && r->dv.enhanced_overlay;
     bool fitting=false;
     if(intermediate && !r->dv.final_fitted){
         pl_rect2df crop;
@@ -4413,7 +5750,7 @@ bool dvbridge_render_dv_policy_resolve(struct dvbridge_renderer *r,pl_tex target
         r->dv.output.value.expansion_reason==CB1_DVE_SOURCE_BOUND && !r->dv.ai_source && r->fragment_quad){
         /* Keep the guard, fusing native PQ recovery and transport in one draw. */
         ok=dve_pack_overlay(r,r->enhanced_input?r->enhanced_input:r->rgb,target,flip,packets,count,r->enhanced_linear);
-    }else if(r->fragment_quad && (composed || fitting)){
+    }else if(master_curve_ipt(&r->dv) || (r->fragment_quad && (composed || fitting))){
         ok=dve_pack_overlay(r,intermediate,target,flip,packets,count,false);
     }else{
         if(composed || fitting){
@@ -4444,7 +5781,20 @@ bool dvbridge_render_dv_policy_commit(struct dvbridge_renderer *r,
     bool handoff=r->dv.borrowed_storage && r->dv.enhanced_pixels && !r->dv.ai_source &&
         out->value.policy.adaptive!=DVBRIDGE_ADAPTIVE_A;
     r->sdr_l1_committed=r->sdr_l1_pending;
+    const bool keep=r->dv.reference_curve && !r->dv.reference_writable &&
+        r->dv.source_metadata && r->dv.reference_profile_id && r->dv.reference_profile_revision &&
+        out->intermediate==r->rgb;
+    void *source=keep?r->dv.source_metadata:NULL;
+    if(keep)r->dv.source_metadata=NULL;
     r->dv_committed=out->value;r->dv_has_committed=true;dvbridge_render_dv_policy_cancel(r);
+    if(keep){
+        r->reference_cache.metadata=source;
+        r->reference_cache.bytes=r->dv.reference_source_bytes;
+        r->reference_cache.profile_id=r->dv.reference_profile_id;
+        r->reference_cache.profile_revision=r->dv.reference_profile_revision;
+        r->reference_cache.source=r->dv.reference_source_key;
+        r->reference_cache.film=r->rgb;
+    }
     r->dv.ordered_handoff=handoff;return true;
 }
 bool dvbridge_render_dv_policy_committed(const struct dvbridge_renderer *r,struct dvbridge_dv_policy_snapshot *out)
@@ -4558,7 +5908,22 @@ static struct pl_hook_res ai_enhanced_output(void *priv,const struct pl_hook_par
 
 static struct pl_hook_res ai_native_transport(void *priv,const struct pl_hook_params *p)
 {
-    (void)priv;
+    const struct active_mask *mask=priv;
+    // The packed HDR10 fast path has not decoded YCbCr. Observe the actual
+    // decoded/unscaled native picture without changing its carrier values.
+    if(mask && mask->studio_peak){
+        if(!pl_shader_custom(p->sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+            .header="vec4 cb1_ai_peak_signal;\n",.body="cb1_ai_peak_signal=color;\n"}))
+            return (struct pl_hook_res){.failed=true};
+        struct pl_color_repr repr=p->repr;
+        pl_shader_decode_color_ex(p->sh,&(struct pl_color_decode_args){.repr=&repr,.primaries=p->color.primaries});
+        pl_shader_linearize(p->sh,&p->color);
+        pl_shader_cb1_sample_peak(p->sh,mask->studio_peak,pl_raw_primaries_get(p->color.primaries),NULL);
+        if(!pl_shader_custom(p->sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,.body="color=cb1_ai_peak_signal;\n"}))
+            return (struct pl_hook_res){.failed=true};
+    }
     /* Native UNORM16 sampling to the carrier's 12-bit code normalization. */
     float scale=65535.f/65520.f;
     struct pl_shader_var v={.var=pl_var_float("ai_source_scale"),.data=&scale,.dynamic=true};
@@ -4617,7 +5982,7 @@ static bool ai_render_pixels(struct dvbridge_renderer *r,
     raw=source->color.transfer==PL_COLOR_TRC_PQ && packed && r->target_identity && !r->dv.active && !overlay &&
         g.source_width==3840 && g.source_height==2160 && !g.x && !g.y && g.width==3840 && g.height==2160 &&
         source->crop.x0==0 && source->crop.y0==0 &&
-        cb1_hdr10_ingress_validate(source)==CB1_AI_READY &&
+        source->num_planes>1 && cb1_hdr10_ingress_validate(source)==CB1_AI_READY &&
         source->planes[1].texture->params.w==1920 && source->planes[1].texture->params.h==1080;
 #endif
     struct pl_render_params params=pl_render_default_params;
@@ -4647,6 +6012,11 @@ static bool ai_render_pixels(struct dvbridge_renderer *r,
     }
     struct active_mask mask={.rect={g.x,g.y,g.x+g.width,g.y+g.height},.flip=flip,.source_domain=raw};
     mask.ai_renderer=fused?r:NULL;
+    // Observe the actual input to read-only generated-DV mapping too.
+    // SDR expansion already sampled its target, and staged HDR->SDR will
+    // sample its own final resolve rather than this reconstructed backing.
+    if(sdr || (!r->sdr_reconstruction && !r->studio_peak_expansion))
+        mask.studio_peak=r->studio_peak;
     mask.overlay=overlay;
     mask.gui_quad=overlay && overlay->optimized && !overlay->input_pq && r->fragment_quad;
     mask.straight_overlay=r->optimized_dv && overlay && !overlay->input_pq;
@@ -4663,7 +6033,7 @@ static bool ai_render_pixels(struct dvbridge_renderer *r,
     const struct pl_hook expansion={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
         .priv=&mask,.hook=ai_enhanced_output,.signature=prepack?0x4342314149450002ULL:0x4342314149450001ULL};
     const struct pl_hook native_transport={.stages=PL_HOOK_NATIVE,.input=PL_HOOK_SIG_COLOR,
-        .hook=ai_native_transport,.signature=0x43423141494e0001ULL};
+        .priv=&mask,.hook=ai_native_transport,.signature=0x43423141494e0001ULL};
     const struct pl_hook *hooks[]={&native_transport,&reference,&expansion};
     params.hooks=raw?hooks:hooks+1;params.num_hooks=raw || fused?2:1;
     const struct pl_hook intermediate={.stages=PL_HOOK_SCALED,.input=PL_HOOK_SIG_COLOR,
@@ -4688,7 +6058,7 @@ static bool ai_render_pixels(struct dvbridge_renderer *r,
             prepack?GL_RGBA16UI:GL_R32F);
         if(prepack)glBindImageTexture(2,r->ai_enhanced_native_texture,0,GL_FALSE,0,GL_WRITE_ONLY,GL_RGBA16F);
     }
-    bool ok=render_image(r,&image,&target,&params,&mask,NULL,false);
+    bool ok=render_image(r,&image,&target,&params,&mask,NULL,false,sdr?sdr->curve:NULL);
     if(fused){
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT|GL_TEXTURE_FETCH_BARRIER_BIT|GL_FRAMEBUFFER_BARRIER_BIT);
         for(unsigned unit=0;unit<(prepack?3:2);unit++)glBindImageTexture(unit,bindings[unit][0],bindings[unit][1],
@@ -4821,7 +6191,7 @@ static bool ai_identity_transport(const struct dvbridge_policy *policy,const str
     if(!policy || policy->mode!=DVBRIDGE_MODE_ENHANCED_DV || policy->adaptive!=DVBRIDGE_ADAPTIVE_A ||
        dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID || !source || !g || overlay ||
        g->source_width!=3840 || g->source_height!=2160 || g->x || g->y || g->width!=3840 || g->height!=2160 ||
-       source->crop.x0 || source->crop.y0 || cb1_hdr10_ingress_validate(source)!=CB1_AI_READY ||
+       source->crop.x0 || source->crop.y0 || source->num_planes<2 || cb1_hdr10_ingress_validate(source)!=CB1_AI_READY ||
        source->planes[1].texture->params.w!=1920 || source->planes[1].texture->params.h!=1080)return false;
     double master=source->color.hdr.max_luma;
     if(!isfinite(master) || master<0 || master>10000)return false;
@@ -4880,7 +6250,7 @@ static pl_tex render_hdr10_ai(struct dvbridge_renderer *r,const struct dvbridge_
     struct cb1_ai_result signalled;
     if (expanded) {
         cb1_sdr_l1_stabilize(&r->sdr_l1_committed,prediction,g.source_width,g.source_height,
-                             &sdr_history,&signalled);
+                             normalized_color.hdr.max_luma,&sdr_history,&signalled);
         prediction=&signalled; /* raw measurement remains owned by the caller */
     }
     AVDOVIMetadata *metadata=ai_output_metadata(prediction,&normalized_color,margins,&bytes);if(!metadata)return NULL;

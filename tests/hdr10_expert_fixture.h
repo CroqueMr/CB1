@@ -2,6 +2,7 @@
 #pragma once
 #include <libavutil/dovi_meta.h>
 #include <libavutil/mem.h>
+#include <libplacebo/cb1_processing.h>
 #include <assert.h>
 #include <string.h>
 static AVDOVIMetadata *expert_fixture(size_t *bytes,bool residual)
@@ -52,3 +53,19 @@ static inline AVDOVIDmData player_led_l8(unsigned slope,unsigned offset)
     return block;
 }
 
+
+/* Analytic test oracle in absolute nits, independent of the GPU LUT grid. */
+static inline double quick_nits_reference(const struct pl_cb1_quick_tone *q, double nits)
+{
+    if (q->shadow_strength && nits > q->black_nits && nits < q->shadow_end_nits) {
+        double span = q->shadow_end_nits - q->black_nits;
+        double t = (nits - q->black_nits) / span;
+        return nits + 4 * q->shadow_strength * span * t*t * (1-t)*(1-t);
+    }
+    if (q->highlight_strength && nits > q->highlight_start_nits && nits < q->peak_nits) {
+        double span = q->peak_nits - q->highlight_start_nits;
+        double t = (nits - q->highlight_start_nits) / span;
+        return nits + q->highlight_strength * span * t*t * (1-t);
+    }
+    return nits;
+}

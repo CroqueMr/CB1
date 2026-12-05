@@ -13,7 +13,7 @@ enum cb1_processing_group {
 struct cb1_processing_layout {
     struct pl_rect2df crop;
     struct pl_bit_encoding bits;
-    int levels, planes;
+    int levels, alpha, planes;
     struct {
         int width, height, type, components, mapping[4], depth[4];
         float shift_x, shift_y;
@@ -36,6 +36,7 @@ struct cb1_processing {
 bool cb1_mmr_certify(const struct pl_cb1_dovi_component *component, unsigned denominator);
 int64_t cb1_mmr_term(const int64_t coefficients[3], unsigned order, unsigned sample);
 
+bool cb1_processing_layout_get(struct cb1_processing_layout *out,const struct pl_frame *source);
 bool cb1_processing_prepare(struct cb1_processing *state, pl_gpu gpu,
     const struct pl_frame *source, const void *metadata, size_t bytes,
     bool enhancement_layer_paired, uint32_t requested_groups);

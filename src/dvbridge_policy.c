@@ -16,6 +16,63 @@ bool dvbridge_sdr_target(const struct dvbridge_sdr_profile *p,double *peak,doubl
     *peak=n;*gamma=g;*black=b;return true;
 }
 
+bool dvbridge_curve_controls_validate(const struct dvbridge_curve_config *c)
+{
+    const bool identity = c && c->hdr_mapping.mode == PL_CB1_BASE_IDENTITY;
+    if (!c || !pl_cb1_processing_controls_valid(&c->processing) || !isfinite(c->target_nits) || !isfinite(c->sdr_white_nits) ||
+        c->sdr_white_nits <= 0 || c->sdr_white_nits > 10000 ||
+        c->target_nits < (c->output_hdr10 ? 50 : 20) ||
+        c->target_nits > (c->output_hdr10 ? 10000 : 500) ||
+        !isfinite(c->sdr_gamma) || (c->sdr_gamma && (c->sdr_gamma < 1.8f || c->sdr_gamma > 2.8f)) ||
+        !isfinite(c->black_nits) || c->black_nits < 0 || c->black_nits > 5 ||
+        c->gamut < DVBRIDGE_GAMUT_UNSET || c->gamut > DVBRIDGE_GAMUT_BT2020 ||
+        (!c->output_hdr10 && c->gamut == DVBRIDGE_GAMUT_P3_D65) ||
+        !isfinite(c->processing_target_nits) || c->processing_target_nits < 0 ||
+        c->processing_target_nits > c->target_nits ||
+        (pl_cb1_processing_quick_active(&c->processing) &&
+         ((!identity && c->processing.quick.domain_nits != c->target_nits) || c->num_points ||
+          pl_cb1_processing_value(&c->processing,PL_CB1_TWEAK_MAPPING))) ||
+        (c->conversion_preset && (c->source_hdr == c->output_hdr10 || c->num_points ||
+          pl_cb1_processing_value(&c->processing, PL_CB1_TWEAK_MAPPING))) ||
+        !pl_cb1_hdr_mapping_valid(c->hdr_mapping) ||
+        (c->hdr_mapping.target_peak &&
+         (c->hdr_mapping.target_peak > c->target_nits ||
+          (c->hdr_mapping.mode == PL_CB1_BASE_HDR && (c->source_hdr != c->output_hdr10 || c->conversion_preset)) ||
+          (c->hdr_mapping.mode == PL_CB1_BASE_IDENTITY &&
+           (!c->conversion_preset || c->source_hdr == c->output_hdr10 ||
+            (c->processing.quick.domain_nits && c->processing.quick.domain_nits < c->target_nits))) ||
+          ((c->hdr_mapping.mode == PL_CB1_BASE_SDR_EXPANSION ||
+            pl_cb1_standard_sdr_expansion(c->hdr_mapping.mode)) &&
+           (!c->conversion_preset || c->source_hdr || !c->output_hdr10)) ||
+          (c->hdr_mapping.mode == PL_CB1_BASE_BT2446A &&
+           (!c->conversion_preset || !c->source_hdr || c->output_hdr10)) ||
+          c->compressor.ratio || c->num_points ||
+          pl_cb1_processing_value(&c->processing, PL_CB1_TWEAK_MAPPING))) ||
+        !pl_cb1_compressor_valid(c->compressor) ||
+        (c->compressor.ratio && (!c->conversion_preset || !c->source_hdr || c->output_hdr10)) ||
+        c->num_points == 1 || c->num_points > DVBRIDGE_CURVE_MAX_POINTS)
+        return false;
+    if (!c->num_points)
+        return true;
+    const float source_peak = c->source_hdr ? 10000 : 100;
+    if (c->points[0].source_nits != 0 || c->points[0].output_nits != 0 ||
+        c->points[c->num_points-1].source_nits != source_peak)
+        return false;
+    for (unsigned i = 1; i < c->num_points; i++) {
+        const struct dvbridge_curve_point *p = &c->points[i];
+        if (!isfinite(p->source_nits) || !isfinite(p->output_nits) ||
+            p->source_nits <= p[-1].source_nits || p->output_nits < p[-1].output_nits ||
+            p->output_nits > c->target_nits)
+            return false;
+    }
+    return true;
+}
+
+bool dvbridge_curve_validate(const struct dvbridge_curve_config *c)
+{
+    return dvbridge_curve_controls_validate(c) && pl_cb1_processing_valid(&c->processing);
+}
+
 enum dvbridge_policy_status dvbridge_policy_validate(const struct dvbridge_policy *policy)
 {
     if (!policy || policy->mode < DVBRIDGE_MODE_DISABLED ||
