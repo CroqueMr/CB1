@@ -269,7 +269,7 @@ static float dynamic_mastering_peak(const struct pl_frame *frame, const void *me
 static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_luminance_curve *curve,
     const struct pl_frame *frame, const void *metadata, size_t bytes, uint64_t stream, double position)
 {
-    if (!curve || curve->hdr_mapping.mode != PL_CB1_BASE_DYNAMIC_COMPRESSION) {
+    if (!curve || !pl_cb1_dynamic_mapping(curve->hdr_mapping.mode)) {
         if (r->dynamic_active || r->dynamic_fallback_peak) {
             reset_dynamic_peak(r);
             r->dynamic_unsupported = r->dynamic_retry_after_studio = false;
@@ -281,6 +281,7 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
     if (master > 0 && master <= 10000)
         m->dynamic.fallback_peak = master;
     m->source_peak = 0;
+    m->dynamic.scene_average = 0;
     r->dynamic_applied_peak = 0;
     r->dynamic_fallback_peak = m->dynamic.fallback_peak;
     if (stream != r->dynamic_stream || curve->revision != r->dynamic_revision ||
@@ -322,6 +323,8 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
         r->dynamic_pending = false;
     }
     m->source_peak = r->dynamic_applied_peak = r->dynamic_scene.mapped_nits;
+    if (m->mode == PL_CB1_BASE_DYNAMIC_LIBPLACEBO)
+        m->dynamic.scene_average = r->dynamic_scene.average_nits;
     if (next && (r->dynamic_cadence++ % 3 == 0) && !r->dynamic_pending) {
         const uint32_t zero[PL_CB1_DYNAMIC_BINS] = {0};
         pl_buf_write(r->gpu,r->dynamic_peak,0,zero,sizeof(zero));
@@ -348,6 +351,7 @@ static struct pl_cb1_luminance_curve dynamic_fallback(const struct pl_cb1_lumina
     struct pl_cb1_luminance_curve fallback = *curve;
     fallback.dynamic_peak = NULL;
     fallback.hdr_mapping.source_peak = 0;
+    fallback.hdr_mapping.dynamic.scene_average = 0;
     return fallback;
 }
 
@@ -573,7 +577,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 pl_raw_primaries_get(h->creative_target.primaries),h->creative_target.hdr.max_luma,
                 cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),
                 replace ? authored.hdr_mapping.target_peak : 0);
-            if (authored.hdr_mapping.mode == PL_CB1_BASE_DYNAMIC_COMPRESSION)
+            if (pl_cb1_dynamic_mapping(authored.hdr_mapping.mode))
                 pl_shader_cb1_dynamic_cap(p->sh,authored.hdr_mapping.target_peak);
             if (!h->failed && h->studio_peak)
                 pl_shader_cb1_sample_output_peak(p->sh,h->studio_peak,
@@ -1326,12 +1330,13 @@ bool dvbridge_renderer_read_studio_output_peak(struct dvbridge_renderer *r,
     return read_studio_peak(r,id,nits,1);
 }
 
-bool dvbridge_renderer_studio_dynamic_peak(const struct dvbridge_renderer *r, float *scene, float *fallback)
+bool dvbridge_renderer_studio_dynamic_peak(const struct dvbridge_renderer *r, float *scene, float *fallback, float *average)
 {
     if (!r || !r->dynamic_fallback_peak)
         return false;
     *scene = r->dynamic_unsupported ? -1 : r->dynamic_applied_peak;
     *fallback = r->dynamic_fallback_peak;
+    *average = *scene > 0 ? r->dynamic_scene.average_nits : 0;
     return true;
 }
 
@@ -2593,7 +2598,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     render->rendered=trimmed && pl_shader_cb1_apply_processing_at_cap(p->sh,render->state,processing,target,
             plan->creative.policy.tv.peak_nits,cb1_hdr10_expert_linear_cap(&plan->creative.policy));
     if (render->rendered && render->curve &&
-        render->curve->hdr_mapping.mode == PL_CB1_BASE_DYNAMIC_COMPRESSION)
+        pl_cb1_dynamic_mapping(render->curve->hdr_mapping.mode))
         pl_shader_cb1_dynamic_cap(p->sh,render->curve->hdr_mapping.target_peak);
     if (render->rendered && sample_black)
         render->rendered=pl_shader_custom(p->sh,&zero);
@@ -3995,7 +4000,7 @@ static bool render_sdr_resolve(struct dvbridge_renderer *r,pl_tex output,
     if (curve) {
         resolved = *curve;
         const struct dvbridge_identity *id = &r->policy_pending.identity;
-        if (resolved.hdr_mapping.mode == PL_CB1_BASE_DYNAMIC_COMPRESSION &&
+        if (pl_cb1_dynamic_mapping(resolved.hdr_mapping.mode) &&
             r->sdr_mastering_peak > 0 && r->sdr_mastering_peak <= 10000)
             resolved.hdr_mapping.dynamic.fallback_peak = r->sdr_mastering_peak;
         resolve_dynamic_peak(r,&resolved,NULL,NULL,0,id->stream,id->picture);
