@@ -44,6 +44,9 @@ bool dvbridge_curve_controls_validate(const struct dvbridge_curve_config *c)
           ((c->hdr_mapping.mode == PL_CB1_BASE_SDR_EXPANSION ||
             pl_cb1_standard_sdr_expansion(c->hdr_mapping.mode)) &&
            (!c->conversion_preset || c->source_hdr || !c->output_hdr10)) ||
+          (pl_cb1_dynamic_mapping(c->hdr_mapping.mode) &&
+           ((!c->source_hdr && c->output_hdr10) ||
+            c->conversion_preset != (c->source_hdr != c->output_hdr10))) ||
           (c->hdr_mapping.mode == PL_CB1_BASE_BT2446A &&
            (!c->conversion_preset || !c->source_hdr || c->output_hdr10)) ||
           c->compressor.ratio || c->num_points ||
