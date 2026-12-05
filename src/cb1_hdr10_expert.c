@@ -71,10 +71,15 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
            block->l6.min_luminance/10000.0>=block->l6.max_luminance)return false;
         l6=block;
     }
+    p.creative.applied_levels&=~((1u<<1)|(1u<<3)|(1u<<8));
+    player_led_trims(&p.creative,cm4);
+    /* Compatibility L2 is authored against the original CM2.9 L1.
+     * Its derived trim already accounts for the CM4 offset. */
+    const bool use_cm4_analysis=p.creative.backend!=DVBRIDGE_CREATIVE_CM29_COMPATIBILITY;
     const AVDOVIDmData *l1=av_dovi_find_level(metadata,1);
     bool analysis=l1 && l1->l1.min_pq<=l1->l1.avg_pq &&
         l1->l1.avg_pq<=l1->l1.max_pq && l1->l1.max_pq<=4095;
-    if(p.creative.analysis_valid)analysis=true;
+    if(use_cm4_analysis && p.creative.analysis_valid)analysis=true;
     else{
         p.creative.analysis[0]=analysis?l1->l1.min_pq:0;
         p.creative.analysis[1]=analysis?l1->l1.max_pq:0;
@@ -83,14 +88,12 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     }
     unsigned maximum=analysis?p.creative.analysis[1]:color->source_max_pq;
     p.creative.l1_present=analysis;
-    p.creative.applied_levels&=~((1u<<1)|(1u<<3)|(1u<<8));
     if(analysis){
         p.creative.applied_levels|=1u<<1;
         if(p.creative.l3_present &&
            (p.creative.analysis[1]!=l1->l1.max_pq || p.creative.analysis[2]!=l1->l1.avg_pq))
             p.creative.applied_levels|=1u<<3;
     }
-    player_led_trims(&p.creative,cm4);
     for(unsigned i=0;i<3;i++)p.tone_shape[i]=(p.creative.codes[i]-2048)/2048;
     if(!analysis)p.creative.reason=l1?DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1:DVBRIDGE_CREATIVE_STATIC_MISSING_L1;
     else if(p.creative.reason==DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1 ||

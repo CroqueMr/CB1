@@ -421,7 +421,11 @@ struct reference_hook {
     pl_shader_obj *creative_state;
     pl_tex pq_encoder;
 };
-bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c)
+static bool player_led_convert(pl_shader shader,const struct pl_raw_primaries *from,
+                               const struct pl_raw_primaries *to,const char *uniform);
+
+static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c,
+    const struct pl_raw_primaries *working,const struct pl_raw_primaries *authored)
 {
     if(!sh || !c || !isfinite(c->peak_nits) || c->peak_nits<=0 || c->peak_nits>10000 ||
        !(c->chroma_base>0) || !(c->saturation_gain>0) || !(c->mid_exponent>0))return false;
@@ -449,6 +453,9 @@ bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coeffic
     const unsigned counts[]={4,4,3,9,9,9,6,6,6};
     for(unsigned i=0;i<9;i++)for(unsigned j=0;j<counts[i];j++)if(!isfinite(fields[i][j]))return false;
     if(!flags[0] && !flags[1] && !flags[2] && !flags[3])return true;
+    const bool convert=working && !pl_raw_primaries_equal(working,authored);
+    if(convert && !player_led_convert(sh,working,authored,"player_led_to_trim"))
+        return false;
     struct pl_shader_var vars[]={
         {.var=pl_var_vec4("cm4_sop"),.data=sop,.dynamic=true},
         {.var=pl_var_vec4("cm4_shape"),.data=shape,.dynamic=true},
@@ -466,6 +473,7 @@ bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coeffic
         {.var=pl_var_int("cm4_secondary_active"),.data=&secondary_active,.dynamic=true}};
     const struct pl_custom_shader trim={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
         .variables=vars,.num_variables=14,.description="Independent CB1 CM4 linear-nits controls",
+        .prelude=convert?"#define CB1_CROSS_GAMUT_TRIM\n":NULL,
         /* Relative ST.2084 evaluation retains small chromatic differences. */
         .header="#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 320)\n#define CB1_CM4_FMA fma\n#else\n#define CB1_CM4_FMA(a,b,c) ((a)*(b)+(c))\n#endif\n"
             "vec3 cb1_cm4_log1p(vec3 x){vec3 v=x*(vec3(1.0)-x*(vec3(0.5)-x*(vec3(1.0/3.0)-x*(vec3(0.25)-x*(vec3(0.2)-x*(vec3(1.0/6.0)-x*(vec3(1.0/7.0)-x/8.0)))))));"
@@ -491,6 +499,10 @@ bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coeffic
             "vec3 delta=n*cb1_cm4_expm1((16384.0/2610.0)*(cb1_cm4_log1p(-dw/max(vec3(a)-w,vec3(1e-30)))-cb1_cm4_log1p(b*dw/(vec3(a)+b*w))));"
             "return CB1_CM4_FMA(cm4_lms_rgb[2],vec3(delta.b),CB1_CM4_FMA(cm4_lms_rgb[1],vec3(delta.g),CB1_CM4_FMA(cm4_lms_rgb[0],vec3(delta.r),rgb+cm4_basis_residual*rgb)));}\n",
         .body="{vec3 rgb=color.rgb*203.0;float peak=cm4_sop.w;\n"
+            "#ifdef CB1_CROSS_GAMUT_TRIM\n"
+            /* Keep components outside the authored gamut across the grade. */
+            "vec3 base=clamp(rgb,0.0,peak),residual=rgb-base;rgb=base;\n"
+            "#endif\n"
             "if(cm4_flags.x!=0.0){vec3 x=clamp(rgb/peak*cm4_sop.x+cm4_sop.y,0.0,1.0);"
             "if(cm4_sop.z!=1.0)x=pow(x,vec3(cm4_sop.z));rgb=peak*x;}\n"
             "if(cm4_flags.y!=0.0 || cm4_flags.z!=0.0){\n"
@@ -514,8 +526,18 @@ bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coeffic
             "float gm=cb1_cm4_expm1(vec3(primary_log+g)).x,scale=gm+1.0;"
             "float sn=scale*sin(turn),half_sin=sin(turn*0.5),cc=CB1_CM4_FMA(scale,-2.0*half_sin*half_sin,gm);"
             "vec2 change=vec2(CB1_CM4_FMA(cc,authored.x,-sn*authored.y),CB1_CM4_FMA(cc,authored.y,sn*authored.x));\n"
-            "rgb=cb1_cm4_rgb(rgb,change,lms,q,u);}}color.rgb=rgb/203.0;}\n"};
-    return pl_shader_custom(sh,&trim);
+            "rgb=cb1_cm4_rgb(rgb,change,lms,q,u);}}\n"
+            "#ifdef CB1_CROSS_GAMUT_TRIM\n"
+            "rgb+=residual;\n"
+            "#endif\n"
+            "color.rgb=rgb/203.0;}\n"};
+    return pl_shader_custom(sh,&trim) &&
+        (!convert || player_led_convert(sh,authored,working,"player_led_from_trim"));
+}
+
+bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c)
+{
+    return creative_cm4_shader(sh,c,NULL,NULL);
 }
 
 static struct pl_hook_res reference_output(void *priv, const struct pl_hook_params *p)
@@ -568,7 +590,8 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                     h->failed|=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
                         .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
                         .body="if(dvbridge_signal_black)color.rgb=vec3(0.0);\n"});
-                h->failed|=!dvbridge_creative_cm4_shader(p->sh,h->cm4);
+                h->failed|=!creative_cm4_shader(p->sh,h->cm4,&h->creative_target.hdr.prim,
+                                                &h->creative_plan.cm4_output.primaries);
             }
             h->failed|=!cb1_hdr10_expert_trim(p->sh,&h->creative_plan,h->creative_target.primaries);
             if(h->studio_peak)pl_shader_cb1_sample_peak(p->sh,h->studio_peak,
@@ -2573,12 +2596,9 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const struct pl_raw_primaries *basis=pl_raw_primaries_get(plan->target.primaries);
     const struct pl_raw_primaries *target=&plan->target.hdr.prim;
     if(edid && !player_led_convert(p->sh,basis,target,"player_led_edid"))return (struct pl_hook_res){.failed=true};
-    if(plan->creative.backend==DVBRIDGE_CREATIVE_CM4){
-        const struct pl_raw_primaries *trim=&plan->creative.cm4_output.primaries;
-        if((edid && !player_led_convert(p->sh,target,trim,"player_led_to_trim")) ||
-           !dvbridge_creative_cm4_shader(p->sh,&render->cm4) ||
-           (edid && !player_led_convert(p->sh,trim,target,"player_led_from_trim")))return (struct pl_hook_res){.failed=true};
-    }
+    if(plan->creative.backend==DVBRIDGE_CREATIVE_CM4 &&
+       !creative_cm4_shader(p->sh,&render->cm4,target,&plan->creative.cm4_output.primaries))
+        return (struct pl_hook_res){.failed=true};
     /* libplacebo's final plane swizzle clips to [0,1], even on float targets. */
     float relative=PL_COLOR_SDR_WHITE/plan->creative.policy.tv.peak_nits;
     struct pl_shader_var output_scale={.var=pl_var_float("player_led_relative"),.data=&relative,.dynamic=true};
