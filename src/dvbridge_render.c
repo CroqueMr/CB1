@@ -139,6 +139,13 @@ struct dvbridge_renderer {
     pl_buf studio_peak;
     bool studio_peak_failed,studio_peak_expansion;
     struct dvbridge_identity studio_peak_id;
+    pl_buf dynamic_peak;
+    struct pl_cb1_scene_peak dynamic_scene;
+    float dynamic_applied_peak, dynamic_fallback_peak;
+    uint64_t dynamic_stream, dynamic_revision;
+    double dynamic_position;
+    unsigned dynamic_cadence;
+    bool dynamic_active, dynamic_pending, dynamic_unsupported, dynamic_retry_after_studio;
     struct cb1_sdr_expansion *sdr_expansion;
     struct cb1_sdr_l1_history sdr_l1_committed, sdr_l1_pending;
     uint64_t sdr_source_epoch;
@@ -155,7 +162,8 @@ struct dvbridge_renderer {
     struct dvbridge_candidate *pending;
     bool ready, direct_output, overlay_visible;
     bool sdr_reconstruction; /* Call-scoped: no DV transport candidate for SDR. */
-    pl_rect2df sdr_picture; /* Active rectangle of the staged video surface. */
+    pl_rect2df sdr_picture;
+    float sdr_mastering_peak; /* Active rectangle of the staged video surface. */
     bool l2_trims_disabled;
     struct cb1_cmv40_options cmv40;
     enum cb1_cmv40_status cmv40_status;
@@ -238,6 +246,109 @@ static void resolve_hdr_base(struct pl_cb1_luminance_curve *curve, const struct 
         curve->hdr_mapping.source_peak = peak;
     else if (!curve->hdr_mapping.source_peak)
         curve->hdr_mapping.source_peak = 1000;
+}
+
+static void reset_dynamic_peak(struct dvbridge_renderer *r)
+{
+    r->dynamic_active = r->dynamic_pending = false;
+    r->dynamic_scene = (struct pl_cb1_scene_peak){0};
+    r->dynamic_applied_peak = r->dynamic_fallback_peak = 0;
+    pl_buf_destroy(r->gpu, &r->dynamic_peak);
+}
+
+static float dynamic_mastering_peak(const struct pl_frame *frame, const void *metadata, size_t bytes)
+{
+    if (dvbridge_metadata_bounds(metadata, bytes))
+        return authored_mastering_peak(metadata);
+    if (!frame || !pl_color_transfer_is_hdr(frame->color.transfer))
+        return 0;
+    const struct pl_hdr_metadata *hdr = &frame->color.hdr;
+    return hdr->max_luma > 0 ? hdr->max_luma : hdr->max_cll;
+}
+
+static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_luminance_curve *curve,
+    const struct pl_frame *frame, const void *metadata, size_t bytes, uint64_t stream, double position)
+{
+    if (!curve || curve->hdr_mapping.mode != PL_CB1_BASE_DYNAMIC_COMPRESSION) {
+        if (r->dynamic_active || r->dynamic_fallback_peak) {
+            reset_dynamic_peak(r);
+            r->dynamic_unsupported = r->dynamic_retry_after_studio = false;
+        }
+        return;
+    }
+    struct pl_cb1_hdr_mapping *m = &curve->hdr_mapping;
+    const float master = dynamic_mastering_peak(frame,metadata,bytes);
+    if (master > 0 && master <= 10000)
+        m->dynamic.fallback_peak = master;
+    m->source_peak = 0;
+    r->dynamic_applied_peak = 0;
+    r->dynamic_fallback_peak = m->dynamic.fallback_peak;
+    if (stream != r->dynamic_stream || curve->revision != r->dynamic_revision ||
+        position < r->dynamic_position || (r->dynamic_retry_after_studio && !r->studio_peak)) {
+        reset_dynamic_peak(r);
+        r->dynamic_unsupported = r->dynamic_retry_after_studio = false;
+        r->dynamic_fallback_peak = m->dynamic.fallback_peak;
+    }
+    if (r->dynamic_unsupported || !m->dynamic.strength || !isfinite(position))
+        return;
+    const bool next = !r->dynamic_active || position != r->dynamic_position;
+    if (!r->dynamic_active) {
+        r->dynamic_active = true;
+        r->dynamic_stream = stream;
+        r->dynamic_revision = curve->revision;
+        r->dynamic_cadence = 0;
+    }
+    r->dynamic_position = position;
+    if (!r->dynamic_peak && r->gpu->limits.max_ssbo_size >= PL_CB1_DYNAMIC_BINS * sizeof(uint32_t) &&
+        r->gpu->glsl.version >= (r->gpu->glsl.gles ? 310 : 430)) {
+        GLint blocks = 0;
+        glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
+        if (blocks > 0) {
+            const uint32_t zero[PL_CB1_DYNAMIC_BINS] = {0};
+            r->dynamic_peak = pl_buf_create(r->gpu,pl_buf_params(.size=sizeof(zero),
+                .storable=true,.host_writable=true,.host_mapped=true,.initial_data=zero));
+        }
+    }
+    if (!r->dynamic_peak || !r->dynamic_peak->data) {
+        r->dynamic_unsupported = true;
+        reset_dynamic_peak(r);
+        r->dynamic_fallback_peak = m->dynamic.fallback_peak;
+        return;
+    }
+    if (r->dynamic_pending && !pl_buf_poll(r->gpu,r->dynamic_peak,0)) {
+        uint32_t bins[PL_CB1_DYNAMIC_BINS];
+        memcpy(bins,r->dynamic_peak->data,sizeof(bins));
+        pl_cb1_update_scene_peak(&r->dynamic_scene,bins);
+        r->dynamic_pending = false;
+    }
+    m->source_peak = r->dynamic_applied_peak = r->dynamic_scene.mapped_nits;
+    if (next && (r->dynamic_cadence++ % 3 == 0) && !r->dynamic_pending) {
+        const uint32_t zero[PL_CB1_DYNAMIC_BINS] = {0};
+        pl_buf_write(r->gpu,r->dynamic_peak,0,zero,sizeof(zero));
+        curve->dynamic_peak = r->dynamic_peak;
+        r->dynamic_pending = true;
+    }
+}
+
+static bool retire_dynamic_peak(struct dvbridge_renderer *r)
+{
+    if (!r->dynamic_peak)
+        return false;
+    r->dynamic_unsupported = true;
+    r->dynamic_retry_after_studio = r->studio_peak != NULL;
+    const float fallback = r->dynamic_fallback_peak;
+    reset_dynamic_peak(r);
+    r->dynamic_fallback_peak = fallback;
+    pl_renderer_reset_errors(r->renderer,NULL);
+    return true;
+}
+
+static struct pl_cb1_luminance_curve dynamic_fallback(const struct pl_cb1_luminance_curve *curve)
+{
+    struct pl_cb1_luminance_curve fallback = *curve;
+    fallback.dynamic_peak = NULL;
+    fallback.hdr_mapping.source_peak = 0;
+    return fallback;
 }
 
 static bool processing_supported(const struct dvbridge_curve_config *c)
@@ -462,6 +573,8 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 pl_raw_primaries_get(h->creative_target.primaries),h->creative_target.hdr.max_luma,
                 cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),
                 replace ? authored.hdr_mapping.target_peak : 0);
+            if (authored.hdr_mapping.mode == PL_CB1_BASE_DYNAMIC_COMPRESSION)
+                pl_shader_cb1_dynamic_cap(p->sh,authored.hdr_mapping.target_peak);
             if (!h->failed && h->studio_peak)
                 pl_shader_cb1_sample_output_peak(p->sh,h->studio_peak,
                     pl_raw_primaries_get(h->creative_target.primaries),h->rect);
@@ -1060,6 +1173,8 @@ void dvbridge_renderer_reset(struct dvbridge_renderer *r)
     dvbridge_render_dv_policy_cancel(r);
     r->dv_has_committed=false;
     r->sdr_l1_committed=(struct cb1_sdr_l1_history){0};
+    reset_dynamic_peak(r);
+    r->dynamic_unsupported = r->dynamic_retry_after_studio = false;
     r->enhanced_has_committed=false;
     dvbridge_candidate_destroy(r->pending);
     r->pending = NULL;
@@ -1211,9 +1326,19 @@ bool dvbridge_renderer_read_studio_output_peak(struct dvbridge_renderer *r,
     return read_studio_peak(r,id,nits,1);
 }
 
+bool dvbridge_renderer_studio_dynamic_peak(const struct dvbridge_renderer *r, float *scene, float *fallback)
+{
+    if (!r || !r->dynamic_fallback_peak)
+        return false;
+    *scene = r->dynamic_unsupported ? -1 : r->dynamic_applied_peak;
+    *fallback = r->dynamic_fallback_peak;
+    return true;
+}
+
 static void renderer_free(struct dvbridge_renderer *r)
 {
     pl_buf_destroy(r->gpu,&r->studio_peak);
+    reset_dynamic_peak(r);
     clear_reference_cache(r);
     cb1_sdr_expansion_destroy(&r->sdr_expansion);
     if(r->analysis_storage.mapped)
@@ -1299,6 +1424,15 @@ static bool render_video_retry(struct dvbridge_renderer *r,const struct pl_frame
     const struct pl_cb1_luminance_curve *curve)
 {
     bool ok=render_video(r,image,target,params,curve,r->studio_peak,NULL);
+    struct pl_cb1_luminance_curve fallback;
+    if (curve && curve->dynamic_peak) {
+        const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
+        if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_dynamic_peak(r)) {
+            fallback=dynamic_fallback(curve);
+            curve=&fallback;
+            ok=render_video(r,image,target,params,curve,r->studio_peak,NULL);
+        }
+    }
     if (r->studio_peak) {
         const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
         if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r))
@@ -1343,7 +1477,10 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
     bool processing_removed=false;
     const bool samples_peak=r->studio_peak && (curve || (mask && mask->studio_peak) ||
         (reference && reference->studio_peak));
-    const unsigned attempts=3+samples_peak;
+    struct pl_cb1_luminance_curve fallback;
+    const bool samples_dynamic = (curve && curve->dynamic_peak) ||
+        (reference && reference->curve && reference->curve->dynamic_peak);
+    const unsigned attempts=3+samples_peak+samples_dynamic;
     for(unsigned attempt=0;attempt<attempts;attempt++){
         if(mask){mask->called=mask->failed=false;mask->native_shader=NULL;}
         if(reference){reference->called=reference->failed=false;
@@ -1367,6 +1504,16 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
         /* Same-context ordered retry, before publication. Keep every lease;
          * the caller's completion fence covers every attempt. GUI failure
          * alone must not alter or blacklist the movie processing contract. */
+        if (samples_dynamic && retire_dynamic_peak(r)) {
+            if (reference && reference->curve && reference->curve->dynamic_peak) {
+                fallback=dynamic_fallback(reference->curve);
+                reference->curve=&fallback;
+            } else if (curve) {
+                fallback=dynamic_fallback(curve);
+                curve=&fallback;
+            }
+            continue;
+        }
         if (samples_peak && retire_failed_studio_peak(r)) {
             if(mask) mask->studio_peak=NULL;
             if (reference) reference->studio_peak=NULL;
@@ -1643,10 +1790,13 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     params.frame_mixer = NULL;
     params.skip_caching_single_frame = true;
     struct pl_cb1_luminance_curve resolved;
-    if (curve && pl_cb1_hdr_peak_expansion(curve->hdr_mapping)) {
+    if (curve) {
         resolved = *curve;
         resolve_hdr_base(&resolved,source,metadata,bytes);
+        resolve_dynamic_peak(r,&resolved,source,metadata,bytes,0,pts);
         curve = &resolved;
+    } else if (!r->sdr_reconstruction && (!direct || !direct->curve)) {
+        resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
     }
     if (session && curve && curve->hdr_mapping.target_peak)
         target.color.hdr.max_luma = curve->hdr_mapping.target_peak;
@@ -2402,7 +2552,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         .state=render->state,.prelinearized=true,.cb1_tone_map=replace ? NULL : &plan->tone};
     if (replace) {
         args.dst.hdr.min_luma = plan->creative.policy.expert_black_nits;
-        const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping};
+        const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping,
+            .dynamic_peak=render->curve->dynamic_peak};
         pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
     } else {
         memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
@@ -2441,6 +2592,9 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         pl_shader_cb1_sample_peak(p->sh,render->studio_peak,target,NULL);
     render->rendered=trimmed && pl_shader_cb1_apply_processing_at_cap(p->sh,render->state,processing,target,
             plan->creative.policy.tv.peak_nits,cb1_hdr10_expert_linear_cap(&plan->creative.policy));
+    if (render->rendered && render->curve &&
+        render->curve->hdr_mapping.mode == PL_CB1_BASE_DYNAMIC_COMPRESSION)
+        pl_shader_cb1_dynamic_cap(p->sh,render->curve->hdr_mapping.target_peak);
     if (render->rendered && sample_black)
         render->rendered=pl_shader_custom(p->sh,&zero);
     if (render->rendered && render->studio_peak)
@@ -2506,6 +2660,7 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
         (struct pl_cb1_luminance_curve){0};
     resolve_hdr_base(&points,source,metadata,bytes);
+    resolve_dynamic_peak(r,&points,source,metadata,bytes,0,pts);
     struct player_led_render render={.state=&r->creative_state,.gui=gui,.curve=local_curve_active(&points) ? &points : NULL,.studio_peak=r->studio_peak};
     const bool paired=source->enhancement_layer && pts==el_pts;
     const int w=target->params.w,h=target->params.h;
@@ -2523,6 +2678,17 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const int active_rows[]={area[1],area[3]};
     enum cb1_master_status status=cb1_master_reconstruct(r->renderer,source,metadata,bytes,
         pts,el_pts,target,&hook,gui?NULL:active_rows,host);
+    struct pl_cb1_luminance_curve fallback;
+    if (points.dynamic_peak) {
+        const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
+        if ((status!=CB1_MASTER_READY || !render.rendered || errors.errors || errors.num_disabled_hooks) && retire_dynamic_peak(r)) {
+            fallback=dynamic_fallback(&points);
+            render.curve=&fallback;
+            render.rendered=false;
+            status=cb1_master_reconstruct(r->renderer,source,metadata,bytes,
+                pts,el_pts,target,&hook,gui?NULL:active_rows,host);
+        }
+    }
     if (render.studio_peak) {
         const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
         if ((status!=CB1_MASTER_READY || !render.rendered || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r)) {
@@ -3502,6 +3668,7 @@ bool dvbridge_render_sdr_policy_rgb(struct dvbridge_renderer *r,
     r->policy_pending=(struct dvbridge_hdr10_policy_output){.identity=*id,.policy=*policy,
         .nominal_target=target,.container=target,.geometry=geometry,.fel_reconstructed=fel};
     r->sdr_picture=(pl_rect2df){picture[0],picture[1],picture[2],picture[3]};
+    r->sdr_mastering_peak=dynamic_mastering_peak(source,metadata,bytes);
     r->policy_ready=r->ready=true;return true;
 }
 
@@ -3692,6 +3859,7 @@ static bool render_luminance_circuit(struct dvbridge_renderer *r,
     }
     struct pl_cb1_luminance_curve curve = luminance_curve(c, c->source_hdr ? 1 : white / 100);
     resolve_hdr_base(&curve,&image,NULL,0);
+    resolve_dynamic_peak(r,&curve,&image,NULL,0,id->stream,id->picture);
     if (pl_cb1_processing_value(&c->processing,PL_CB1_TWEAK_MAPPING)) {
         curve.mastering_peak=source->color.hdr.max_luma;
         curve.reference_white_nits=c->sdr_white_nits;
@@ -3763,6 +3931,13 @@ static bool render_sdr_direct(struct dvbridge_renderer *r,
     struct direct_output direct;
     direct_target_init(&direct,target,flip,limited,bits,false);
     direct.sdr_target=&container;
+    struct pl_cb1_luminance_curve resolved;
+    if (curve) {
+        resolved = *curve;
+        resolve_dynamic_peak(r,&resolved,source,metadata,bytes,id->stream,pts);
+        curve = &resolved;
+    } else
+        resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
     direct.curve=curve;
     direct.custom_gamma=gamma!=2.2 && gamma!=2.4;
     direct.sdr_gamma[0]=2.4/gamma;
@@ -3816,6 +3991,17 @@ static bool render_sdr_resolve(struct dvbridge_renderer *r,pl_tex output,
     struct pl_render_params params=pl_render_default_params;
     sdr_final_params(&params);
     if(gamma!=2.2 && gamma!=2.4){params.hooks=hooks;params.num_hooks=1;}
+    struct pl_cb1_luminance_curve resolved;
+    if (curve) {
+        resolved = *curve;
+        const struct dvbridge_identity *id = &r->policy_pending.identity;
+        if (resolved.hdr_mapping.mode == PL_CB1_BASE_DYNAMIC_COMPRESSION &&
+            r->sdr_mastering_peak > 0 && r->sdr_mastering_peak <= 10000)
+            resolved.hdr_mapping.dynamic.fallback_peak = r->sdr_mastering_peak;
+        resolve_dynamic_peak(r,&resolved,NULL,NULL,0,id->stream,id->picture);
+        curve = &resolved;
+    } else
+        resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
     bool ok=render_video_retry(r,&source,&target,&params,curve);
     struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
     if(!ok || errors.errors || errors.num_disabled_hooks){dvbridge_render_policy_cancel(r);return false;}
@@ -4936,6 +5122,16 @@ static bool render_master_curve(struct dvbridge_renderer *r,const struct pl_fram
         .priv=&render,.hook=master_curve_map,.signature=0x434231444d435631ULL};
     const int rows[]={top,bottom};
     enum cb1_master_status status=cb1_master_reconstruct_regrade_filtered(r->renderer,source,metadata,bytes,pts,el_pts,target,&hook,rows,el_source);
+    struct pl_cb1_luminance_curve fallback;
+    if (curve && curve->dynamic_peak) {
+        const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
+        if ((status!=CB1_MASTER_READY || !render.rendered || errors.errors || errors.num_disabled_hooks) && retire_dynamic_peak(r)) {
+            fallback=dynamic_fallback(curve);
+            render.curve=&fallback;
+            render.rendered=false;
+            status=cb1_master_reconstruct_regrade_filtered(r->renderer,source,metadata,bytes,pts,el_pts,target,&hook,rows,el_source);
+        }
+    }
     if (render.studio_peak) {
         const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
         if ((status!=CB1_MASTER_READY || !render.rendered || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r)) {
@@ -5167,6 +5363,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     params.skip_caching_single_frame = true;
     struct pl_cb1_luminance_curve points = luminance_curve(curve,1);
     resolve_hdr_base(&points,source,metadata,bytes);
+    resolve_dynamic_peak(r,&points,source,metadata,bytes,id->stream,pts);
     if (mapping) {
         points.mastering_peak=mastering_peak;
         points.reference_white_nits=curve->sdr_white_nits;
