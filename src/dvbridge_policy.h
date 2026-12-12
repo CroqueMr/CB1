@@ -78,6 +78,7 @@ struct dvbridge_policy {
     unsigned lldv_edid_version;
     enum dvbridge_gamut lldv_trim_gamut; /* Exact standard match on the reported EDID grid. */
     double lldv_primaries[6];
+    double lldv_reported_primaries[6]; /* Unfitted Dolby EDID RGB xy, for trim matching. */
 };
 /* Immutable original source -> display luminance in cd/m2. SDR source
  * coordinates use 100 nits for white. An empty curve selects circuit default. */

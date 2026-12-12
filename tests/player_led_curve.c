@@ -440,8 +440,85 @@ static void check_lldv_edid_grid_trims(void)
     av_free(m);
 }
 
+static AVDOVIDmData l10_xyz(unsigned id,const double xy[6],double wx,double wy)
+{
+    AVDOVIDmData e={.level=10,.l10={.target_display_index=id,.target_max_pq=3485,
+        .target_primary_index=255},.dvbridge_raw_magic=0x41424456,.dvbridge_original_length=21,
+        .dvbridge_original_bytes={id,3485>>4,(3485&15)<<4,0,255}};
+    AVCIExy *out[]={&e.l10.target_display_primaries.prim.r,&e.l10.target_display_primaries.prim.g,
+        &e.l10.target_display_primaries.prim.b,&e.l10.target_display_primaries.wp};
+    const double coordinates[]={xy[0],xy[1],xy[2],xy[3],xy[4],xy[5],wx,wy};
+    for(unsigned i=0;i<4;i++){
+        const unsigned x=lround(coordinates[2*i]*32767),y=lround(coordinates[2*i+1]*32767);
+        out[i]->x=(AVRational){x,32767};
+        out[i]->y=(AVRational){y,32767};
+        e.dvbridge_original_bytes[5+4*i]=x>>8;
+        e.dvbridge_original_bytes[6+4*i]=x;
+        e.dvbridge_original_bytes[7+4*i]=y>>8;
+        e.dvbridge_original_bytes[8+4*i]=y;
+    }
+    return e;
+}
+
+static AVDOVIDmData l8_target(unsigned id,unsigned slope)
+{
+    AVDOVIDmData e=player_led_l8(slope,2048);
+    e.l8.target_display_index=e.dvbridge_original_bytes[0]=id;
+    return e;
+}
+
+static void check_lldv_reported_l10(void)
+{
+    // One G5 EDID, with both its authored target and the fitted rendering gamut.
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
+        .tv={2484.75237953,DVBRIDGE_PANEL_UNSET,DVBRIDGE_GAMUT_BT2020},.lldv_edid_generation=1,
+        .lldv_edid_version=2,
+        .lldv_primaries={.686872540034,.3118315377,.24609375,.703125,.147480345728,.0530262825808},
+        .lldv_reported_primaries={.6875,.3125,.24609375,.703125,.1484375,.05078125}};
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    const AVDOVIDmData raw=l10_xyz(20,policy.lldv_reported_primaries,.3127,.3290);
+    const AVDOVIDmData fit=l10_xyz(22,policy.lldv_primaries,.3127,.3290);
+    struct cb1_hdr10_expert_plan render;
+    struct dvbridge_cm4_coefficients coeff;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3700,2081}};
+    *av_dovi_get_ext(m,1)=l8_target(20,2304);
+    *av_dovi_get_ext(m,2)=raw;
+    m->num_ext_blocks=3;
+    assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+    assert(render.creative.cm4_lower.present && render.creative.cm4_lower.target.display_index==20);
+
+    for(unsigned order=0;order<2;order++){
+        *av_dovi_get_ext(m,1)=l8_target(37,2250);
+        *av_dovi_get_ext(m,2)=l8_target(38,1846);
+        *av_dovi_get_ext(m,3+order)=l8_target(20,2304);
+        *av_dovi_get_ext(m,4-order)=l8_target(22,1792);
+        *av_dovi_get_ext(m,5+order)=raw;
+        *av_dovi_get_ext(m,6-order)=fit;
+        m->num_ext_blocks=7;
+        assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+        assert(render.creative.cm4_lower.target.display_index==20);
+        assert(render.creative.cm4_upper.target.display_index==20);
+
+        double neighbor[6];
+        memcpy(neighbor,policy.lldv_reported_primaries,sizeof neighbor);
+        neighbor[0]+=1.0/32767;
+        *av_dovi_get_ext(m,5+order)=l10_xyz(20,neighbor,.3127,.3290);
+        assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+        assert(render.creative.cm4_lower.target.display_index==22);
+        *av_dovi_get_ext(m,5+order)=l10_xyz(20,policy.lldv_reported_primaries,.3457,.3585);
+        assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+        assert(render.creative.cm4_lower.target.display_index==22);
+    }
+    m->num_ext_blocks=3; // Keep ordinary P3/BT.2020 fallback for this non-canonical display.
+    assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+    assert(render.creative.cm4_lower.target.display_index==37);
+    av_free(m);
+}
+
 int main(int argc,char **argv)
 {
+    check_lldv_reported_l10();
     check_lldv_edid_grid_trims();
     struct reference_gpu gl=reference_gpu_create();
     pl_gpu gpu=gl.gl->gpu;

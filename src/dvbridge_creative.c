@@ -173,6 +173,10 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         .transfer=PL_COLOR_TRC_PQ,.origin=DVBRIDGE_CM4_MANUAL};
     const struct pl_raw_primaries display=p->policy.lldv_edid_version ?
         cb1_display_primaries(&p->policy) : p->cm4_output.primaries;
+    const double *raw=p->policy.lldv_reported_primaries;
+    const bool has_reported=p->policy.lldv_edid_version && raw[0]>0;
+    const struct pl_raw_primaries reported={
+        .red={raw[0],raw[1]},.green={raw[2],raw[3]},.blue={raw[4],raw[5]},.white=display.white};
     int best_gamut=0;
     for(int i=0;i<m->num_ext_blocks;i++){
         const AVDOVIDmData *e=av_dovi_get_ext(m,i);
@@ -195,7 +199,9 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         }
         if(!resolved){unknown=true;continue;}
         if(a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=p->cm4_output.transfer)continue;
-        int gamut=cm4_same_gamut(&a.target.primaries,&display)?4:0;
+        // A transport fit does not change the target that was declared by the display.
+        int gamut=has_reported && cm4_same_gamut(&a.target.primaries,&reported)?5:
+            cm4_same_gamut(&a.target.primaries,&display)?4:0;
         if(!gamut && p->policy.lldv_edid_version &&
            p->policy.lldv_trim_gamut>=DVBRIDGE_GAMUT_P3_D65 &&
            p->policy.lldv_trim_gamut<=DVBRIDGE_GAMUT_BT2020 &&
