@@ -34,7 +34,12 @@ static inline CB1_AVX2 __m256 pq(const struct cb1_lldv_cpu *cpu, __m256 x)
     x=_mm256_mul_ps(_mm256_max_ps(_mm256_min_ps(_mm256_set1_ps(1),x),_mm256_setzero_ps()),_mm256_set1_ps(cpu->peak_scale));
     __m256i u=_mm256_sub_epi32(_mm256_max_epu32(_mm256_castps_si256(x),base),base);
     __m256i idx=_mm256_srli_epi32(u,13);
-    __m256i entry=_mm256_i32gather_epi32((const int*)cpu->words,idx,4);
+    // Independent loads avoid the latency of a vector gather on this hot LUT.
+    uint32_t lane[8];
+    _mm256_storeu_si256((__m256i *)lane,idx);
+    const uint32_t *table=cpu->words;
+    __m256i entry=_mm256_setr_epi32(table[lane[0]],table[lane[1]],table[lane[2]],table[lane[3]],
+                                   table[lane[4]],table[lane[5]],table[lane[6]],table[lane[7]]);
     __m256 l=_mm256_cvtepi32_ps(_mm256_and_si256(entry,_mm256_set1_epi32((1<<22)-1)));
     __m256 delta=_mm256_cvtepi32_ps(_mm256_srli_epi32(entry,22));
     __m256 f=_mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(u,_mm256_set1_epi32(8191))),_mm256_set1_ps(1.0f/8192));

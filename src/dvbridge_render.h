@@ -108,7 +108,8 @@ enum cb1_master_status dvbridge_render_player_led_gui_curve(struct dvbridge_rend
 enum cb1_master_status dvbridge_render_player_led_host_curve(struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex scratch,pl_buf host,struct dvbridge_creative_plan *applied,
-    unsigned active_rows[2],const struct dvbridge_curve_config *curve);
+    unsigned active_rows[2],const struct dvbridge_native_overlay *gui,
+    const struct dvbridge_curve_config *curve);
 /* Fit the linear movie into the final raster, returning source on identity.
  * The caller owns the optional fitted texture. */
 /* Map an ordinary source once to the EDID target, producing display-linear
@@ -219,6 +220,11 @@ struct dvbridge_hdr10_policy_output {
 };
 struct dvbridge_renderer *dvbridge_renderer_create(pl_gpu gpu);
 void dvbridge_renderer_destroy(struct dvbridge_renderer *renderer);
+bool dvbridge_renderer_begin_studio_analyzer(struct dvbridge_renderer *r,
+    const struct dvbridge_identity *id);
+bool dvbridge_renderer_finish_studio_analyzer(struct dvbridge_renderer *r, bool presented);
+bool dvbridge_renderer_read_studio_analyzer(struct dvbridge_renderer *r,
+    struct dvbridge_identity *id, uint32_t *words, size_t count);
 void dvbridge_renderer_begin_studio_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id);
 void dvbridge_renderer_begin_studio_peak_for_domain(struct dvbridge_renderer *r,
     const struct dvbridge_identity *id, bool source);
@@ -385,6 +391,8 @@ bool dvbridge_render_hdr10_policy_direct(struct dvbridge_renderer *renderer,
 const struct dvbridge_hdr10_policy_output *dvbridge_render_policy_output(const struct dvbridge_renderer *renderer);
 bool dvbridge_render_hdr10_policy_resolve(struct dvbridge_renderer *renderer, pl_tex target,
     bool flip_y, bool limited, unsigned bits);
+/* Pack the composed BT.2020 PQ frame without a second transfer function. */
+bool dvbridge_render_hdr10_policy_pack422(struct dvbridge_renderer *renderer, pl_tex carrier);
 /* After actual successful presentation only. Caller retains final targets
  * through display completion. This function never owns or frees them. */
 bool dvbridge_render_policy_commit(struct dvbridge_renderer *renderer,

@@ -168,6 +168,27 @@ int main(void)
     assert(!dvbridge_render_sdr_policy_direct_curve(r,&custom,&id,&frame,meta,bytes,
         0,0,geometry,output,false,false,16,&compressor));
 
+    struct dvbridge_curve_config dynamic = preset;
+    dynamic.hdr_mapping = (struct pl_cb1_hdr_mapping){
+        .mode=PL_CB1_BASE_DYNAMIC_COMPRESSION, .target_peak=80,
+        .dynamic={.strength=.5f, .threshold_nits=50, .fallback_peak=1000}};
+    frame.color.transfer = PL_COLOR_TRC_PQ;
+    frame.color.hdr.max_cll = 1500;
+    for (unsigned i=0; i<3; ++i) {
+        frame.color.hdr.max_luma = i ? 4000 : 0;
+        if (i == 2) {
+            *av_dovi_get_ext(meta,2) = (AVDOVIDmData){.level=6,.l6={.max_luminance=3300}};
+            meta->num_ext_blocks = 3;
+        }
+        ++id.picture;
+        assert(dvbridge_render_sdr_policy_rgb(r,&custom,&id,&frame,meta,bytes,0,0,geometry));
+        assert(dvbridge_render_sdr_policy_resolve_curve(r,output,false,false,16,&dynamic));
+        float scene, fallback, average;
+        assert(dvbridge_renderer_studio_dynamic_peak(r,&scene,&fallback,&average));
+        assert(fallback == (i == 0 ? 1500 : i == 1 ? 4000 : 3300));
+        assert(dvbridge_render_policy_commit(r,&id,output));
+    }
+
     dvbridge_renderer_destroy(r);
     pl_tex_destroy(gpu,&output);
     pl_tex_destroy(gpu,&input);

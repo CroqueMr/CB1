@@ -728,12 +728,61 @@ int main(int argc,char **argv)
                 output,&adjusted,selected)==CB1_MASTER_READY);
             reference_read(gpu,output,0,0,8,1,b);
             assert(dvbridge_render_player_led_host_curve(renderer,&policy,&fhd,meta,bytes,1,NAN,
-                scratch,host,&adjusted,rows,selected)==CB1_MASTER_READY);
+                scratch,host,&adjusted,rows,NULL,selected)==CB1_MASTER_READY);
             glFinish();
             assert(rows[0]==0 && rows[1]==2160);
             const float *first_row=(const float *)host->data;
             for(unsigned i=0;i<32;i++) assert(fabsf(first_row[i]-b[i])<1e-5f);
         }
+
+        /* An overlay in the bottom bar extends the host rows without exposing
+         * a line on the other side. Test straight SDR and premultiplied PQ. */
+        const unsigned saved_count=meta->num_ext_blocks;
+        *av_dovi_get_ext(meta,meta->num_ext_blocks++)=(AVDOVIDmData){.level=5,.l5={
+            .top_offset=180,.bottom_offset=180}};
+        const int subtitle_y=2100, subtitle_x=4;
+        const size_t components=(size_t)3840*2160*4;
+        const size_t pixel=((size_t)(2159-subtitle_y)*3840+subtitle_x)*4;
+        const float lut[]={0,1};
+        pl_tex degamma=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,
+            .format=pl_find_named_fmt(gpu,"r16f"),.sampleable=true,.initial_data=lut));
+        assert(degamma);
+        for(unsigned pq=0;pq<2;pq++){
+            void *pixels=calloc(components,pq?sizeof(float):sizeof(uint8_t));
+            assert(pixels);
+            if(pq){
+                float *d=pixels;
+                d[pixel]=d[pixel+1]=d[pixel+2]=.25f; // 0.5 PQ encoded at 50% coverage
+                d[pixel+3]=.5f;
+            }else{
+                uint8_t *d=pixels;
+                d[pixel]=d[pixel+1]=d[pixel+2]=255;
+                d[pixel+3]=128;
+            }
+            pl_tex overlay=pl_tex_create(gpu,pl_tex_params(.w=3840,.h=2160,
+                .format=pl_find_named_fmt(gpu,pq?"rgba16f":"rgba8"),
+                .sampleable=true,.initial_data=pixels));
+            free(pixels);
+            assert(overlay);
+            const struct dvbridge_native_overlay ui={.texture=overlay,.degamma=degamma,
+                .input_pq=pq,.rect={subtitle_x,subtitle_y,subtitle_x+2,subtitle_y+1}};
+            assert(dvbridge_render_player_led_host_curve(renderer,&policy,&fhd,meta,bytes,1,NAN,
+                scratch,host,&adjusted,rows,&ui,NULL)==CB1_MASTER_READY);
+            glFinish();
+            assert(rows[0]==180 && rows[1]==subtitle_y+1);
+            const float *data=(const float*)host->data;
+            const size_t at=((size_t)subtitle_y*3840+subtitle_x)*4;
+            const float expected=pq? .5f*pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,.5f)/policy.tv.peak_nits :
+                203.0f*(128.0f/255.0f)/policy.tv.peak_nits;
+            for(unsigned c=0;c<3;c++){
+                assert(fabsf(data[at+c]-expected)<.0008f);
+                assert(data[at+4+c]==0);
+            }
+            pl_tex_destroy(gpu,&overlay);
+        }
+        pl_tex_destroy(gpu,&degamma);
+        meta->num_ext_blocks=saved_count;
+
         pl_buf buf=host;
         pl_buf_destroy(gpu,&buf);
         pl_tex_destroy(gpu,&scratch);

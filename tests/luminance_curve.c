@@ -161,7 +161,7 @@ static void check_editor_hdr_preview(pl_gpu gpu, struct dvbridge_renderer *rende
     c.sdr_gamma=2.4f;
     c.gamut=DVBRIDGE_GAMUT_BT2020;
     c.conversion_preset=true;
-    c.hdr_mapping=(struct pl_cb1_hdr_mapping){.mode=PL_CB1_BASE_BT2446A,.target_peak=100};
+    c.hdr_mapping=(struct pl_cb1_hdr_mapping){.mode=PL_CB1_BASE_BT2446A,.source_peak=1000,.target_peak=100};
     assert(dvbridge_render_circuit_curve(renderer,&base,&c,&id,&source,0,geo,output,false,false,16));
     reference_read(gpu,output,0,0,3,1,&b[0][0]);
     for (unsigned i=1;i<3;i++) {
@@ -448,12 +448,57 @@ static void check_output_codes(pl_gpu gpu, struct dvbridge_renderer *r)
     pl_tex_destroy(gpu,&input);
 }
 
+static void check_mastered_highlights(pl_gpu gpu, struct dvbridge_renderer *r)
+{
+    const float inputs[]={1000,2000,4000};
+    float ramp[3][4];
+    for (unsigned i=0;i<3;i++) {
+        const float pq=pq_code(inputs[i]);
+        memcpy(ramp[i],(float[4]){pq,pq,pq,1},sizeof(ramp[i]));
+    }
+    const struct dvbridge_geometry geo={3,1,0,0,3,1,3,1};
+    pl_tex in=reference_texture(gpu,3,1,&ramp[0][0]);
+    pl_tex out=reference_texture(gpu,3,1,NULL);
+    struct pl_frame source=reference_frame(in,3,1);
+    source.repr=pl_color_repr_rgb;
+    source.repr.alpha=PL_ALPHA_NONE;
+    source.color=(struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,
+        .transfer=PL_COLOR_TRC_PQ,.hdr={.max_luma=4000,.max_cll=1000}};
+    struct dvbridge_identity id={28,1,99};
+    const enum pl_cb1_base_mode modes[]={PL_CB1_BASE_BT2446A,
+        PL_CB1_BASE_SDR_REFERENCE,PL_CB1_BASE_ST2094_10};
+    for (unsigned m=0;m<sizeof(modes)/sizeof(modes[0]);m++) {
+        struct dvbridge_curve_config curve={.revision=id.revision,.source_hdr=true,
+            .target_nits=100,.sdr_white_nits=100,.sdr_gamma=2.4f,
+            .gamut=DVBRIDGE_GAMUT_BT709,.conversion_preset=true,
+            .hdr_mapping={.mode=modes[m],.source_peak=4000,.target_peak=100}};
+        const struct dvbridge_policy sdr={.revision=id.revision,.mode=DVBRIDGE_MODE_SDR,
+            .sdr={.preset=DVBRIDGE_SDR_REFERENCE,.gamut=DVBRIDGE_GAMUT_BT709}};
+        assert(dvbridge_render_sdr_policy_rgb(r,&sdr,&id,&source,NULL,0,0,0,geo));
+        assert(dvbridge_render_sdr_policy_resolve_curve(r,out,false,false,16,&curve));
+        float pixel[3][4], values[3];
+        reference_read(gpu,out,0,0,3,1,&pixel[0][0]);
+        for(unsigned i=0;i<3;i++) {
+            values[i]=100*powf(pixel[i][0],2.4f);
+            const float expected=pl_cb1_hdr_mapping_sample(curve.hdr_mapping,inputs[i]);
+            assert(fabsf(values[i]-expected)<.5f);
+        }
+        assert(values[0]<values[1] && values[1]<values[2] && values[2]<=100.05f);
+        printf("Mastered HDR-to-SDR base %u: %.2f / %.2f / %.2f nits\n",
+               modes[m],values[0],values[1],values[2]);
+        id.picture++;
+    }
+    pl_tex_destroy(gpu,&out);
+    pl_tex_destroy(gpu,&in);
+}
+
 int main(void)
 {
     check_config();
     struct reference_gpu g=reference_gpu_create();
     struct dvbridge_renderer *r=dvbridge_renderer_create(g.gl->gpu);
     assert(r);
+    check_mastered_highlights(g.gl->gpu,r);
     for (unsigned hdr=0; hdr<2; hdr++) for(unsigned out=0; out<2; out++) {
         struct dvbridge_curve_config c={.revision=7,.source_hdr=hdr,.output_hdr10=out,
             .target_nits=out?1000:100,.sdr_white_nits=203};
