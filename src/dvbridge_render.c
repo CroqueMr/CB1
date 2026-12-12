@@ -5977,11 +5977,15 @@ bool dvbridge_render_dv_policy_update_overlay(struct dvbridge_renderer *r,
         s->output.intermediate=r->enhanced_rgb;
     }
     bool changed=visible!=r->overlay_visible;
-    dvbridge_set_overlay_visible(r->context,visible);
-    if(changed && s->ready && !dve_refresh_candidate(r)){
-        dvbridge_set_overlay_visible(r->context,r->overlay_visible);return false;
+    /* Master keeps the L5 reservation selected for this frame at prepare time. */
+    if(s->output.value.policy.mode!=DVBRIDGE_MODE_MASTER_REFERENCE){
+        dvbridge_set_overlay_visible(r->context,visible);
+        if(changed && s->ready && !dve_refresh_candidate(r)){
+            dvbridge_set_overlay_visible(r->context,r->overlay_visible);return false;
+        }
+        s->overlay_dirty|=changed && !s->ready;
     }
-    r->overlay_visible=visible;s->overlay_dirty|=changed && !s->ready;
+    r->overlay_visible=visible;
     s->prepacked=false;
     s->enhanced_overlay=overlay!=NULL;if(overlay)s->overlay=*overlay;
     return true;
