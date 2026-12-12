@@ -122,6 +122,9 @@ struct dvbridge_creative_plan {
 };
 enum dvbridge_creative_status dvbridge_creative_resolve(struct dvbridge_creative_plan *out,
     const void *metadata, size_t bytes, const struct dvbridge_policy *policy);
+/* A display curve can floor an adjusted scene minimum without dropping its mean and peak. */
+enum dvbridge_creative_status dvbridge_creative_resolve_display_curve(struct dvbridge_creative_plan *out,
+    const void *metadata, size_t bytes, const struct dvbridge_policy *policy);
 /* Output is a new av_malloc buffer. Caller releases it with av_free. */
 enum dvbridge_creative_status dvbridge_creative_edit(void **output, size_t *output_bytes,
     const void *metadata, size_t bytes, const struct dvbridge_creative_plan *plan,
