@@ -182,8 +182,83 @@ static void player_led_preserves_l3_when_minimum_is_below_black(void)
     av_free(m);
 }
 
+static bool prepare_l6_test_route(struct cb1_hdr10_expert_plan *plan,
+    struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_policy *policy,
+    const AVDOVIMetadata *metadata,size_t bytes)
+{
+    return policy->mode==DVBRIDGE_MODE_PLAYER_LED ?
+        cb1_player_led_prepare(plan,cm4,policy,metadata,bytes,false) :
+        cb1_hdr10_expert_prepare(plan,policy,metadata,bytes,false);
+}
+
+static void optional_l6_mastering_range(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m = expert_fixture(&bytes, false);
+    struct dvbridge_policy policy = {
+        .revision = 1, .mode = DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv = {1000, DVBRIDGE_PANEL_OLED, DVBRIDGE_GAMUT_BT2020}, .expert_black_nits = .005,
+    };
+    AVDOVIDmData *l6 = av_dovi_get_ext(m, 2);
+    struct dvbridge_cm4_coefficients cm4;
+    for (unsigned native = 0; native < 2; native++) {
+        if (native) {
+            policy.mode = DVBRIDGE_MODE_PLAYER_LED;
+            policy.lldv_edid_generation = 1;
+            policy.lldv_edid_version = 2;
+            const double xy[] = {.708, .292, .170, .797, .131, .046};
+            memcpy(policy.lldv_primaries, xy, sizeof(xy));
+        }
+        m->num_ext_blocks = 2;
+        struct cb1_hdr10_expert_plan expected, actual;
+        assert(prepare_l6_test_route(&expected, &cm4, &policy, m, bytes));
+
+        m->num_ext_blocks = 3;
+        *l6 = (AVDOVIDmData){.level = 6, .l6 = {.max_cll = 1200, .max_fall = 400}};
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
+        assert(actual.tone.function == expected.tone.function &&
+               actual.tone.input_min == expected.tone.input_min &&
+               actual.tone.input_max == expected.tone.input_max &&
+               actual.tone.input_avg == expected.tone.input_avg &&
+               actual.tone.output_min == expected.tone.output_min &&
+               actual.tone.output_max == expected.tone.output_max);
+        assert(actual.signal.max_luminance == 1000 && actual.signal.min_luminance == 50);
+        assert(!actual.signal.level6 && !actual.signal.max_cll && !actual.signal.max_fall);
+
+        l6->l6.max_cll = l6->l6.max_fall = 0;
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
+
+        l6->l6.min_luminance = 10000;
+        l6->l6.max_luminance = 1;
+        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        l6->l6.max_luminance = 0;
+        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        l6->l6.min_luminance = 50;
+        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        l6->l6.max_luminance = 10001;
+        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        l6->l6.max_luminance = 4000;
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == 4000);
+        assert(actual.tone.function == expected.tone.function &&
+               actual.tone.input_min == expected.tone.input_min &&
+               actual.tone.input_max == expected.tone.input_max &&
+               actual.tone.input_avg == expected.tone.input_avg &&
+               actual.tone.output_min == expected.tone.output_min &&
+               actual.tone.output_max == expected.tone.output_max);
+        l6->l6.min_luminance = l6->l6.max_luminance = 0;
+        *av_dovi_get_ext(m, 3) = *l6;
+        m->num_ext_blocks = 4;
+        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+    }
+    av_free(m);
+}
+
 int main(void)
 {
+    optional_l6_mastering_range();
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,

@@ -68,8 +68,9 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     for(int i=0;i<m->num_ext_blocks;i++){
         const AVDOVIDmData *block=av_dovi_get_ext(m,i);
         if(block->level!=6)continue;
-        if(l6 || !block->l6.max_luminance || block->l6.max_luminance>10000 ||
-           block->l6.min_luminance/10000.0>=block->l6.max_luminance)return false;
+        if(l6 || ((block->l6.min_luminance || block->l6.max_luminance) &&
+           (!block->l6.max_luminance || block->l6.max_luminance>10000 ||
+            block->l6.min_luminance/10000.0>=block->l6.max_luminance)))return false;
         l6=block;
     }
     p.creative.applied_levels&=~((1u<<1)|(1u<<3)|(1u<<8));
@@ -124,7 +125,9 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         }
     }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;
-    p.source.color.hdr.max_luma=l6?l6->l6.max_luminance:nits(color->source_max_pq);
+    /* L6 may carry content light levels without a mastering range. */
+    p.source.color.hdr.max_luma=l6 && l6->l6.max_luminance?
+        l6->l6.max_luminance:nits(color->source_max_pq);
     p.source.color.hdr.max_pq_y=p.source.color.hdr.avg_pq_y=0;
     p.source.color.hdr.max_cll=p.source.color.hdr.max_fall=0;
     p.source.color.hdr.prim=p.creative.mastering_primaries_present?p.creative.mastering_primaries:
