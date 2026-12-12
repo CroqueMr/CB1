@@ -214,6 +214,7 @@ struct dvbridge_hdr10_policy_output {
     struct dvbridge_creative_plan creative;
     bool fel_reconstructed;
     bool resolved;
+    bool l2_bypassed_by_profile;
     pl_tex final_target; /* Borrowed caller-owned target; historical token after commit. */
 };
 struct dvbridge_renderer *dvbridge_renderer_create(pl_gpu gpu);

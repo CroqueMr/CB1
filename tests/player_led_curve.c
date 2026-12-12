@@ -560,12 +560,20 @@ static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvb
         trim->l2.trim_saturation_gain=2048;
         struct dvbridge_creative_plan receipt=render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
         assert((receipt.applied_levels&(1u<<2)) && (receipt.l2_coverage.applied&7));
+        if(native)assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
         receipt=render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
         assert(!(receipt.applied_levels&(1u<<2)) && receipt.l2_coverage.applied==0);
         assert((receipt.l2_coverage.preserved&7)==7 && receipt.codes[0]!=2048);
+        if(native)assert(dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
         trim->l2.trim_saturation_gain=2304;
         receipt=render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
         assert((receipt.applied_levels&(1u<<2)) && receipt.l2_coverage.applied==0x18);
+        if(native) {
+            assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
+            isolated->num_ext_blocks=1;
+            render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
+            assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
+        }
     }
     av_free(isolated);
 }
