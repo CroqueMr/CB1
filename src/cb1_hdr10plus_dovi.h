@@ -27,7 +27,7 @@ struct cb1_hdr10plus_dovi_result {
  * Missing/unusable distribution uses AI when supplied; otherwise PQ(linear
  * average) is a labeled estimate. NULL estimate never invokes image analysis.
  * No image processing, mastering-target inference or source mutation.
- * Zero MaxSCL supplies no usable peak to the current nonzero-peak DV transport.
+ * With zero MaxSCL, a valid distribution supplies an estimated peak.
  * Failure preserves out. */
 enum cb1_hdr10plus_dovi_status cb1_hdr10plus_dovi_describe(
     struct cb1_hdr10plus_dovi_result *out,const AVDynamicHDRPlus *source,

@@ -22,6 +22,27 @@ static void histogram_plus(void)
     assert(cb1_hdr10plus_dovi_describe(&r,&s,NULL)==CB1_HDR10PLUS_DOVI_OK);
     assert(r.metadata.l1_max==3079 && r.metadata.l1_avg==1738);
     assert(r.source_fields==(CB1_HDR10PLUS_DOVI_MAX|CB1_HDR10PLUS_DOVI_AVG));
+    /* ST 2094-40: zero MaxSCL means the peak was not calculated. Use the
+     * highest real percentile and retain the authored scene distribution. */
+    AVDynamicHDRPlus unmeasured=s;
+    for(unsigned i=0;i<3;i++)unmeasured.params[0].maxscl[i]=(AVRational){0,1};
+    assert(cb1_hdr10plus_dovi_describe(&r,&unmeasured,NULL)==CB1_HDR10PLUS_DOVI_OK);
+    assert(r.metadata.l1_max==3079 && r.metadata.l1_avg==1738);
+    assert(r.source_fields==CB1_HDR10PLUS_DOVI_AVG);
+    assert(r.estimated_fields==(CB1_HDR10PLUS_DOVI_MIN|CB1_HDR10PLUS_DOVI_MAX));
+    /* The unmeasured tail can raise the linear mean slightly above V[99].
+     * It must not be added as a new high endpoint to the PQ estimate. */
+    for(unsigned i=0;i<9;i++)
+        if(i!=1 && i!=2)
+            unmeasured.params[0].distribution_maxrgb[i].percentile=(AVRational){1,10000};
+    unmeasured.params[0].average_maxrgb=(AVRational){15,100000};
+    assert(cb1_hdr10plus_dovi_describe(&r,&unmeasured,NULL)==CB1_HDR10PLUS_DOVI_OK);
+    assert(r.metadata.l1_max==614 && r.metadata.l1_avg==614);
+    unmeasured.params[0].average_maxrgb=(AVRational){1,100};
+    assert(cb1_hdr10plus_dovi_describe(&r,&unmeasured,NULL)==CB1_HDR10PLUS_DOVI_UNSUPPORTED);
+    unmeasured.params[0].num_distribution_maxrgb_percentiles=0;
+    assert(cb1_hdr10plus_dovi_describe(&r,&unmeasured,NULL)==CB1_HDR10PLUS_DOVI_UNSUPPORTED);
+
     /* Sparse upper tail: keep the estimated histogram constant, do not invent
      * a ramp to MaxSCL. MaxSCL still independently describes the source peak. */
     AVDynamicHDRPlus tail=s;
