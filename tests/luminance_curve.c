@@ -48,14 +48,16 @@ bool __wrap_pl_render_image(pl_renderer rr,const struct pl_frame *src,const stru
     observed.info_callback=count_pass;
     return __real_pl_render_image(rr,src,dst,&observed);
 }
-extern bool __real_pl_render_image_cb1_curve(pl_renderer,const struct pl_frame *,const struct pl_frame *,
-                                             const struct pl_render_params *,const struct pl_cb1_luminance_curve *);
-bool __wrap_pl_render_image_cb1_curve(pl_renderer rr,const struct pl_frame *src,const struct pl_frame *dst,
-                                      const struct pl_render_params *params,const struct pl_cb1_luminance_curve *curve)
+extern bool __real_pl_render_image_cb1_curve_peak(pl_renderer,const struct pl_frame *,const struct pl_frame *,
+                                             const struct pl_render_params *,const struct pl_cb1_luminance_curve *,
+                                               pl_buf,const float[4]);
+bool __wrap_pl_render_image_cb1_curve_peak(pl_renderer rr,const struct pl_frame *src,const struct pl_frame *dst,
+                                      const struct pl_render_params *params,const struct pl_cb1_luminance_curve *curve,
+                                           pl_buf peak,const float rect[4])
 {
     struct pl_render_params observed=*params;
     observed.info_callback=count_pass;
-    return __real_pl_render_image_cb1_curve(rr,src,dst,&observed,curve);
+    return __real_pl_render_image_cb1_curve_peak(rr,src,dst,&observed,curve,peak,rect);
 }
 
 static double pq_code(double nits)
