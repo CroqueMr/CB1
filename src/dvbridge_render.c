@@ -2963,6 +2963,64 @@ enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer 
         applied,active_rows,NULL);
 }
 
+static struct pl_hook_res player_led_source_output(void *priv,const struct pl_hook_params *p)
+{
+    struct player_led_render *render=priv;
+    const struct dvbridge_policy *policy=&render->plan.creative.policy;
+    struct pl_raw_primaries gamut=cb1_display_primaries(policy);
+    pl_shader_linearize(p->sh,&pl_color_space_hdr10);
+    const float relative=PL_COLOR_SDR_WHITE/policy->tv.peak_nits;
+    const struct pl_shader_var scale={.var=pl_var_float("lldv_source_relative"),
+        .data=&relative,.dynamic=true};
+    render->rendered=player_led_convert(p->sh,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),
+        &gamut,"lldv_source_gamut") &&
+        pl_shader_custom(p->sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
+            .output=PL_SHADER_SIG_COLOR,.variables=&scale,.num_variables=1,
+            .body="color=vec4(clamp(color.rgb*lldv_source_relative,0.0,1.0),1.0);\n"});
+    if(render->rendered && render->gui)
+        render->rendered=player_led_gui(p->sh,render) &&
+            pl_shader_custom(p->sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
+                .output=PL_SHADER_SIG_COLOR,.body="color=CB1_LLDV_FINISH(color);\n"});
+    return (struct pl_hook_res){.failed=!render->rendered,.output=PL_HOOK_SIG_NONE};
+}
+
+bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,pl_tex target,
+    const struct dvbridge_native_overlay *gui)
+{
+    if(!r || !policy || policy->mode!=DVBRIDGE_MODE_PLAYER_LED || !policy->lldv_edid_generation ||
+       !policy->lldv_edid_version || dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID ||
+       !source || source->repr.dovi || source->enhancement_layer || !target ||
+       (gui && (!gui->texture || !gui->degamma || gui->input_pq ||
+        gui->texture->params.w!=target->params.w || gui->texture->params.h!=target->params.h)))
+        return false;
+    struct pl_frame image=*source;
+    if(image.color.transfer==PL_COLOR_TRC_HLG)
+        image.color=cb1_hlg_reference_color(PL_COLOR_TRC_HLG);
+    struct pl_frame output={.num_planes=1,.planes={{.texture=target,.components=4,
+        .component_mapping={0,1,2,3}}},.repr=pl_color_repr_rgb,.color=pl_color_space_hdr10};
+    output.color.hdr=(struct pl_hdr_metadata){.max_luma=policy->tv.peak_nits,
+        .min_luma=fmax(policy->expert_black_nits,PL_COLOR_HDR_BLACK),
+        .prim=cb1_display_primaries(policy)};
+    struct player_led_render render={.gui=gui,.plan.creative.policy=*policy};
+    const struct pl_hook hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
+        .priv=&render,.hook=player_led_source_output,.signature=0x434231504c530001ULL};
+    const struct pl_hook *hooks[]={&hook};
+    struct pl_color_map_params map=pl_color_map_default_params;
+    map.gamut_mapping=&pl_gamut_map_relative;
+    map.gamut_expansion=false;
+    map.inverse_tone_mapping=false;
+    map.tone_mapping_function=&pl_tone_map_spline;
+    struct pl_render_params params=pl_render_default_params;
+    params.min_fbo_precision=32;
+    params.color_map_params=&map;
+    params.peak_detect_params=NULL;
+    params.dither_params=NULL;
+    params.hooks=hooks;
+    params.num_hooks=1;
+    return pl_render_image(r->renderer,&image,&output,&params) && render.rendered;
+}
+
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry)
 {

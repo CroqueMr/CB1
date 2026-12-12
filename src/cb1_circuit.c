@@ -27,6 +27,10 @@ const char *cb1_circuit_version(enum cb1_circuit circuit)
         [CB1_SDR_HDR10] = "CB1-SDRHDR10.1.0",
         [CB1_SDR_DV] = "CB1-SDRDVR.1.1",
         [CB1_HLG_DV_REFERENCE] = "CB1-HLGDVR.1.0",
+        [CB1_SDR_LLDV] = "CB1-SDRLLDV.1.0",
+        [CB1_HDR10_LLDV] = "CB1-HDR10LLDV.1.0",
+        [CB1_HDR10PLUS_LLDV] = "CB1-HDR10PLLDV.1.0",
+        [CB1_HLG_LLDV] = "CB1-HLGLLDV.1.0",
         [CB1_DV_DV_LLDV] = "CB1-DVLLDV.1.1",
     };
     return (unsigned)circuit < CB1_CIRCUIT_COUNT ? versions[circuit] : NULL;

@@ -25,6 +25,10 @@ enum cb1_circuit {
     CB1_HLG_SDR,
     CB1_SDR_HDR10,
     CB1_SDR_DV,
+    CB1_SDR_LLDV,
+    CB1_HDR10_LLDV,
+    CB1_HDR10PLUS_LLDV,
+    CB1_HLG_LLDV,
     CB1_CIRCUIT_COUNT
 };
 

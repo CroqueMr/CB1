@@ -111,6 +111,12 @@ enum cb1_master_status dvbridge_render_player_led_host_curve(struct dvbridge_ren
     unsigned active_rows[2],const struct dvbridge_curve_config *curve);
 /* Fit the linear movie into the final raster, returning source on identity.
  * The caller owns the optional fitted texture. */
+/* Map an ordinary source once to the EDID target, producing display-linear
+ * RGB relative to target peak for the existing LLDV packer. */
+bool dvbridge_render_player_led_source(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,pl_tex target,
+    const struct dvbridge_native_overlay *gui);
+
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *renderer, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry);
 /* Offline byte carrier. The input must be the successful linear mapping for

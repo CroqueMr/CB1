@@ -31,6 +31,41 @@ static void free_source(pl_gpu gpu,struct pl_frame source)
     for(int p=0;p<source.num_planes;p++)pl_tex_destroy(gpu,&source.planes[p].texture);
 }
 
+static void check_native_inputs(pl_gpu gpu,struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,pl_tex output,pl_tex carrier)
+{
+    struct pl_frame source=source_frame(gpu,8,8,false);
+    for(unsigned family=0;family<4;family++){
+        source.color=pl_color_space_hdr10;
+        source.repr.sys=PL_COLOR_SYSTEM_BT_2020_NC;
+        if(family==0){
+            source.color=pl_color_space_srgb;
+            source.color.transfer=PL_COLOR_TRC_BT_1886;
+            source.repr.sys=PL_COLOR_SYSTEM_BT_709;
+        }else if(family==2){
+            source.color.hdr.scene_max[0]=source.color.hdr.scene_max[1]=
+                source.color.hdr.scene_max[2]=2500;
+            source.color.hdr.scene_avg=150;
+        }else if(family==3){
+            source.color.transfer=PL_COLOR_TRC_HLG;
+        }
+        float row[32];
+        assert(dvbridge_render_player_led_source(renderer,policy,&source,output,NULL));
+        reference_read(gpu,output,0,0,8,1,row);
+        for(unsigned x=0;x<8;x++)
+            for(unsigned c=0;c<3;c++)
+                assert(isfinite(row[4*x+c]) && row[4*x+c]>=0 && row[4*x+c]<=1);
+        assert(row[28]>row[16] && row[16]>row[0]);
+        if(!family)assert(row[28]*policy->tv.peak_nits<210);
+        assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,10,false));
+        assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,12,false));
+    }
+    struct dvbridge_policy missing=*policy;
+    missing.lldv_edid_generation=0;
+    assert(!dvbridge_render_player_led_source(renderer,&missing,&source,output,NULL));
+    free_source(gpu,source);
+}
+
 static void check_post_trim_gain(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_frame *source,
     const struct dvbridge_policy *policy, AVDOVIMetadata *meta,size_t bytes,pl_tex output,
     const struct dvbridge_curve_config *curve)
@@ -375,7 +410,7 @@ int main(int argc,char **argv)
     meta->num_ext_blocks=1;
     const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
-        .lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
+        .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     const struct dvbridge_curve_config curve={.revision=1,.source_hdr=true,.output_hdr10=true,
         .target_nits=1000,.sdr_white_nits=203,.num_points=3,.points={{0,0},{200,80},{10000,1000}}};
     struct dvbridge_creative_plan baseline, adjusted;
@@ -481,6 +516,7 @@ int main(int argc,char **argv)
     reference_read(gpu,output,0,0,8,1,again);
     assert(!memcmp(a,again,sizeof(a)));
 
+    check_native_inputs(gpu,renderer,&policy,output,carrier);
     check_asymmetric(gpu,renderer,&policy,meta,bytes,output,carrier,&curve);
     check_post_trim_gain(gpu,renderer,&source,&policy,meta,bytes,output,&curve);
     check_advanced_target(gpu,renderer,&policy,&source,meta,bytes,output,carrier);
