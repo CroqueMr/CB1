@@ -58,7 +58,8 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     if(!out || !policy || policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT ||
        dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID)return false;
     struct cb1_hdr10_expert_plan p={0};
-    enum dvbridge_creative_status status=dvbridge_creative_resolve(&p.creative,metadata,bytes,policy);
+    enum dvbridge_creative_status status=
+        dvbridge_creative_resolve_display_curve(&p.creative,metadata,bytes,policy);
     if(status==DVBRIDGE_CREATIVE_INVALID || status==DVBRIDGE_CREATIVE_UNSUPPORTED ||
        !dvbridge_map_color(&p.source,metadata,bytes,paired))return false;
     const AVDOVIColorMetadata *color=av_dovi_get_color(metadata);

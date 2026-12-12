@@ -101,8 +101,90 @@ static void player_led_plan(void)
     av_free(m);
 }
 
+static AVDOVIDmData l3_offsets(unsigned minimum, unsigned maximum, unsigned average)
+{
+    const uint64_t bits = (uint64_t)minimum << 28 | (uint64_t)maximum << 16 |
+                          (uint64_t)average << 4;
+    return (AVDOVIDmData){
+        .level = 3,
+        .l3 = {minimum, maximum, average},
+        .dvbridge_raw_magic = 0x41424456,
+        .dvbridge_original_length = 5,
+        .dvbridge_original_bytes = {bits >> 32, bits >> 24, bits >> 16, bits >> 8, bits},
+    };
+}
+
+static void player_led_preserves_l3_when_minimum_is_below_black(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m = expert_fixture(&bytes, false);
+    AVDOVIDmData *l1 = av_dovi_get_ext(m, 0), *l3 = av_dovi_get_ext(m, 1);
+    *l1 = (AVDOVIDmData){.level = 1, .l1 = {0, 3696, 2081}};
+    m->num_ext_blocks = 2;
+    const struct dvbridge_policy hdr = {
+        .revision = 1,
+        .mode = DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv = {1000, DVBRIDGE_PANEL_OLED, DVBRIDGE_GAMUT_BT2020},
+    };
+    struct dvbridge_policy lldv = hdr;
+    lldv.mode = DVBRIDGE_MODE_PLAYER_LED;
+    lldv.lldv_edid_generation = 1;
+    lldv.lldv_edid_version = 2;
+    const struct pl_raw_primaries *bt2020 = pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+    const double xy[] = {bt2020->red.x, bt2020->red.y, bt2020->green.x, bt2020->green.y,
+                         bt2020->blue.x, bt2020->blue.y};
+    memcpy(lldv.lldv_primaries, xy, sizeof(xy));
+
+    struct cb1_hdr10_expert_plan video, reference;
+    struct dvbridge_cm4_coefficients cm4;
+    *l3 = l3_offsets(2048, 2048, 2112);
+    assert(cb1_hdr10_expert_prepare(&reference, &hdr, m, bytes, false));
+    assert(reference.creative.analysis[2] == 2209);
+
+    *l3 = l3_offsets(1984, 2048, 2112);
+    assert(cb1_hdr10_expert_prepare(&video, &hdr, m, bytes, false));
+    assert(video.creative.analysis[0] == 0 && video.creative.analysis[2] == 2209);
+    assert(video.tone.input_avg == reference.tone.input_avg && !video.shadow_offset);
+    assert(cb1_player_led_prepare(&video, &cm4, &lldv, m, bytes, false));
+    assert(video.creative.analysis[0] == 0 && video.creative.analysis[2] == 2209);
+    assert(video.tone.input_avg == reference.tone.input_avg && !video.shadow_offset);
+    assert(video.creative.applied_levels & (1u << 3));
+
+    struct dvbridge_creative_plan passthrough;
+    assert(dvbridge_creative_resolve(&passthrough, m, bytes, &hdr) != DVBRIDGE_CREATIVE_INVALID);
+    assert(!passthrough.analysis_valid); /* The HDR10+ metadata builder uses this resolver. */
+
+    *l3 = l3_offsets(1984, 2048, 2048);
+    assert(cb1_player_led_prepare(&video, &cm4, &lldv, m, bytes, false));
+    assert(!video.shadow_offset && !(video.creative.applied_levels & (1u << 3)));
+
+    *l3 = l3_offsets(1984, 2304, 2112);
+    assert(cb1_hdr10_expert_prepare(&video, &hdr, m, bytes, false));
+    assert(video.creative.analysis[1] == 3696 && video.creative.analysis[2] == 2081);
+    assert(!(video.creative.applied_levels & (1u << 3)));
+
+    *l3 = l3_offsets(1984, 2048, 2112);
+    l1->l1.min_pq = 100;
+    assert(cb1_player_led_prepare(&video, &cm4, &lldv, m, bytes, false));
+    assert(video.creative.analysis[0] == 0 && video.creative.analysis[2] == 2209);
+    assert(video.shadow_offset < 0);
+
+    const AVDOVIDmData saved = *l3;
+    *l3 = (AVDOVIDmData){.level = 2, .l2 = {.target_max_pq = 3079, .trim_slope = 2050,
+        .trim_offset = 2048, .trim_power = 2048, .trim_chroma_weight = 2048,
+        .trim_saturation_gain = 2048, .ms_weight = -1}};
+    *av_dovi_get_ext(m, 2) = saved;
+    m->num_ext_blocks = 3;
+    assert(cb1_player_led_prepare(&video, &cm4, &lldv, m, bytes, false));
+    assert(video.creative.backend == DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+    assert(video.creative.analysis[0] == 100 && video.creative.analysis[2] == 2081);
+    assert(!(video.creative.applied_levels & (1u << 3)));
+    av_free(m);
+}
+
 int main(void)
 {
+    player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.005};
