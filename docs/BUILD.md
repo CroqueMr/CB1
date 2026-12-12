@@ -1,7 +1,9 @@
 # Build
 
-Use Linux and CMake 3.22 or later. Apply the patches in `patches/` to the exact
-FFmpeg/libplacebo sources recorded in `config/dependencies.json`.
+Use Linux and CMake 3.22 or later. Start from the exact FFmpeg and libplacebo
+fork archives recorded in `config/dependencies.json`. Apply the listed
+LibreELEC libplacebo overlays in recipe order before building libplacebo.
+The manifest records the resulting dependency source hashes.
 
 Required dependencies: FFmpeg, libplacebo, GLESv2, EGL and libdrm. Headers and
 libraries must come from the same modified build.
@@ -17,6 +19,13 @@ cmake --build build -j2
 
 Output: the `dvbridge_core` static library. The player links it and supplies its
 graphics context and video resources.
+
+## Source ownership
+
+Land shared rendering, tone mapping and frame analysis changes in CB1. Land
+CB1 Studio web assets and Kodi's HTTP handlers and player integration in the
+Kodi fork. Link each LibreELEC integration PR to the corresponding source PR
+and pin the verified source revision in the package recipe and source lock.
 
 ## Tests
 
