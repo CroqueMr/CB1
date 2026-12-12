@@ -23,6 +23,67 @@ static double pq(double nits)
     double x=pow(nits/10000,2610.0/16384);
     return pow((3424.0/4096+(2413.0/128)*x)/(1+(2392.0/128)*x),2523.0/32);
 }
+static void limited_dolby_gray(pl_gpu gpu)
+{
+    struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
+    assert(r);
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    av_dovi_get_header(m)->vdr_rpu_profile=1;
+    AVDOVIColorMetadata *c=av_dovi_get_color(m);
+    const int nonlinear[]={9574,0,13802,9574,-1540,-5348,9574,17610,0};
+    const int linear[]={7222,8771,390,2654,12430,1300,0,422,15962};
+    for(unsigned i=0;i<9;i++){
+        c->ycc_to_rgb_matrix[i]=(AVRational){nonlinear[i],8192};
+        c->rgb_to_lms_matrix[i]=(AVRational){linear[i],16384};
+    }
+    c->ycc_to_rgb_offset[0]=(AVRational){1,16};
+    c->ycc_to_rgb_offset[1]=c->ycc_to_rgb_offset[2]=(AVRational){1,2};
+    uint16_t gray[8*8],neutral[4*4*2];
+    for(unsigned i=0;i<8*8;i++)
+        gray[i]=(i%2?680:400)<<6;
+    for(unsigned i=0;i<4*4*2;i++)
+        neutral[i]=512<<6;
+    pl_fmt fmt=pl_find_fmt(gpu,PL_FMT_UNORM,1,16,16,PL_FMT_CAP_SAMPLEABLE);
+    pl_tex y=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=fmt,.sampleable=true,
+        .initial_data=gray));
+    fmt=pl_find_fmt(gpu,PL_FMT_UNORM,2,16,16,PL_FMT_CAP_SAMPLEABLE);
+    pl_tex uv=pl_tex_create(gpu,pl_tex_params(.w=4,.h=4,.format=fmt,.sampleable=true,
+        .initial_data=neutral));
+    fmt=pl_find_fmt(gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
+    pl_tex output=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=fmt,.sampleable=true,.renderable=true));
+    assert(y && uv && output);
+    struct pl_frame frame={.num_planes=2,.color=pl_color_space_hdr10,
+        .planes={{.texture=y,.components=1,.component_mapping={0}},
+            {.texture=uv,.components=2,.component_mapping={1,2},.shift_x=-.5f}},
+        .repr={.sys=PL_COLOR_SYSTEM_BT_2020_NC,.levels=PL_COLOR_LEVELS_LIMITED,.bits={16,10,6}},
+        .crop={0,0,8,8}};
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_output_bits=10};
+    for(unsigned variant=0;variant<4;variant++){
+        const bool limited=variant&1;
+        frame.repr.bits=(variant&2)?(struct pl_bit_encoding){0,10,0}:
+            (struct pl_bit_encoding){16,10,6};
+        const struct dvbridge_identity id={2,variant+1,1};
+        const struct dvbridge_geometry g={8,8,0,0,8,8,8,8};
+        policy.expert_output_limited=limited;
+        assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,g));
+        assert(dvbridge_render_hdr10_policy_resolve(r,output,false,limited,10));
+        float rgb[8];
+        read_pixels(gpu,output,rgb);
+        for(unsigned x=0;x<8;x+=4){
+            assert(rgb[x]>0.1f && rgb[x]<0.9f);
+            assert(rgb[x]==rgb[x+1] && rgb[x]==rgb[x+2]);
+        }
+        assert(dvbridge_render_policy_commit(r,&id,output));
+    }
+    av_free(m);
+    dvbridge_renderer_destroy(r);
+    pl_tex_destroy(gpu,&y);
+    pl_tex_destroy(gpu,&uv);
+    pl_tex_destroy(gpu,&output);
+}
+
 int main(void)
 {
     EGLDisplay display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -115,6 +176,8 @@ int main(void)
     assert(dvbridge_render_policy_commit(r,&id,sdr_target));
     pl_tex_destroy(gl->gpu,&sdr_target);
     pl_tex_destroy(gl->gpu,&carrier);pl_tex_destroy(gl->gpu,&linear);
+
+    limited_dolby_gray(gl->gpu);
 
     assert(!memcmp(m,original,bytes));
     av_free(original);av_free(m);dvbridge_renderer_destroy(r);
