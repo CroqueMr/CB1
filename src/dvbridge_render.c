@@ -1742,6 +1742,45 @@ static struct pl_hook_res raw_studio_peak(void *priv,const struct pl_hook_params
             .body="color=cb1_peak_signal;\n"})};
 }
 
+static void hdr10_identity_dovi_decode(pl_renderer renderer, struct dvbridge_color *mapped,
+                                      const struct pl_frame *image, const struct pl_frame *target,
+                                      const AVDOVIMetadata *metadata)
+{
+    const AVDOVIRpuDataHeader *h=av_dovi_get_header(metadata);
+    if(!mapped->dovi.cb1_normalized || h->bl_video_full_range_flag || !h->disable_residual_flag)
+        return;
+
+    for(unsigned c=0;c<3;c++){
+        const struct pl_reshape_data *curve=&mapped->dovi.comp[c];
+        for(unsigned i=0;i+1<curve->num_pivots;i++)
+            if(curve->method[i] || curve->poly_coeffs[i][0]!=0.0f ||
+               curve->poly_coeffs[i][1]!=1.0f || curve->poly_coeffs[i][2]!=0.0f)
+                return;
+    }
+
+    struct pl_bit_encoding bits=image->repr.bits;
+    if(!bits.sample_depth || !bits.color_depth){
+        struct pl_frame input=*image, output=*target;
+        pl_frames_infer(renderer,&input,&output);
+        bits=input.repr.bits;
+    }
+    const int depth=bits.color_depth?bits.color_depth:bits.sample_depth;
+    const int storage=bits.sample_depth?bits.sample_depth:depth;
+    if(depth!=h->bl_bit_depth || storage<depth || storage>16)
+        return;
+
+    /* Identity reshaping leaves samples in code/(2^depth-1), while the RPU
+     * matrix expects code/2^depth. Fold that conversion into the matrix.
+     * libplacebo expands the offsets using the texture depth at decode. */
+    const float signal=1.0f-ldexpf(1.0f,-depth);
+    const float offset=(1.0f-ldexpf(1.0f,-storage))/signal;
+    for(unsigned i=0;i<3;i++){
+        mapped->dovi.nonlinear_offset[i]*=offset;
+        for(unsigned j=0;j<3;j++)
+            mapped->dovi.nonlinear.m[i][j]*=signal;
+    }
+}
+
 static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *source,
                         const void *metadata, size_t bytes, double pts, double el_pts,
                         struct dvbridge_geometry geometry, pl_tex packed, bool flip,
@@ -1856,6 +1895,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         .color = mapped.color,
         .crop = {destination[0], destination[1], destination[2], destination[3]},
     };
+    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
+        hdr10_identity_dovi_decode(r->renderer,&mapped,&image,&target,metadata);
     if(direct && !direct->custom_quantize) {
         target.repr.levels=direct->limited?PL_COLOR_LEVELS_LIMITED:PL_COLOR_LEVELS_FULL;
         target.repr.bits.sample_depth=direct->bits;
