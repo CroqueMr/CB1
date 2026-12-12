@@ -31,9 +31,34 @@ static void player_led_plan(void)
     assert(p.creative.l8_coverage.applied==0xdf && p.creative.l8_coverage.preserved==0x320);
     av_dovi_get_ext(m,3)->l8.target_display_index=av_dovi_get_ext(m,3)->dvbridge_original_bytes[0]=48;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
-    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY && p.tone_shape[0]==.5);
-    assert(!p.creative.l8_coverage.applied && !cm4.peak_nits);
+    /* Cross-gamut HDR trims evaluate in their authored basis. */
+    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && !p.tone_shape[0]);
+    assert(p.creative.l8_coverage.applied==0xdf && !p.creative.l2_coverage.applied);
+    assert(pl_raw_primaries_equal(&p.creative.cm4_output.primaries,
+        pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)));
+    *av_dovi_get_ext(m,4)=player_led_l8(1024,2048);
+    m->num_ext_blocks=5;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
+    assert(cm4.sop[0]==.75 && p.creative.cm4_lower.target.display_index==49);
+    m->num_ext_blocks=4;
     AVDOVIDmData *l8=av_dovi_get_ext(m,3);
+    l8->l8.target_display_index=l8->dvbridge_original_bytes[0]=49;
+    policy.tv.gamut=DVBRIDGE_GAMUT_P3_D65;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
+    assert(cm4.sop[0]==1.25 && p.creative.cm4_lower.target.display_index==49);
+    policy.tv.gamut=DVBRIDGE_GAMUT_BT709;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
+    assert(!p.creative.l8_coverage.applied && p.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+    assert(!(p.creative.applied_levels&(1u<<3)));
+    const float compatibility_avg=p.tone.input_avg;
+    const float compatibility_max=p.tone.input_max;
+    av_dovi_get_ext(m,2)->level=l8->level=0;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
+    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM29 && p.tone_shape[0]==.5);
+    assert(p.tone.input_avg==compatibility_avg && p.tone.input_max==compatibility_max);
+    av_dovi_get_ext(m,2)->level=3;
+    l8->level=8;
+    policy.tv.gamut=DVBRIDGE_GAMUT_BT2020;
     l8->l8.target_display_index=l8->dvbridge_original_bytes[0]=1;
     assert(cb1_hdr10_expert_prepare(&p,&policy,m,bytes,false));
     assert(!p.creative.l8_coverage.applied && p.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);

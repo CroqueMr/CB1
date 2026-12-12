@@ -249,6 +249,83 @@ static AVDOVIDmData wire_controls(const struct dvbridge_cm4_controls *c,unsigned
     memcpy(e.dvbridge_original_bytes+19,c->hue,6);memcpy(e.l8.hue_vector_field,c->hue,6);
     return e;
 }
+static void cross_gamut_gpu(pl_gpu gpu,bool reverse)
+{
+    float source[W*H*4],neutral[W*H*4],output[W*H*4];
+    input_pixels(source,true);
+    pl_tex texture=reference_texture(gpu,W,H,source);
+    struct pl_frame frame=reference_frame(texture,W,H);
+    struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
+    assert(r && texture);
+    size_t bytes;
+    AVDOVIMetadata *m=task3_fixture(&bytes);
+    m->num_ext_blocks=1;
+    av_dovi_get_color(m)->source_max_pq=lround(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,4000)*4095);
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.max_pq=av_dovi_get_color(m)->source_max_pq}};
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,reverse?DVBRIDGE_GAMUT_BT2020:DVBRIDGE_GAMUT_P3_D65}};
+    struct dvbridge_identity id={1,1,1};
+    const struct dvbridge_geometry geometry={W,H,0,0,W,H};
+    assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));
+    reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,neutral);
+    m->num_ext_blocks=2;
+    const unsigned target=reverse?48:49;
+    struct dvbridge_creative_plan trim=test_plan(0,reverse);
+    AVDOVIDmData *l8=av_dovi_get_ext(m,1);
+    *l8=wire_controls(&trim.cm4_lower.controls,target);
+    ++id.picture;
+    assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));
+    reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,output);
+    assert(!memcmp(neutral,output,sizeof(neutral)));
+    trim=test_plan(reverse?0:11,reverse);
+    if(reverse)trim.cm4_lower.controls.primary[0]=2049;
+    *l8=wire_controls(&trim.cm4_lower.controls,target);
+    ++id.picture;
+    assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));
+    const struct dvbridge_creative_plan *applied=&dvbridge_render_policy_output(r)->creative;
+    assert(applied->backend==DVBRIDGE_CREATIVE_CM4 && applied->cm4_lower.target.display_index==target);
+    reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,output);
+    assert(memcmp(neutral,output,sizeof(neutral)));
+    const struct pl_raw_primaries *bt2020=pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+    const struct pl_raw_primaries *p3=pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3);
+    const struct pl_raw_primaries *author=reverse?p3:bt2020,*display=reverse?bt2020:p3;
+    const pl_matrix3x3 into_author=pl_get_color_mapping_matrix(bt2020,author,PL_INTENT_RELATIVE_COLORIMETRIC);
+    const pl_matrix3x3 into_display=pl_get_color_mapping_matrix(author,display,PL_INTENT_RELATIVE_COLORIMETRIC);
+    const pl_matrix3x3 into_signal=pl_get_color_mapping_matrix(display,bt2020,PL_INTENT_RELATIVE_COLORIMETRIC);
+    unsigned compared=0,excursions=0;
+    for(unsigned i=0;i<W*H;i++){
+        /* A clipped carrier cannot reconstruct its pre-trim light. */
+        const float *base=neutral+i*4;
+        if(fmaxf(base[0],fmaxf(base[1],base[2]))>=.65f ||
+           (!reverse && fminf(base[0],fminf(base[1],base[2]))<=0))
+            continue;
+        compared++;
+        float linear[3];
+        for(unsigned c=0;c<3;c++)
+            linear[c]=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,base[c]);
+        pl_matrix3x3_apply(&into_author,linear);
+        double input[3],mapped[3];
+        for(unsigned c=0;c<3;c++){
+            input[c]=fmaxf(0,fminf(1000,linear[c]));
+            if(linear[c]<-.01f)excursions++;
+        }
+        assert(dvbridge_creative_cm4_trim_rgb(applied,input,mapped));
+        float rgb[3];
+        for(unsigned c=0;c<3;c++)rgb[c]=mapped[c]+linear[c]-input[c];
+        pl_matrix3x3_apply(&into_display,rgb);
+        for(unsigned c=0;c<3;c++)rgb[c]=fmaxf(0,fminf(1000,rgb[c]));
+        pl_matrix3x3_apply(&into_signal,rgb);
+        for(unsigned c=0;c<3;c++){
+            const float pq=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,rgb[c]);
+            assert(fabsf(output[i*4+c]-pq)<.00025f);
+        }
+    }
+    assert(compared>0 && (!reverse || excursions>0));
+    dvbridge_renderer_destroy(r);
+    pl_tex_destroy(gpu,&texture);
+    av_free(m);
+}
+
 static void compatibility_gpu(pl_gpu gpu,bool colour)
 {
     float source[W*H*4],output[W*H*4],baseline[W*H*4];
@@ -292,7 +369,7 @@ int main(int argc,char **argv)
     renderer_log=g.log;
     pl_dispatch dp=pl_dispatch_create(NULL,gpu);assert(dp);
     if(argc==2 && !strcmp(argv[1],"--domain")){
-        require_effective_domain=true;compatibility_gpu(gpu,true);pl_dispatch_destroy(&dp);reference_gpu_destroy(&g);return 0;
+        require_effective_domain=true;cross_gamut_gpu(gpu,false);cross_gamut_gpu(gpu,true);compatibility_gpu(gpu,true);pl_dispatch_destroy(&dp);reference_gpu_destroy(&g);return 0;
     }
     if(argc==2 && (!strcmp(argv[1],"--envelope-oracle") || !strcmp(argv[1],"--colour-oracle"))){
         envelope_oracle(gpu,dp,!strcmp(argv[1],"--colour-oracle"));pl_dispatch_destroy(&dp);reference_gpu_destroy(&g);return 0;

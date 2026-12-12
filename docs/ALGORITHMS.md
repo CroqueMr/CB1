@@ -161,9 +161,14 @@ and that gamut's luminance weights. Zero channels/luminance are guarded.
 
 Both player-led routes use libplacebo’s relative colorimetric gamut mapping to
 preserve separation of bright saturated patches. Compatible HDR L8 pointwise
-controls supersede L2; they are applied once in target-linear RGB. Inapplicable
-SDR-only trims do not apply to HDR targets. Spatial and secondary CM4 controls
-remain unexecuted. The independent `cb1-cm4-v1` scalar/spatial API is a separate
+controls supersede L2. A matching HDR gamut takes priority. A manual P3-D65
+or BT.2020 target can use a PQ trim authored for the other wide gamut when no
+exact gamut matches. The renderer evaluates that trim in its authored linear
+RGB basis, preserves excursions outside that basis, and returns to the display
+basis before output. Compatibility L2 uses
+the original L1 scene statistics without reapplying L3 offsets. SDR-only trims
+are ineligible for HDR targets. Spatial and secondary CM4 controls remain
+unexecuted. The independent `cb1-cm4-v1` scalar/spatial API is a separate
 numerical reference, not a licensed Dolby mapper.
 
 ### Output

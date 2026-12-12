@@ -19,7 +19,7 @@ static pl_tex target(pl_gpu gpu,bool unorm,unsigned bits)
     if(!f){printf("UNAVAILABLE UNORM %u\n",bits);return NULL;}
     printf("TARGET requested=%u format=%s depths=%d/%d/%d\n",bits,f->name,
         f->component_depth[0],f->component_depth[1],f->component_depth[2]);
-    return pl_tex_create(gpu,pl_tex_params(.w=W,.h=H,.format=f,.renderable=true));
+    return pl_tex_create(gpu,pl_tex_params(.w=W,.h=H,.format=f,.renderable=true,.blit_dst=true));
 }
 
 static void read_target(pl_gpu gpu,pl_tex tex,bool unorm,float *out)
@@ -232,6 +232,56 @@ static void raster_regression(struct reference_gpu *gpu,struct dvbridge_renderer
     assert(cases==8);printf("COMPLETE %u registered raster rejections\n",cases);
     av_free(dv);dvbridge_gl_frame_release(&imported);glDeleteTextures(3,planes.textures);
 }
+static void placed_raw_sdr(struct reference_gpu *gpu,struct dvbridge_renderer *staged,
+    struct dvbridge_renderer *direct)
+{
+    struct native_planes planes=native_planes(DVBRIDGE_P010,false);
+    struct dvbridge_gl_frame imported={0};
+    assert(dvbridge_gl_frame_import(&imported,gpu->gl->gpu,DVBRIDGE_P010,W,H,planes.planes));
+    struct pl_frame *frame=&imported.frame;
+    dvbridge_gl_frame_set_chroma(&imported,PL_CHROMA_LEFT);
+    frame->repr.sys=PL_COLOR_SYSTEM_BT_2020_NC;
+    frame->repr.levels=PL_COLOR_LEVELS_LIMITED;
+    frame->color=pl_color_space_hdr10;
+    frame->color.hdr.max_luma=1000;
+    frame->crop.y1=H-4;
+    const struct dvbridge_geometry g={W,H-4,0,1,W,H-4,W,H};
+    const struct dvbridge_policy p={.revision=3,.mode=DVBRIDGE_MODE_SDR};
+    const struct dvbridge_curve_config curve={.revision=3,.source_hdr=true,.target_nits=100,
+        .sdr_white_nits=100,.num_points=3,.points={{0,0},{100,35},{10000,100}}};
+    const struct dvbridge_identity id={9,1,3};
+    for (unsigned bits=8;bits<=10;bits+=2) for (unsigned limited=0;limited<2;limited++)
+    for (unsigned flip=0;flip<2;flip++) for (unsigned profile=0;profile<2;profile++) {
+        const struct dvbridge_curve_config *config=profile?&curve:NULL;
+        pl_tex a=target(gpu->gl->gpu,true,bits),b=target(gpu->gl->gpu,true,bits);
+        assert(a&&b);
+        assert(dvbridge_render_sdr_policy_direct_eligible(direct,&p,&id,frame,NULL,0,1,1,g,b,bits));
+        assert(dvbridge_render_sdr_policy_rgb(staged,&p,&id,frame,NULL,0,1,1,g));
+        assert(dvbridge_render_sdr_policy_resolve_curve(staged,a,flip,limited,bits,config));
+        assert(dvbridge_render_sdr_policy_direct_curve(direct,&p,&id,frame,NULL,0,1,1,g,b,flip,limited,bits,config));
+        assert(dvbridge_render_policy_commit(staged,&id,a) && dvbridge_render_policy_commit(direct,&id,b));
+        float expected[N],actual[N];
+        read_target(gpu->gl->gpu,a,true,expected);
+        read_target(gpu->gl->gpu,b,true,actual);
+        const unsigned codes=(1u<<bits)-1,black=limited?(16u<<(bits-8)):0;
+        for (int y=0;y<H;y++) for (int x=0;x<W;x++) for (int channel=0;channel<3;channel++) {
+            const int row=flip?H-1-y:y;
+            const size_t index=(y*W+x)*4+channel;
+            const long code=lroundf(actual[index]*codes);
+            const long wanted=row<g.y || row>=g.y+g.height ? black : lroundf(expected[index]*codes);
+            const long tolerance=row<g.y || row>=g.y+g.height ? 0 : 1;
+            if(labs(code-wanted)>tolerance){
+                fprintf(stderr,"PLACED SDR bits=%u limited=%u flip=%u profile=%u x=%d y=%d actual=%ld expected=%ld\n",
+                    bits,limited,flip,profile,x,y,code,wanted);
+                abort();
+            }
+        }
+        pl_tex_destroy(gpu->gl->gpu,&a);pl_tex_destroy(gpu->gl->gpu,&b);
+    }
+    dvbridge_gl_frame_release(&imported);
+    glDeleteTextures(3,planes.textures);
+}
+
 static void direct_regression(void)
 {
     struct reference_gpu gpu=reference_gpu_create();
@@ -286,6 +336,7 @@ static void direct_regression(void)
     }
     av_free(m);assert(comparisons==555);printf("COMPLETE %u staged/direct SDR comparisons\n",comparisons);
     raster_regression(&gpu,direct);
+    placed_raw_sdr(&gpu,staged,direct);
     dvbridge_renderer_destroy(staged);dvbridge_renderer_destroy(direct);reference_gpu_destroy(&gpu);
 }
 

@@ -216,6 +216,7 @@ void dvbridge_renderer_begin_studio_peak(struct dvbridge_renderer *r, const stru
 void dvbridge_renderer_begin_studio_peak_for_domain(struct dvbridge_renderer *r,
     const struct dvbridge_identity *id, bool source);
 bool dvbridge_renderer_read_studio_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id, float *nits);
+bool dvbridge_renderer_studio_dynamic_peak(const struct dvbridge_renderer *r, float *scene, float *fallback, float *average);
 bool dvbridge_renderer_read_studio_source_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id, float *nits);
 bool dvbridge_renderer_read_studio_output_peak(struct dvbridge_renderer *r, const struct dvbridge_identity *id, float *nits);
 void dvbridge_renderer_reset(struct dvbridge_renderer *renderer);
