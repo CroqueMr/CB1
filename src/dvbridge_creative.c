@@ -195,7 +195,12 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         }
         if(!resolved){unknown=true;continue;}
         if(a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=p->cm4_output.transfer)continue;
-        int gamut=cm4_same_gamut(&a.target.primaries,&display)?3:0;
+        int gamut=cm4_same_gamut(&a.target.primaries,&display)?4:0;
+        if(!gamut && p->policy.lldv_edid_version &&
+           p->policy.lldv_trim_gamut>=DVBRIDGE_GAMUT_P3_D65 &&
+           p->policy.lldv_trim_gamut<=DVBRIDGE_GAMUT_BT2020 &&
+           cm4_same_gamut(&a.target.primaries,
+                         pl_raw_primaries_get(output_prim[p->policy.lldv_trim_gamut])))gamut=3;
         if(!gamut && p->policy.lldv_edid_version){
             if(cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)))gamut=2;
             else if(cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)))gamut=1;
