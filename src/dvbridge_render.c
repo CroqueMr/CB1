@@ -602,15 +602,16 @@ static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
         plan->reason=DVBRIDGE_CREATIVE_OK;
 }
 
-static void player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base_replaced)
+static bool player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base_replaced)
 {
     const unsigned l2=1u<<2;
-    if(!(plan->applied_levels&l2) || !base_replaced)return;
+    if(!(plan->applied_levels&l2) || !base_replaced)return false;
 
     /* The replacement skips L2 SOP. Only the saturation-gated colour pass remains. */
     plan->l2_coverage.applied &= plan->codes[4]!=2048 ? 0x18u : 0u;
     plan->l2_coverage.preserved=plan->l2_coverage.present&~plan->l2_coverage.applied;
     if(!plan->l2_coverage.applied)plan->applied_levels&=~l2;
+    return !plan->l2_coverage.applied;
 }
 
 static const uint64_t reference_detail_signature=0x4342314445540001ULL;
@@ -2258,13 +2259,14 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     if (r->ready && policy) {
         if(reference.detail_applied)player_led_detail_receipt(&creative);
-        if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
+        const bool l2_bypassed_by_profile=policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
             player_led_l2_receipt(&creative,reference.base_replaced);
         r->reconstructed_color = (struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
             .hdr={.prim=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),.min_luma=PL_COLOR_HDR_BLACK,.max_luma=nominal.hdr.max_luma}};
         r->policy_pending = (struct dvbridge_hdr10_policy_output){.policy=*policy,.nominal_target=nominal,
             .container=r->reconstructed_color,.hdr10=signal,.geometry=geometry,.creative=creative,
-            .fel_reconstructed=paired&&mapped.dovi.nlq_active};
+            .fel_reconstructed=paired&&mapped.dovi.nlq_active,
+            .l2_bypassed_by_profile=l2_bypassed_by_profile};
         r->policy_ready = true;
     }
     if(r->ready && direct)r->direct_output=true;

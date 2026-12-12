@@ -177,9 +177,11 @@ processing from quantization error; they do not establish Dolby equivalence.
 
 See [algorithms and metadata](ALGORITHMS.md) for the current equations.
 
-LLDV Reference – HDR10 Output uses raw L1 statistics, without folding L3. Missing
-or unusable L1 uses valid static source descriptors from the same frame. All-black
-L1 remains valid. Source metadata is immutable and structural/raw corruption
+On the HDR10 LLDV output, CMv4.0 scene mapping applies valid L3 offsets once.
+The CMv2.9 L2 compatibility path uses raw L1 statistics because its derived
+trims already account for the CMv4.0 offsets. Missing or unusable L1 falls
+back to valid static source descriptors from the same frame. All-black L1
+remains valid. Source metadata is immutable and structural/raw corruption
 remains invalid. This runtime is separate from the scalar/spatial reference.
 
 The Dolby [trim-controls guide](https://professionalsupport.dolby.com/s/article/The-Dolby-Vision-Trim-Controls)
