@@ -342,15 +342,24 @@ static void compatibility_gpu(pl_gpu gpu,bool colour)
         *av_dovi_get_ext(m,1)=wire_controls(&p.cm4_lower.controls,gamut?48:49);
         const struct dvbridge_identity id={1,control+1,1};
         assert(dvbridge_render_hdr10_policy_rgb(r,&p.policy,&id,&frame,m,bytes,0,0,
-            (struct dvbridge_geometry){W,H,0,0,W,H}));
+            (struct dvbridge_geometry){W,H,0,0,W,H,W,H}));
         const struct dvbridge_hdr10_policy_output *pending=dvbridge_render_policy_output(r);
         assert(pending && pending->creative.backend==DVBRIDGE_CREATIVE_CM4);
-        assert((pending->creative.applied_levels&(1u<<8)) && pending->creative.l8_coverage.applied==0xdf);
-        assert(pending->creative.l8_coverage.preserved==0x320);
+        const bool detail=control==6;
+        assert((pending->creative.applied_levels&(1u<<8)) &&
+               pending->creative.l8_coverage.applied==(detail?0xff:0xdf));
+        assert(pending->creative.l8_coverage.preserved==(detail?0x300:0x320));
         assert(!(pending->creative.applied_levels&(1u<<2)));
         reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,output);
         if(!control)memcpy(baseline,output,sizeof(baseline));
-        else if(control==6 || control==9 || control==10)
+        else if(detail){
+            const float cap=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,1000);
+            for(unsigned i=0;i<W*H;i++)for(unsigned c=0;c<3;c++){
+                const float v=output[4*i+c];
+                assert(isfinite(v) && v>=0 && v<=cap);
+                if(!baseline[4*i+c])assert(!v);
+            }
+        }else if(control==9 || control==10)
             assert(!memcmp(baseline,output,sizeof(baseline)));
         else if(colour || (control!=4 && control!=5))
             assert(memcmp(baseline,output,sizeof(baseline)));

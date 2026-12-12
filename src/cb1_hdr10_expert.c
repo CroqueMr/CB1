@@ -113,6 +113,15 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         .input_avg=analysis?p.creative.analysis[2]/4095.0f:0,
         .output_min=black_pq,
         .output_max=target_pq,.lut_size=nits(maximum)<=peak?4096:1024};
+    if(use_cm4_analysis && analysis && l1 && p.creative.l3_present &&
+       p.tone.function==&pl_tone_map_st2094_10){
+        const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
+        p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->l1.min_pq)/4095.0f;
+        if(p.shadow_offset){
+            p.shadow_only=!(p.creative.applied_levels&(1u<<3));
+            p.creative.applied_levels|=1u<<3;
+        }
+    }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;
     p.source.color.hdr.max_luma=l6?l6->l6.max_luminance:nits(color->source_max_pq);
     p.source.color.hdr.max_pq_y=p.source.color.hdr.avg_pq_y=0;

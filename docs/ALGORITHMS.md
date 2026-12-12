@@ -136,9 +136,13 @@ Disable the TV's additional dynamic tone mapping when using this player-led mapp
 
 ### Tone and creative controls
 
-The runtime resolves valid L1 maximum/average with applicable L3 offsets. L1
-minimum is validated/descriptive, not a display-black anchor. Missing/unusable L1 uses static
-descriptors from the same frame. Malformed or contradictory metadata is rejected.
+The runtime resolves valid L1 maximum/average with applicable L3 offsets.
+When compressing, a valid minimum L3 offset shifts the source sampling positions
+in the lowest quarter of the same PQ LUT. The warp is monotone, fixes the black
+and peak endpoints, fades out as compression vanishes and leaves the display's
+black floor fixed. The compatibility L2 uses unmodified scene statistics.
+Missing/unusable L1 uses static descriptors from the same frame.
+Malformed or contradictory metadata is rejected.
 
 The native ST2094-10 curve compresses when the scene exceeds `T`; otherwise native
 clip avoids inverse expansion. Both use the display-adapted range `PQ(B)..PQ(T)`.
@@ -167,9 +171,14 @@ exact gamut matches. The renderer evaluates that trim in its authored linear
 RGB basis, preserves excursions outside that basis, and returns to the display
 basis before output. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. SDR-only trims
-are ineligible for HDR targets. Spatial and secondary CM4 controls remain
-unexecuted. The independent `cb1-cm4-v1` scalar/spatial API is a separate
-numerical reference, not a licensed Dolby mapper.
+are ineligible for HDR targets. During compression, a signed L8 detail trim
+changes local highlight contrast on the finished film, before output coding
+and overlays. Its common RGB gain is limited by the nearest four pixels'
+per-channel range and the target peak. Exact zero, uniform areas and untrimmed
+frames keep the original response. An explicit replacement of the principal
+tone curve leaves these two native mapping adjustments inactive. These are CB1
+rendering policies; their pixel response has not been qualified against Dolby
+CM4. Secondary SDR trims and L2 spatial detail are not rendered by these routes.
 
 ### Output
 

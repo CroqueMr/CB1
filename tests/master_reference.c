@@ -759,7 +759,8 @@ static void fel_spatial(void)
     assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,&applied)==CB1_MASTER_READY);
     reference_read(g.gl->gpu,output,0,0,8,8,values);
     assert(fabsf(values[0]-1.25f*untrimmed)<1e-5f);
-    assert(applied.reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED && (applied.l8_coverage.preserved&32));
+    assert(applied.l8_coverage.preserved&32);
+    assert(!(applied.l8_coverage.applied&32));
     float reference[8*8*4];memcpy(reference,values,sizeof(reference));
     AVDOVIDmData *l8=av_dovi_get_ext(m,1);
     l8->l8.ms_weight=2048;

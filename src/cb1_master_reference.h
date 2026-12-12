@@ -30,6 +30,10 @@ bool cb1_master_reference_select_el(struct pl_cb1_dovi_reference *raw,
 enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
     const struct pl_frame *source,const void *metadata,size_t bytes,
     double pts,double el_pts,pl_tex target,const struct pl_hook *finish,const int active_rows[2], pl_buf host);
+enum cb1_master_status cb1_master_reconstruct_hooks(pl_renderer renderer,
+    const struct pl_frame *source,const void *metadata,size_t bytes,
+    double pts,double el_pts,pl_tex target,const struct pl_hook *const *hooks,
+    int num_hooks,const int active_rows[2],pl_buf host);
 /* Final normalized PQ after the regrade hook may use RGBA16 UNORM. */
 enum cb1_master_status cb1_master_reconstruct_regrade_filtered(pl_renderer renderer,
     const struct pl_frame *source,const void *metadata,size_t bytes,
