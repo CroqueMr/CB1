@@ -81,7 +81,7 @@ static bool metadata_statistics(const AVDynamicHDRPlus *m, struct hdr10plus_l1 *
         last_percentage = j;
         if (reserved && (i == 1 || i == 2))
             continue;
-        if (v > peak || (k > 1 && v < vs[k - 1]))
+        if ((peak > 0 && v > peak) || (k > 1 && v < vs[k - 1]))
             return false; /* percentiles that go down describe no distribution */
         ps[k] = j == 99 ? 0.9998 : j / 100.0;
         vs[k++] = v;
@@ -90,7 +90,11 @@ static bool metadata_statistics(const AVDynamicHDRPlus *m, struct hdr10plus_l1 *
         return false;
     vs[0] = vs[1];
     ps[k] = 1;
-    vs[k] = peak > vs[k - 1] ? peak : vs[k - 1];
+    /* ST 2094-40: all-zero MaxSCL means the peak was not calculated.
+     * Use the final real percentile as the representative peak and allow
+     * the unmeasured tail up to the source range when validating the mean. */
+    const double representative_peak = peak > 0 ? peak : vs[k - 1];
+    vs[k] = peak > 0 ? peak : 1.0;
     ++k;
 
     /* Reject contradictory distributions, independently of the PQ estimator.
@@ -113,7 +117,7 @@ static bool metadata_statistics(const AVDynamicHDRPlus *m, struct hdr10plus_l1 *
     double mean_pq = 0;
     for (unsigned i = 0; i + 1 < k; ++i)
         mean_pq += (ps[i + 1] - ps[i]) * (es[i] + es[i + 1]) / 2;
-    l1->max_measured = code12(pq_from_linear(peak));
+    l1->max_measured = code12(pq_from_linear(representative_peak));
     l1->avg_measured = code12(mean_pq);
     return true;
 }
@@ -205,8 +209,10 @@ enum cb1_hdr10plus_dovi_status cb1_hdr10plus_dovi_describe(
         if(metadata_statistics(source,&stats) && stats.max_measured){
             r.metadata=(struct cb1_l1l3){0,stats.max_measured,
                 stats.avg_measured>stats.max_measured?stats.max_measured:stats.avg_measured,2048,2048,2048};
-            r.source_fields=CB1_HDR10PLUS_DOVI_MAX|CB1_HDR10PLUS_DOVI_AVG;
+            r.source_fields=CB1_HDR10PLUS_DOVI_AVG;
             r.estimated_fields=CB1_HDR10PLUS_DOVI_MIN;
+            if(peak_code)r.source_fields|=CB1_HDR10PLUS_DOVI_MAX;
+            else r.estimated_fields|=CB1_HDR10PLUS_DOVI_MAX;
             *out=r;
             return CB1_HDR10PLUS_DOVI_OK;
         }
