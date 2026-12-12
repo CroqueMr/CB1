@@ -319,7 +319,7 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
     if (r->dynamic_pending && !pl_buf_poll(r->gpu,r->dynamic_peak,0)) {
         uint32_t bins[PL_CB1_DYNAMIC_BINS];
         memcpy(bins,r->dynamic_peak->data,sizeof(bins));
-        pl_cb1_update_scene_peak(&r->dynamic_scene,bins);
+        pl_cb1_update_scene_peak_with_speed(&r->dynamic_scene, bins, m->dynamic.adaptation_speed);
         r->dynamic_pending = false;
     }
     m->source_peak = r->dynamic_applied_peak = r->dynamic_scene.mapped_nits;
