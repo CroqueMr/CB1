@@ -35,6 +35,25 @@ struct dvbridge_sdr_profile {
     double peak_nits, gamma, black_nits; /* Custom only; presets have fixed values. */
     enum dvbridge_gamut gamut; /* Unset retains BT.709 for existing callers. */
 };
+/* Dolby EDID v1/v2 report RGB chromaticities in steps of 1/256.
+ * The rows are the rounded standard Display P3 and BT.2020 primaries. */
+static inline enum dvbridge_gamut dvbridge_lldv_trim_gamut(const double reported_xy[6])
+{
+    static const uint8_t rgb[][6] = {
+        {174, 82, 68, 177, 38, 15},
+        {181, 75, 44, 204, 34, 12},
+    };
+    static const enum dvbridge_gamut gamuts[] = {DVBRIDGE_GAMUT_P3_D65, DVBRIDGE_GAMUT_BT2020};
+
+    for (unsigned i = 0; i < sizeof(rgb) / sizeof(rgb[0]); ++i) {
+        bool matches = true;
+        for (unsigned j = 0; j < 6; ++j)
+            matches &= reported_xy[j] == rgb[i][j] / 256.0;
+        if (matches)
+            return gamuts[i];
+    }
+    return DVBRIDGE_GAMUT_UNSET;
+}
 bool dvbridge_sdr_target(const struct dvbridge_sdr_profile *profile,
     double *peak_nits, double *gamma, double *black_nits);
 enum dvbridge_adaptive_variant {
@@ -57,6 +76,7 @@ struct dvbridge_policy {
     /* Player-led only. RGB xy after EDID quantization correction, with D65. */
     uint64_t lldv_edid_generation;
     unsigned lldv_edid_version;
+    enum dvbridge_gamut lldv_trim_gamut; /* Exact standard match on the reported EDID grid. */
     double lldv_primaries[6];
 };
 /* Immutable original source -> display luminance in cd/m2. SDR source

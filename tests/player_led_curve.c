@@ -388,8 +388,61 @@ static void check_fel(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_fra
     av_free(saved);free_source(gpu,el);
 }
 
+static void check_lldv_edid_grid_trims(void)
+{
+    const double bt2020[]={181/256.0,75/256.0,44/256.0,204/256.0,34/256.0,12/256.0};
+    const double p3[]={174/256.0,82/256.0,68/256.0,177/256.0,38/256.0,15/256.0};
+    double near[6];
+    memcpy(near,bt2020,sizeof near);
+    near[0]=180/256.0;
+    assert(dvbridge_lldv_trim_gamut(near)==DVBRIDGE_GAMUT_UNSET);
+    assert(dvbridge_lldv_trim_gamut(p3)==DVBRIDGE_GAMUT_P3_D65);
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
+        .tv={1500,DVBRIDGE_PANEL_UNSET,DVBRIDGE_GAMUT_BT2020},.lldv_edid_generation=1,
+        .lldv_edid_version=2,.lldv_trim_gamut=dvbridge_lldv_trim_gamut(bt2020),
+        // The normal EDID path fits the quantized primaries to the carrier.
+        .lldv_primaries={.7070015986906508,.29293716108033696,.1710591397306369,
+                         .7960058260892722,.1328125,.046875}};
+    assert(policy.lldv_trim_gamut==DVBRIDGE_GAMUT_BT2020);
+
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    for(unsigned order=0;order<2;order++){
+        AVDOVIDmData *a=av_dovi_get_ext(m,1+order),*b=av_dovi_get_ext(m,2-order);
+        *a=player_led_l8(2304,2048);
+        a->l8.target_display_index=a->dvbridge_original_bytes[0]=37;
+        *b=player_led_l8(1792,2048);
+        b->l8.target_display_index=b->dvbridge_original_bytes[0]=38;
+        m->num_ext_blocks=3;
+        struct cb1_hdr10_expert_plan render;
+        struct dvbridge_cm4_coefficients coeff;
+        assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+        assert(render.creative.cm4_upper.present && render.creative.cm4_upper.target.display_index==38);
+
+        // A custom BT.2020 anchor must compete at the same rank as a preset.
+        AVDOVIDmData *custom=av_dovi_get_ext(m,3),*target=av_dovi_get_ext(m,4);
+        *custom=player_led_l8(2048,2048);
+        custom->l8.target_display_index=custom->dvbridge_original_bytes[0]=20;
+        *target=(AVDOVIDmData){.level=10,.l10={.target_display_index=20,.target_max_pq=3079,
+            .target_primary_index=2},.dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+            .dvbridge_original_bytes={20,0xc0,0x70,0,2}};
+        m->num_ext_blocks=5;
+        assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+        const struct dvbridge_creative_plan *plan=&render.creative;
+        assert(plan->cm4_lower.present && plan->cm4_lower.target.display_index==20);
+        assert(plan->cm4_upper.present && plan->cm4_upper.target.display_index==38);
+        assert(plan->cm4_weight>0 && plan->cm4_weight<1);
+
+        target->l10.target_primary_index=target->dvbridge_original_bytes[4]=0;
+        assert(cb1_player_led_prepare(&render,&coeff,&policy,m,bytes,false));
+        assert(!plan->cm4_lower.present && plan->cm4_upper.target.display_index==38);
+    }
+    av_free(m);
+}
+
 int main(int argc,char **argv)
 {
+    check_lldv_edid_grid_trims();
     struct reference_gpu gl=reference_gpu_create();
     pl_gpu gpu=gl.gl->gpu;
     struct dvbridge_renderer *renderer=dvbridge_renderer_create(gpu);
