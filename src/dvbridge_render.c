@@ -408,7 +408,7 @@ struct reference_hook {
     pl_shader scaled_shader;
     struct reference_resolve *quantize;
     bool called, failed;
-    bool expert, detail_applied;
+    bool expert, detail_applied, base_replaced;
     struct pl_tone_map_params expert_tone;
     float shadow_offset, detail, detail_area[4];
     float expert_shape[3];
@@ -602,6 +602,17 @@ static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
         plan->reason=DVBRIDGE_CREATIVE_OK;
 }
 
+static void player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base_replaced)
+{
+    const unsigned l2=1u<<2;
+    if(!(plan->applied_levels&l2) || !base_replaced)return;
+
+    /* The replacement skips L2 SOP. Only the saturation-gated colour pass remains. */
+    plan->l2_coverage.applied &= plan->codes[4]!=2048 ? 0x18u : 0u;
+    plan->l2_coverage.preserved=plan->l2_coverage.present&~plan->l2_coverage.applied;
+    if(!plan->l2_coverage.applied)plan->applied_levels&=~l2;
+}
+
 static const uint64_t reference_detail_signature=0x4342314445540001ULL;
 static const uint64_t player_led_detail_signature=0x4342314445540002ULL;
 
@@ -668,6 +679,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 authored.processing=NULL;
             }
             const bool replace = pl_cb1_hdr_mapping_active(authored.hdr_mapping);
+            h->base_replaced=replace;
             struct pl_color_map_args args = {
                 .src=h->creative_source,.dst=h->creative_target,.state=h->creative_state,
                 .prelinearized=p->color.transfer==PL_COLOR_TRC_LINEAR,
@@ -2246,6 +2258,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     if (r->ready && policy) {
         if(reference.detail_applied)player_led_detail_receipt(&creative);
+        if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
+            player_led_l2_receipt(&creative,reference.base_replaced);
         r->reconstructed_color = (struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
             .hdr={.prim=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),.min_luma=PL_COLOR_HDR_BLACK,.max_luma=nominal.hdr.max_luma}};
         r->policy_pending = (struct dvbridge_hdr10_policy_output){.policy=*policy,.nominal_target=nominal,
@@ -2906,6 +2920,8 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     if(status!=CB1_MASTER_READY)return status;
     if(!render.rendered || (render.detail && !render.detail_applied))return CB1_MASTER_FAILED;
     if(render.detail_applied)player_led_detail_receipt(&render.plan.creative);
+    player_led_l2_receipt(&render.plan.creative,
+        render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping));
     if(applied)*applied=render.plan.creative;
     if(rendered_rows){
         rendered_rows[0]=active_rows[0];

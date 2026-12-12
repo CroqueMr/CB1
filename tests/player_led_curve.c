@@ -516,6 +516,60 @@ static void check_lldv_reported_l10(void)
     av_free(m);
 }
 
+static struct dvbridge_creative_plan render_l2_receipt(struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,AVDOVIMetadata *metadata,
+    size_t bytes,pl_tex target,const struct dvbridge_curve_config *profile)
+{
+    struct dvbridge_creative_plan receipt;
+    if(policy->mode==DVBRIDGE_MODE_PLAYER_LED) {
+        assert(dvbridge_render_player_led_curve(renderer,policy,source,metadata,bytes,1,1,
+            target,&receipt,profile)==CB1_MASTER_READY);
+    } else {
+        const struct dvbridge_identity id={1,1,policy->revision};
+        const struct dvbridge_geometry g={8,8,0,0,8,8,8,8};
+        assert(dvbridge_render_hdr10_policy_rgb_curve(renderer,policy,&id,source,metadata,bytes,
+            1,1,g,profile));
+        receipt=dvbridge_render_policy_output(renderer)->creative;
+    }
+    return receipt;
+}
+
+static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvbridge_policy *base,
+    const struct pl_frame *source,AVDOVIMetadata *metadata,size_t bytes,pl_tex target)
+{
+    const struct dvbridge_curve_config filter={.revision=base->revision,.source_hdr=true,.output_hdr10=true,
+        .target_nits=1000,.sdr_white_nits=203,.num_points=3,.points={{0,0},{200,80},{10000,1000}}};
+    struct dvbridge_curve_config replacement=filter;
+    replacement.num_points=0;
+    replacement.hdr_mapping=(struct pl_cb1_hdr_mapping){.mode=PL_CB1_BASE_HDR,.target_peak=1000,
+        .compressor={.threshold_nits=150,.ratio=2,.knee_stops=1}};
+    AVDOVIMetadata *isolated=av_memdup(metadata,bytes);
+    assert(isolated);
+    *av_dovi_get_ext(isolated,0)=(AVDOVIDmData){.level=1,.l1={0,3696,2081}};
+    isolated->num_ext_blocks=2;
+    AVDOVIDmData *trim=av_dovi_get_ext(isolated,1);
+    *trim=(AVDOVIDmData){.level=2,.l2={.target_max_pq=3079,.trim_slope=2304,.trim_offset=2048,
+        .trim_power=2048,.trim_chroma_weight=2048,.trim_saturation_gain=2048,.ms_weight=-1}};
+    struct dvbridge_policy policy=*base;
+    for(unsigned native=0;native<2;native++) {
+        if(native) {
+            policy.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_generation=policy.lldv_edid_version=0;
+            memset(policy.lldv_primaries,0,sizeof(policy.lldv_primaries));
+        }
+        trim->l2.trim_saturation_gain=2048;
+        struct dvbridge_creative_plan receipt=render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
+        assert((receipt.applied_levels&(1u<<2)) && (receipt.l2_coverage.applied&7));
+        receipt=render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
+        assert(!(receipt.applied_levels&(1u<<2)) && receipt.l2_coverage.applied==0);
+        assert((receipt.l2_coverage.preserved&7)==7 && receipt.codes[0]!=2048);
+        trim->l2.trim_saturation_gain=2304;
+        receipt=render_l2_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
+        assert((receipt.applied_levels&(1u<<2)) && receipt.l2_coverage.applied==0x18);
+    }
+    av_free(isolated);
+}
+
 int main(int argc,char **argv)
 {
     check_lldv_reported_l10();
@@ -651,6 +705,7 @@ int main(int argc,char **argv)
     check_post_trim_gain(gpu,renderer,&source,&policy,meta,bytes,output,&curve);
     check_advanced_target(gpu,renderer,&policy,&source,meta,bytes,output,carrier);
     check_fel(gpu,renderer,&source,&policy,meta,bytes,output,&profile);
+    check_l2_receipt(renderer,&policy,&source,meta,bytes,output);
     if(argc==2 && !strcmp(argv[1],"host")){
         struct pl_frame fhd=source_frame(gpu,3840,2160,false);
         const pl_buf host=pl_buf_create(gpu,pl_buf_params(.size=(size_t)3840*2160*4*sizeof(float),
