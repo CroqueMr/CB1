@@ -51,6 +51,21 @@ static inline bool dvbridge_metadata_bounds(const void *metadata, size_t bytes)
 }
 #undef DVBRIDGE_META_ALIGN
 
+/* The caller validates the metadata storage before reading the level 6 block. */
+static inline float dvbridge_authored_mastering_peak(const AVDOVIMetadata *metadata)
+{
+    float peak=0;
+    for(int i=0;i<metadata->num_ext_blocks;i++) {
+        const AVDOVIDmData *block=av_dovi_get_ext(metadata,i);
+        if(block->level!=6)continue;
+        if(peak || !block->l6.max_luminance || block->l6.max_luminance>10000 ||
+           block->l6.min_luminance/10000.0>=block->l6.max_luminance)
+            return 0;
+        peak=block->l6.max_luminance;
+    }
+    return peak;
+}
+
 static inline bool dvbridge_dv_is_mel(const AVDOVIMetadata *metadata)
 {
     if (!metadata) return false;

@@ -37,7 +37,10 @@ bool dvbridge_curve_controls_validate(const struct dvbridge_curve_config *c)
         !pl_cb1_hdr_mapping_valid(c->hdr_mapping) ||
         (c->hdr_mapping.target_peak &&
          (c->hdr_mapping.target_peak > c->target_nits ||
-          (c->hdr_mapping.mode == PL_CB1_BASE_HDR && (c->source_hdr != c->output_hdr10 || c->conversion_preset)) ||
+          (c->hdr_mapping.mode == PL_CB1_BASE_HDR &&
+           c->conversion_preset != (c->source_hdr != c->output_hdr10)) ||
+          (c->hdr_mapping.mode == PL_CB1_BASE_HDR && c->conversion_preset &&
+           (!c->source_hdr || !c->hdr_mapping.compressor.ratio)) ||
           (c->hdr_mapping.mode == PL_CB1_BASE_IDENTITY &&
            (!c->conversion_preset || c->source_hdr == c->output_hdr10 ||
             (c->processing.quick.domain_nits && c->processing.quick.domain_nits < c->target_nits))) ||
@@ -47,7 +50,8 @@ bool dvbridge_curve_controls_validate(const struct dvbridge_curve_config *c)
           (pl_cb1_dynamic_mapping(c->hdr_mapping.mode) &&
            ((!c->source_hdr && c->output_hdr10) ||
             c->conversion_preset != (c->source_hdr != c->output_hdr10))) ||
-          (c->hdr_mapping.mode == PL_CB1_BASE_BT2446A &&
+          ((c->hdr_mapping.mode == PL_CB1_BASE_BT2446A ||
+            c->hdr_mapping.mode == PL_CB1_BASE_SDR_REFERENCE) &&
            (!c->conversion_preset || !c->source_hdr || c->output_hdr10)) ||
           c->compressor.ratio || c->num_points ||
           pl_cb1_processing_value(&c->processing, PL_CB1_TWEAK_MAPPING))) ||

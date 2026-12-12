@@ -109,7 +109,7 @@ def verify(root, dependency_roots=None, prefix=None):
                       'src/cb1_hdr10_spatial.c', 'src/cb1_hdr10_spatial.h',
                       'src/cb1_hdr10_temporal.c', 'src/cb1_hdr10_temporal.h',
                       'src/cb1_hdr10_ai.c', 'src/cb1_hdr10_ai.h', 'src/cb1_hdr10_grid.h',
-                      'src/cb1_hdr10_curve_surface.h'}:
+                      'src/cb1_hdr10_curve_surface.h', 'src/dvbridge_hevc_packet.h'}:
         raise ValueError('Unexpected owned source identity')
     expected = {name: record['sha256'] for name, record in origins['files'].items()}
     expected.update(owned)
