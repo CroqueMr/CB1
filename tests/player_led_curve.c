@@ -42,7 +42,10 @@ static void check_post_trim_gain(pl_gpu gpu,struct dvbridge_renderer *r,const st
     struct dvbridge_creative_plan original,adjusted;
     av_dovi_get_ext(meta,0)->l1.max_pq=3650;
     *av_dovi_get_ext(meta,1)=player_led_l3();
-    *av_dovi_get_ext(meta,2)=player_led_l8(3072,2048);
+    AVDOVIDmData *l8=av_dovi_get_ext(meta,2);
+    *l8=player_led_l8(3072,2048);
+    l8->l8.ms_weight=2048;
+    l8->dvbridge_original_bytes[8]=8;
     meta->num_ext_blocks=3;
     assert(dvbridge_render_player_led(r,policy,source,meta,bytes,1,NAN,output,&original)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,1,a);

@@ -79,12 +79,21 @@ static void player_led_plan(void)
         .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
         .dvbridge_original_bytes={0x81,0x08,0x00,0x80,0x00}};
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
-    assert(p.creative.analysis[0]==32 && !(p.creative.applied_levels&(1u<<3)));
+    assert(p.creative.analysis[0]==32 && (p.creative.applied_levels&(1u<<3)));
+    assert(p.tone.input_min==p.tone.output_min);
+    policy.tv.peak_nits=4000;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
+    assert(p.tone.function==&pl_tone_map_clip && !(p.creative.applied_levels&(1u<<3)));
+    policy.tv.peak_nits=1000;
     av_dovi_get_ext(m,2)->l3.min_pq_offset=2032;
     av_dovi_get_ext(m,2)->dvbridge_original_bytes[0]=0x7f;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
     assert(p.creative.analysis[0]==0 && p.creative.analysis[1]==3079 && p.creative.l1_present);
     assert(!(p.creative.applied_levels&(1u<<3)));
+    av_dovi_get_ext(m,0)->l1.min_pq=100;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
+    assert(p.creative.analysis[0]==68 && p.shadow_offset<0);
+    assert(p.creative.applied_levels&(1u<<3));
     av_dovi_get_ext(m,2)->level=0;
     *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,0,0}};
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
