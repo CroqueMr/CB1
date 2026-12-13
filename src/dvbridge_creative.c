@@ -173,6 +173,8 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         .transfer=PL_COLOR_TRC_PQ,.origin=DVBRIDGE_CM4_MANUAL};
     const struct pl_raw_primaries display=p->policy.lldv_edid_version ?
         cb1_display_primaries(&p->policy) : p->cm4_output.primaries;
+    const bool player_led_bt709=p->policy.mode==DVBRIDGE_MODE_HDR10_EXPERT &&
+        cm4_same_gamut(&display,pl_raw_primaries_get(PL_COLOR_PRIM_BT_709));
     const double *raw=p->policy.lldv_reported_primaries;
     const bool has_reported=p->policy.lldv_edid_version && raw[0]>0;
     const struct pl_raw_primaries reported={
@@ -199,6 +201,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         }
         if(!resolved){unknown=true;continue;}
         if(a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=p->cm4_output.transfer)continue;
+        if(player_led_bt709 && !cm4_same_gamut(&a.target.primaries,&display))continue;
         // A transport fit does not change the target that was declared by the display.
         int gamut=has_reported && cm4_same_gamut(&a.target.primaries,&reported)?5:
             cm4_same_gamut(&a.target.primaries,&display)?4:0;

@@ -516,6 +516,49 @@ static void check_lldv_reported_l10(void)
     av_free(m);
 }
 
+static void check_lldv_bt709_target(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    const double bt709[]={.640,.330,.300,.600,.150,.060};
+    const double bt2020[]={.708,.292,.170,.797,.131,.046};
+    struct dvbridge_policy native={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.lldv_edid_generation=1,
+        .lldv_edid_version=2,.lldv_trim_gamut=DVBRIDGE_GAMUT_BT709};
+    memcpy(native.lldv_primaries,bt709,sizeof(bt709));
+    memcpy(native.lldv_reported_primaries,bt709,sizeof(bt709));
+    struct dvbridge_policy hdr={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT709}};
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=2,.l2={.target_max_pq=3079,.trim_slope=3072,
+        .trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
+        .trim_saturation_gain=2048,.ms_weight=-1}};
+    *av_dovi_get_ext(m,2)=l8_target(48,1800);
+    *av_dovi_get_ext(m,3)=l8_target(49,2304);
+    *av_dovi_get_ext(m,4)=l8_target(1,2700); // SDR reference is not an HDR target.
+    *av_dovi_get_ext(m,5)=l8_target(20,2560);
+    *av_dovi_get_ext(m,6)=l10_xyz(20,bt709,.3127,.3290);
+    for (unsigned custom=0;custom<2;custom++) {
+        m->num_ext_blocks=custom?7:5;
+        for (unsigned route=0;route<2;route++) {
+            struct cb1_hdr10_expert_plan plan;
+            struct dvbridge_cm4_coefficients coeff;
+            assert(cb1_player_led_prepare(&plan,&coeff,route?&hdr:&native,m,bytes,false));
+            if (custom) {
+                assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
+                assert(plan.creative.cm4_upper.present && plan.creative.cm4_upper.target.display_index==20);
+            } else {
+                assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+                assert(!plan.creative.cm4_lower.present);
+            }
+        }
+        // A wide EDID report must not displace a narrower effective render target.
+        memcpy(native.lldv_reported_primaries,bt2020,sizeof(bt2020));
+        native.lldv_trim_gamut=DVBRIDGE_GAMUT_BT2020;
+    }
+    av_free(m);
+}
+
 static struct dvbridge_creative_plan render_creative_receipt(struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *policy,const struct pl_frame *source,AVDOVIMetadata *metadata,
     size_t bytes,pl_tex target,const struct dvbridge_curve_config *profile)
@@ -803,6 +846,7 @@ static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu
 int main(int argc,char **argv)
 {
     check_lldv_reported_l10();
+    check_lldv_bt709_target();
     check_lldv_edid_grid_trims();
     struct reference_gpu gl=reference_gpu_create();
     pl_gpu gpu=gl.gl->gpu;
