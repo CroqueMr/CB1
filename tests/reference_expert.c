@@ -38,6 +38,37 @@ static void final_target_precision(pl_gpu gpu, struct dvbridge_renderer *r,
             glIsTexture(pl_opengl_unwrap(gpu,saved.final_target,NULL,NULL,NULL)));
         pl_tex_destroy(gpu,&target);
     }
+    /* FP16 scanout can carry every 10-bit code, including limited white. */
+    pl_fmt half=pl_find_named_fmt(gpu,"rgba16f");
+    const struct dvbridge_geometry ramp={2,2,0,0,1024,2,1024,2};
+    pl_tex scanout=pl_tex_create(gpu,pl_tex_params(.w=1024,.h=2,.format=half,.renderable=true));
+    assert(scanout);
+    for(unsigned limited=0;limited<2;limited++) {
+        full.expert_output_bits=10;
+        full.expert_output_limited=limited;
+        unsigned offset=limited?64:0, span=limited?876:1023;
+        float rgba[1024][4];
+        for(unsigned i=0;i<=span;i++)
+            for(unsigned c=0;c<4;c++)
+                rgba[i][c]=c==3?1.0f:(float)i/span;
+        assert(dvbridge_render_hdr10_policy_rgb(r,policy,id,frame,metadata,bytes,0,0,ramp));
+        glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(gpu,dvbridge_render_texture(r),NULL,NULL,NULL));
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,span+1,1,GL_RGBA,GL_FLOAT,rgba);
+        assert(glGetError()==GL_NO_ERROR);
+        glBindTexture(GL_TEXTURE_2D,0);
+        assert(dvbridge_render_hdr10_policy_resolve(r,scanout,false,limited,10));
+        reference_read(gpu,scanout,0,0,span+1,1,&rgba[0][0]);
+        for(unsigned i=0;i<=span;i++)
+            for(unsigned c=0;c<3;c++)
+                assert(lroundf(rgba[i][c]*1023)==offset+i);
+        dvbridge_render_policy_cancel(r);
+        assert(dvbridge_render_hdr10_policy_direct(r,policy,id,frame,metadata,bytes,
+                                                   0,0,ramp,scanout,false,limited,10));
+        dvbridge_render_policy_cancel(r);
+    }
+    pl_tex_destroy(gpu,&scanout);
+    full.expert_output_bits=0;
+    full.expert_output_limited=false;
     const char *valid[]={"rgba16","rgba32f"};
     const unsigned bits[]={10,12,16};
     /* Independently hand-derived code values for PQ 0,.5,1,.25. */

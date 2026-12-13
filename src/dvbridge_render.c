@@ -3856,9 +3856,11 @@ static bool direct_target_valid_min(const struct dvbridge_renderer *r,pl_tex tar
        target->params.w<=0 || target->params.h<=0 || !target->params.renderable ||
        !target->params.format || target->params.format->num_components<3)return false;
     pl_fmt fmt=target->params.format;
+    /* Binary16 round-trips every normalized HDR10 code, but not 12-bit codes. */
+    const int float_depth = minimum == 10 && bits == 10 ? 16 : 32;
     for(int c=0;c<3;c++)
         if(!((fmt->type==PL_FMT_UNORM && fmt->component_depth[c]>=(int)bits) ||
-             (fmt->type==PL_FMT_FLOAT && fmt->component_depth[c]>=32)))return false;
+             (fmt->type==PL_FMT_FLOAT && fmt->component_depth[c]>=float_depth)))return false;
     return true;
 }
 
