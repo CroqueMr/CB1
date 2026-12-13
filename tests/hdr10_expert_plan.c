@@ -270,8 +270,56 @@ static void optional_l6_mastering_range(void)
     av_free(m);
 }
 
+static void l2_preserves_authored_endpoint(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    AVDOVIColorMetadata *color=av_dovi_get_color(m);
+    AVDOVIDmData *trim=av_dovi_get_ext(m,1);
+    m->num_ext_blocks=2;
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    const struct { double nits; unsigned pq; } targets[]={{600,2851},{1000,3079},{2000,3388},{4000,3696}};
+    for (unsigned route=0;route<2;route++) {
+        policy.mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+        for (unsigned t=0;t<sizeof(targets)/sizeof(targets[0]);t++) {
+            const unsigned pq=targets[t].pq;
+            *trim=(AVDOVIDmData){.level=2,.l2={.target_max_pq=pq,.trim_slope=3072,
+                .trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
+                .trim_saturation_gain=2048,.ms_weight=2990}};
+            color->source_max_pq=pq;
+            struct cb1_hdr10_expert_plan plan;
+            struct dvbridge_cm4_coefficients cm4;
+            policy.tv.peak_nits=targets[t].nits;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.codes[0]==3072);
+            assert(plan.creative.l2_detail.state==DVBRIDGE_DETAIL_NUMERIC);
+            assert(plan.creative.l2_detail.code==2990);
+
+            policy.tv.peak_nits=targets[t].nits*1.01;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.codes[0]==3072);
+            assert(plan.creative.l2_detail.state==DVBRIDGE_DETAIL_UNRESOLVED);
+            color->source_max_pq=pq-10;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.codes[0]==3072);
+            color->source_max_pq=pq+60;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.codes[0]>2048 && plan.creative.codes[0]<3072);
+
+            trim->l2.ms_weight=-1;
+            policy.tv.peak_nits=targets[t].nits;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.codes[0]==3072);
+            assert(plan.creative.l2_detail.state==DVBRIDGE_DETAIL_SENTINEL);
+        }
+    }
+    av_free(m);
+}
+
 int main(void)
 {
+    l2_preserves_authored_endpoint();
     optional_l6_mastering_range();
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
