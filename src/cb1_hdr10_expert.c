@@ -133,10 +133,8 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
        p.tone.function==&pl_tone_map_st2094_10){
         const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
         p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->l1.min_pq)/4095.0f;
-        if(p.shadow_offset){
-            p.shadow_only=!(p.creative.applied_levels&(1u<<3));
+        if(p.shadow_offset)
             p.creative.applied_levels|=1u<<3;
-        }
     }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;
     /* L6 may carry content light levels without a mastering range. */

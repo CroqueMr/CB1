@@ -15,7 +15,6 @@ struct cb1_hdr10_expert_plan {
     struct dvbridge_creative_plan creative;
     struct pl_tone_map_params tone;
     float tone_shape[3], shadow_offset, mid_contrast_bias;
-    bool shadow_only;
 };
 bool cb1_hdr10_expert_prepare(struct cb1_hdr10_expert_plan *out,
     const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired);
