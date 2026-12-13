@@ -55,13 +55,14 @@
       "pl_color_map_args.cb1_tone_map (Expert opt-in; PL_CB1_EXPERT_TONE_ABI; rebuild all consumers)",
       "pl_dovi_metadata.cb1_normalized_codes (explicit CB1 adapter; upstream integer code values remain the default)",
       "pl_opengl_create_with_gles_compute (explicit opt-in to core GLES compute; default constructor and parameters ABI unchanged)",
-      "CB1 scene peak and dynamic highlight compression (matched processing and renderer ABI)"
+      "CB1 scene peak and dynamic highlight compression (matched processing and renderer ABI)",
+      "pl_shader_color_map_cb1_expert_mid_contrast (shared PQ LUT; requires the LibreELEC Mid Contrast overlay)"
     ],
     "upstream_tag": "v7.387.0",
     "fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
     "integration_overlays": {
       "repository": "https://github.com/CroqueMr/libreelec-CB1",
-      "revision": "c024cf9891cf43a143423f5f1c3f0ed13a0b36bd",
+      "revision": "1acdb00ada2029d540ce507c9e8f74454e263e03",
       "directory": "packages/addons/addon-depends/multimedia-tools-depends/libplacebo",
       "patches": {
         "cb1-v2-r130.patch": "3d1677d5fc268f9f802e0f1411c55188853e8a85700bf9bff9805578f3bc07b4",
@@ -70,11 +71,13 @@
         "cb1-studio-dynamic-spline.patch": "52922ae87546b256e7366c022c4e83e38fcf5112205dcaf826d5964568eda69f",
         "cb1-dynamic-compression-shoulder.patch": "54058e7ff1aadb67972944468de9318d843b41fd0778576c1c421e7e953efcca",
         "cb1-lldv-source-black-offset.patch": "9de4797b2ec40a9dbb0e23519ae01d117768615191d7f1c91278fc10f0e10027",
+        "cb1-lldv-mid-contrast.patch": "132f36214c97ccc838fd97b02ba1266c4dc447b376698667457beeb1b9aecd24",
         "cb1-dynamic-adaptation-speed.patch": "3aeeb1fc40dfc8cf8d937bade9bc64d5c05329c255490c51c0e5b72f69ddba05",
         "cb1-studio-video-analyzer.patch": "1809135dcf1f91dd24784fdc4c309235fe37be07702f6b6e7c0722a10b110fc5",
         "cb1-st2094-fixed.patch": "8a4fb5d205cbb90b2376901ad7cdd9403c0f780d37225e1027bbeb4c9c44dada",
         "cb1-mastering-peak.patch": "c8d7a6a8df77a41ccc727cbce46fd0e5195bde0a5e9a066032b46448a397510e",
-        "cb1-fixed-sdr-gamut.patch": "df4ff242dcad50668c73222a21ff4e273e46b388c17f4f6710646676644e7150"
+        "cb1-fixed-sdr-gamut.patch": "df4ff242dcad50668c73222a21ff4e273e46b388c17f4f6710646676644e7150",
+        "cb1-dynamic-expansion.patch": "3191d301d2cb30007b4991bc4f05621a70246b4ec35c2f089560b76ceac75128"
       }
     }
   },
@@ -124,8 +127,8 @@
     "libplacebo/src/include/libplacebo/shaders.h": "bdc29cddb6545d09ce4b2c6602237cbb5d50c5ac2c1c55cecf9fa4794086bb60",
     "libplacebo/src/include/libplacebo/dispatch.h": "2208cbf66dc61069377d645309852319657be4b12fee6297315a2310ceb75d26",
     "libplacebo/src/renderer.c": "8a4190d670a8f4551ee2e403fecaebdfb5d92a554b1ad5c0588483d89324ce45",
-    "libplacebo/src/shaders/colorspace.c": "dc1fc2fb68fa65538497e84b236ffae42e50e7edcbe11530c55aaddf5fcf3cb1",
-    "libplacebo/src/include/libplacebo/shaders/colorspace.h": "34af811071cdfbc666756069706ff4ece623576686cd6386d6d2b6727af9efff",
+    "libplacebo/src/shaders/colorspace.c": "d33840ec71062bf003a7a48aa92d358150971867a3da7e2ab94395e7edfd1906",
+    "libplacebo/src/include/libplacebo/shaders/colorspace.h": "60f8cefe73f5e0c4073ee72764e7bdab6fbb676b11249d4e3851e6cae62765f2",
     "libplacebo/src/shaders/sampling.c": "1dcfcf4335cf98dbe2e0a1982cf1f367ed968d1867c883738cf240b434bd5300",
     "ffmpeg/libavcodec/itut35.c": "37147695cfb37df916a4a58859c496ca225b3602fdd483a0ea277564b7a39f02",
     "ffmpeg/libavcodec/itut35.h": "003f72cd64cf053996ff5b32adb05497f6feae627ba8f432c2258957ec60b3f8",
@@ -150,6 +153,6 @@
     "libplacebo/src/opengl/stubs.c": "56055d40d30105c567df4807eae6167e09274ed9af95ff3e5a0cc6de42b8bfec",
     "libplacebo/src/tests/test_gles_compute_optin.py": "01ef73269fa60fabd18e5e16cda4ad3d794b9011111d7f4b1ce118a39802452c",
     "libplacebo/src/meson.build": "e13fedcc871e53232d9c9719cf5c73f827bc7d6ca24be83b2ba0ac9cabd21ee9",
-    "libplacebo/src/include/libplacebo/cb1_processing.h": "210b8819a320e3986089cde1ba5fc018531ba7dde5e0a95b9d688ae581e523a2"
+    "libplacebo/src/include/libplacebo/cb1_processing.h": "784393ec7944d78ff0e8844c6e94134bdfe16cfdd8f6b582b679cde0e5dbcf4e"
   }
 }

@@ -31,17 +31,33 @@ int main(void)
         .sampleable=true,.renderable=true,.host_writable=true,.initial_data=pixels));assert(input);
     pl_tex output=pl_tex_create(gl->gpu,pl_tex_params(.w=N,.h=1,.format=format,
         .sampleable=true,.renderable=true));assert(output);
-    /* Derived independently from BT.2020 primaries and D65, not from the shader. */
-    const double weights[]={.2627002120112671,.6779980715188708,.0593017164698620};
-    const unsigned words[][2]={{2048,2048},{2300,2800},{1800,1600}};
+    /* Y coefficients derived independently from the target primaries and D65. */
+    const struct {
+        enum dvbridge_gamut gamut;
+        enum pl_color_primaries primaries;
+        double peak;
+        double weights[3];
+    } targets[] = {
+        {DVBRIDGE_GAMUT_BT2020, PL_COLOR_PRIM_BT_2020, 10000,
+            {.2627002120112671, .6779980715188708, .0593017164698620}},
+        {DVBRIDGE_GAMUT_P3_D65, PL_COLOR_PRIM_DISPLAY_P3, 669.529,
+            {.2289745640697488, .6917385218365064, .0792869140937450}},
+    };
+    const unsigned words[][2] = {
+        {0, 0}, {0, 2048}, {0, 4095},
+        {2048, 0}, {2048, 2048}, {2048, 4095},
+        {4095, 0}, {4095, 2048}, {4095, 4095},
+        {2300, 2800}, {1800, 1600},
+    };
     double maximum=0;
-    for(unsigned t=0;t<sizeof(words)/sizeof(*words);t++){
+    for (unsigned target = 0; target < sizeof(targets)/sizeof(*targets); ++target)
+    for (unsigned t = 0; t < sizeof(words)/sizeof(*words); ++t) {
         struct dvbridge_creative_plan plan={.policy={.mode=DVBRIDGE_MODE_HDR10_EXPERT,
-            .tv={10000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}},
+            .tv={targets[target].peak,DVBRIDGE_PANEL_OLED,targets[target].gamut}},
             .codes={2048,2048,2048,words[t][0],words[t][1]}};
         pl_shader shader=pl_dispatch_begin(dispatch);
         assert(pl_shader_sample_direct(shader,pl_sample_src(.tex=input)) &&
-            cb1_hdr10_expert_trim(shader,&plan,PL_COLOR_PRIM_BT_2020));
+            cb1_hdr10_expert_trim(shader,&plan,targets[target].primaries));
         assert(pl_dispatch_finish(dispatch,pl_dispatch_params(.shader=&shader,.target=output)));
         GLuint texture=pl_opengl_unwrap(gl->gpu,output,NULL,NULL,NULL),fbo;assert(texture);
         glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
@@ -50,21 +66,32 @@ int main(void)
         float actual[N][4];glReadPixels(0,0,N,1,GL_RGBA,GL_FLOAT,actual);assert(glGetError()==GL_NO_ERROR);
         glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);
         double chroma=words[t][0]/4096.0-.5,gain=words[t][1]/4096.0-.5;
-        for(unsigned i=0;i<N;i++){
-            double luma=0;for(unsigned c=0;c<3;c++)luma+=pixels[i][c]*weights[c];
-            for(unsigned c=0;c<3;c++){
-                double expected=pixels[i][c];
-                if(expected>0 && gain!=0)expected*=pow((1+chroma)*expected/luma,gain);
+        const double cap = targets[target].peak / 203.0;
+        for (unsigned i = 0; i < N; ++i) {
+            double luma = 0;
+            for (unsigned c = 0; c < 3; ++c)
+                luma += fmin(pixels[i][c], cap) * targets[target].weights[c];
+            for (unsigned c = 0; c < 3; ++c) {
+                /* ST 2094-10:2021 Annex B, equation (9), before output quantisation. */
+                double expected = fmin(pixels[i][c], cap);
+                if (expected > 0 && gain != 0)
+                    expected = fmin(expected * pow((1+chroma)*expected/luma, gain), cap);
                 assert(isfinite(actual[i][c]));
+                assert(actual[i][c] >= 0 && actual[i][c] <= cap);
+                if (gain == 0 && pixels[i][c] <= cap)
+                    assert(actual[i][c] == pixels[i][c]);
                 double error=fabs(actual[i][c]-expected);maximum=fmax(maximum,error);
                 if(error>2e-6*fmax(1,expected))
-                    fprintf(stderr,"Expert BT2020 luma: trim=%u pixel=%u channel=%u expected=%.9g actual=%.9g\n",t,i,c,expected,actual[i][c]);
+                    fprintf(stderr,"Expert gamut=%d trim=%u pixel=%u channel=%u expected=%.9g actual=%.9g\n",
+                            targets[target].gamut,t,i,c,expected,actual[i][c]);
                 assert(error<=2e-6*fmax(1,expected));
             }
+            if (pixels[i][0] == pixels[i][1] && pixels[i][1] == pixels[i][2])
+                assert(actual[i][0] == actual[i][1] && actual[i][1] == actual[i][2]);
             assert(actual[i][3]==1);
         }
     }
-    printf("PASS Expert BT2020 trim chroma: %u pixels, 3 controls, max linear error %.9g\n",N,maximum);
+    printf("PASS Expert BT.2020 and P3-D65 L2 chroma grid, max linear error %.9g\n",maximum);
     /* The native mapper may leave components outside the target RGB volume.
      * Its pre-chroma domain is independent of slope. Luma trims already ran
      * in the native tone LUT and must not run a second time in this helper. */

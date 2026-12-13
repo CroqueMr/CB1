@@ -418,7 +418,7 @@ struct reference_hook {
     bool called, failed;
     bool expert, detail_applied, base_replaced;
     struct pl_tone_map_params expert_tone;
-    float shadow_offset, detail, detail_area[4];
+    float shadow_offset, mid_contrast_bias, detail, detail_area[4];
     float expert_shape[3];
     const struct pl_cb1_luminance_curve *curve;
     pl_buf studio_peak;
@@ -434,7 +434,8 @@ static bool player_led_convert(pl_shader shader,const struct pl_raw_primaries *f
                                const struct pl_raw_primaries *to,const char *uniform);
 
 static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c,
-    const struct pl_raw_primaries *working,const struct pl_raw_primaries *authored)
+    const struct pl_raw_primaries *working,const struct pl_raw_primaries *authored,
+    bool colour_only)
 {
     if(!sh || !c || !isfinite(c->peak_nits) || c->peak_nits<=0 || c->peak_nits>10000 ||
        !(c->chroma_base>0) || !(c->saturation_gain>0) || !(c->mid_exponent>0))return false;
@@ -442,8 +443,8 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     float shape[4]={c->mid_exponent,c->clip_strength,log2(c->chroma_base),log2(c->saturation_gain)};
     int secondary_active=0;
     float luma[3],forward[9],inverse[9],residual[9],centres[6],gains[6],turns[6];
-    float flags[4]={c->sop[0]!=1 || c->sop[1]!=0 || c->sop[2]!=1,
-        c->mid_exponent!=1,c->clip_strength!=0,c->chroma_base!=1 || c->saturation_gain!=1};
+    float flags[4]={!colour_only && (c->sop[0]!=1 || c->sop[1]!=0 || c->sop[2]!=1),
+        !colour_only && c->mid_exponent!=1,!colour_only && c->clip_strength!=0,c->chroma_base!=1 || c->saturation_gain!=1};
     for(int i=0;i<3;i++){
         luma[i]=c->luma[i];
         for(int j=0;j<3;j++){
@@ -546,7 +547,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
 
 bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c)
 {
-    return creative_cm4_shader(sh,c,NULL,NULL);
+    return creative_cm4_shader(sh,c,NULL,NULL,false);
 }
 
 /* Use the mapped film texture for a local detail adjustment, before output
@@ -608,6 +609,22 @@ static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
     plan->l8_coverage.preserved&=~field;
     if(plan->reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED)
         plan->reason=DVBRIDGE_CREATIVE_OK;
+}
+
+static void player_led_l8_receipt(struct dvbridge_creative_plan *plan,
+                                  const struct dvbridge_cm4_coefficients *cm4, bool base_replaced)
+{
+    if (!base_replaced || !cm4 || plan->backend != DVBRIDGE_CREATIVE_CM4)
+        return;
+
+    const unsigned colour = (cm4->chroma_base != 1 ? 1u << 3 : 0) |
+                            (cm4->saturation_gain != 1 ? 1u << 4 : 0);
+    plan->l8_coverage.applied &= colour;
+    plan->l8_coverage.preserved = plan->l8_coverage.present & ~plan->l8_coverage.applied;
+    if (!plan->l8_coverage.applied)
+        plan->applied_levels &= ~(1u << 8);
+    if (plan->reason == DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED)
+        plan->reason = DVBRIDGE_CREATIVE_OK;
 }
 
 static bool player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base_replaced)
@@ -699,16 +716,12 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 memcpy(args.cb1_tone_shape,h->expert_shape,sizeof(args.cb1_tone_shape));
             const float *sample_area=h->detail ? h->detail_area : h->rect;
             pl_shader_cb1_sample_source_peak(p->sh,h->studio_peak,&args.src,args.prelinearized,sample_area);
-            pl_shader_color_map_cb1_expert(p->sh,&h->creative_mapper,&args,
-                authored.count || replace ? &authored : NULL,replace ? 0 : h->shadow_offset);
-            if(h->cm4){
-                if(h->expert_tone.output_min==0 && h->cm4->sop[1]>0)
-                    h->failed|=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
-                        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-                        .body="if(dvbridge_signal_black)color.rgb=vec3(0.0);\n"});
-                h->failed|=!creative_cm4_shader(p->sh,h->cm4,&h->creative_target.hdr.prim,
-                                                &h->creative_plan.cm4_output.primaries);
-            }
+            pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
+                authored.count || replace ? &authored : NULL, replace ? 0 : h->shadow_offset,
+                replace ? 0 : h->mid_contrast_bias);
+            if (h->cm4)
+                h->failed |= !creative_cm4_shader(p->sh, h->cm4, &h->creative_target.hdr.prim,
+                                                  &h->creative_plan.cm4_output.primaries, replace);
             h->failed|=!cb1_hdr10_expert_trim(p->sh,&h->creative_plan,h->creative_target.primaries);
             if(h->studio_peak)pl_shader_cb1_sample_peak(p->sh,h->studio_peak,
                 pl_raw_primaries_get(h->creative_target.primaries),sample_area);
@@ -721,7 +734,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             if (!h->failed && h->studio_peak && !h->detail)
                 pl_shader_cb1_sample_output_peak(p->sh,h->studio_peak,
                     pl_raw_primaries_get(h->creative_target.primaries),h->rect);
-            if(h->detail && h->expert_tone.output_min==0 && (!h->cm4 || h->cm4->sop[1]<=0)){
+            if(h->detail && h->expert_tone.output_min==0){
                 float adjusted_black[3]={0};
                 pl_cb1_processing_calibrate(processing,adjusted_black);
                 if(adjusted_black[0]<=0 && adjusted_black[1]<=0 && adjusted_black[2]<=0)
@@ -769,11 +782,11 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 "color.rgb=ev*enhanced_policy.x;}}\n"};
         h->failed = h->failed || !pl_shader_custom(p->sh,&enhance);
     }
-    /* Preserve zero at OLED black unless the authored CM4 offset lifts it. */
+    /* Preserve zero at OLED black unless a profile lifts it. */
     float calibrated_black[3]={0};
     if(h->curve)pl_cb1_processing_calibrate(h->curve->processing,calibrated_black);
     const bool lifts_black=calibrated_black[0]>0 || calibrated_black[1]>0 || calibrated_black[2]>0;
-    const int keep_black=!h->expert || (h->expert_tone.output_min==0 && (!h->cm4 || h->cm4->sop[1]<=0) && !lifts_black);
+    const int keep_black=!h->expert || (h->expert_tone.output_min==0 && !lifts_black);
     struct pl_shader_var vars[] = {
         {.var=pl_var_mat3("reference_bt2020"),.data=&h->to_bt2020,.dynamic=true},
         {.var=pl_var_vec4("reference_area"),.data=h->rect,.dynamic=true},
@@ -2337,6 +2350,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         params.cb1_hook_color_space=true;
         reference.expert=true;reference.expert_tone=expert.tone;
         reference.shadow_offset=expert.shadow_offset;
+        reference.mid_contrast_bias=expert.mid_contrast_bias;
         if(destination[0]==0 && destination[1]==0 && destination[2]==target_width && destination[3]==target_height &&
            !(curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))){
             reference.detail=player_led_detail_strength(&expert,&cm4);
@@ -2425,6 +2439,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     if (r->ready && policy) {
         if(reference.detail_applied)player_led_detail_receipt(&creative);
+        player_led_l8_receipt(&creative, reference.cm4, reference.base_replaced);
         const bool l2_bypassed_by_profile=policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
             player_led_l2_receipt(&creative,reference.base_replaced);
         r->reconstructed_color = (struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
@@ -2886,8 +2901,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const struct pl_cb1_processing *processing = render->curve ? render->curve->processing : NULL;
     float adjusted_black[3]={0};
     pl_cb1_processing_calibrate(processing,adjusted_black);
-    const bool lift_black=(plan->creative.backend==DVBRIDGE_CREATIVE_CM4 && render->cm4.sop[1]>0) ||
-        adjusted_black[0]>0 || adjusted_black[1]>0 || adjusted_black[2]>0;
+    const bool lift_black=adjusted_black[0]>0 || adjusted_black[1]>0 || adjusted_black[2]>0;
     /* Exact signal black only needs the mapper when a calibrated floor is set.
      * With an optional peak sample, defer the same exact-black return until
      * the reduction: black is a real zero-nit sample, not a missing value. */
@@ -2916,7 +2930,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
     } else {
         memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
-        pl_shader_color_map_cb1_expert(p->sh,&mapper,&args,NULL,plan->shadow_offset);
+        pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &mapper, &args, NULL,
+                                                  plan->shadow_offset, plan->mid_contrast_bias);
     }
     const struct pl_custom_shader zero={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
         .body="if(player_led_black)color.rgb=vec3(0.0);\n",
@@ -2928,7 +2943,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const struct pl_raw_primaries *target=&plan->target.hdr.prim;
     if(edid && !player_led_convert(p->sh,basis,target,"player_led_edid"))return (struct pl_hook_res){.failed=true};
     if(plan->creative.backend==DVBRIDGE_CREATIVE_CM4 &&
-       !creative_cm4_shader(p->sh,&render->cm4,target,&plan->creative.cm4_output.primaries))
+       !creative_cm4_shader(p->sh,&render->cm4,target,&plan->creative.cm4_output.primaries,replace))
         return (struct pl_hook_res){.failed=true};
     /* libplacebo's final plane swizzle clips to [0,1], even on float targets. */
     float relative=PL_COLOR_SDR_WHITE/plan->creative.policy.tv.peak_nits;
@@ -3124,8 +3139,9 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     if(status!=CB1_MASTER_READY)return status;
     if(!render.rendered || (render.detail && !render.detail_applied))return CB1_MASTER_FAILED;
     if(render.detail_applied)player_led_detail_receipt(&render.plan.creative);
-    player_led_l2_receipt(&render.plan.creative,
-        render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping));
+    const bool base_replaced = render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping);
+    player_led_l8_receipt(&render.plan.creative, &render.cm4, base_replaced);
+    player_led_l2_receipt(&render.plan.creative, base_replaced);
     if(applied)*applied=render.plan.creative;
     if(rendered_rows){
         rendered_rows[0]=active_rows[0];

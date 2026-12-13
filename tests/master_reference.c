@@ -661,10 +661,11 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
     assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,8,pixels);
     assert(pixels[0]==0);
-    *l8=player_led_l8(2048,2052);
+    const float neutral_mid = pixels[16];
+    *l8=player_led_l8(0,4095);
     assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,8,pixels);
-    assert(fabsf(pixels[0]-4.f/4096)<1e-6f);
+    assert(pixels[0]==0 && pixels[16]>neutral_mid);
     dvbridge_renderer_destroy(renderer);
     pl_tex_destroy(gpu,&source.planes[0].texture);
     pl_tex_destroy(gpu,&colored);
@@ -737,7 +738,7 @@ static void fel_spatial(void)
     }
     /* The same spatial FEL pixels must reach grading, with no second NLQ. */
     player_led_fixture_color(m);
-    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3079,1500}};
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3078,1500}};
     m->num_ext_blocks=1;
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
@@ -758,7 +759,7 @@ static void fel_spatial(void)
     struct dvbridge_creative_plan applied;
     assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,&applied)==CB1_MASTER_READY);
     reference_read(g.gl->gpu,output,0,0,8,8,values);
-    assert(fabsf(values[0]-1.25f*untrimmed)<1e-5f);
+    assert(values[0] > untrimmed && values[0] < 1.25f * untrimmed);
     assert(applied.l8_coverage.preserved&32);
     assert(!(applied.l8_coverage.applied&32));
     float reference[8*8*4];memcpy(reference,values,sizeof(reference));

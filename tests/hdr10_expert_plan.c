@@ -26,26 +26,40 @@ static void player_led_plan(void)
     assert(p.creative.analysis[1]==3015 && p.creative.analysis[2]==1564);
     assert(p.creative.applied_levels&(1u<<3));
     assert(fabs(p.tone.input_avg-1564.f/4095)<1e-7);
-    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && cm4.sop[0]==1.25);
-    assert(!p.tone_shape[0] && !p.creative.l2_coverage.applied);
+    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && cm4.sop[0]==1);
+    assert(p.tone_shape[0]==.5 && !p.creative.l2_coverage.applied);
     assert(p.creative.l8_coverage.applied==0xdf && p.creative.l8_coverage.preserved==0x320);
+    assert(p.mid_contrast_bias == 0 && cm4.mid_exponent == 1);
+    AVDOVIDmData *mid = av_dovi_get_ext(m, 3);
+    mid->l8.target_mid_contrast = 4095;
+    mid->dvbridge_original_bytes[10] = 255;
+    mid->dvbridge_original_bytes[11] = 248;
+    assert(cb1_player_led_prepare(&p, &cm4, &policy, m, bytes, false));
+    assert(p.mid_contrast_bias > .99f && p.mid_contrast_bias < 1 && cm4.mid_exponent == 1);
+    assert(p.tone_shape[0] == .5f && p.tone_shape[1] == 0 && p.tone_shape[2] == 0);
+    mid->l8.target_mid_contrast = 0;
+    mid->dvbridge_original_bytes[10] = 0;
+    mid->dvbridge_original_bytes[11] = 8;
+    assert(cb1_player_led_prepare(&p, &cm4, &policy, m, bytes, false));
+    assert(p.mid_contrast_bias == -.5f && cm4.mid_exponent == 1);
+    *mid = player_led_l8(3072, 2048);
     av_dovi_get_ext(m,3)->l8.target_display_index=av_dovi_get_ext(m,3)->dvbridge_original_bytes[0]=48;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
     /* Cross-gamut HDR trims evaluate in their authored basis. */
-    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && !p.tone_shape[0]);
+    assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && p.tone_shape[0]==.5);
     assert(p.creative.l8_coverage.applied==0xdf && !p.creative.l2_coverage.applied);
     assert(pl_raw_primaries_equal(&p.creative.cm4_output.primaries,
         pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)));
     *av_dovi_get_ext(m,4)=player_led_l8(1024,2048);
     m->num_ext_blocks=5;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
-    assert(cm4.sop[0]==.75 && p.creative.cm4_lower.target.display_index==49);
+    assert(p.tone_shape[0]==-.5 && cm4.sop[0]==1 && p.creative.cm4_lower.target.display_index==49);
     m->num_ext_blocks=4;
     AVDOVIDmData *l8=av_dovi_get_ext(m,3);
     l8->l8.target_display_index=l8->dvbridge_original_bytes[0]=49;
     policy.tv.gamut=DVBRIDGE_GAMUT_P3_D65;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
-    assert(cm4.sop[0]==1.25 && p.creative.cm4_lower.target.display_index==49);
+    assert(p.tone_shape[0]==.5 && cm4.sop[0]==1 && p.creative.cm4_lower.target.display_index==49);
     policy.tv.gamut=DVBRIDGE_GAMUT_BT709;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
     assert(!p.creative.l8_coverage.applied && p.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
@@ -68,7 +82,7 @@ static void player_led_plan(void)
         .expert_black_nits=.8,.lldv_edid_version=1,
         .lldv_primaries={.68,.31,.246,.703,.15,.052}};
     assert(cb1_player_led_prepare(&p,&cm4,&edid,m,bytes,false));
-    assert(fabs(p.target.hdr.prim.green.x-.246)<1e-6 && cm4.sop[0]==1.25);
+    assert(fabs(p.target.hdr.prim.green.x-.246)<1e-6 && p.tone_shape[0]==.5 && cm4.sop[0]==1);
     assert(p.creative.l8_coverage.applied && p.creative.cm4_output.primaries.red.x==
         pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)->red.x);
     assert(p.tone.output_min==pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,.8));

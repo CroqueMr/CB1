@@ -167,16 +167,23 @@ Both player-led routes use libplacebo’s relative colorimetric gamut mapping to
 preserve separation of bright saturated patches. Compatible HDR L8 pointwise
 controls supersede L2. A matching HDR gamut takes priority. A manual P3-D65
 or BT.2020 target can use a PQ trim authored for the other wide gamut when no
-exact gamut matches. The renderer evaluates that trim in its authored linear
-RGB basis, preserves excursions outside that basis, and returns to the display
-basis before output. Compatibility L2 uses
+exact gamut matches. Lift, Gain and Gamma shape the existing PQ tone LUT.
+CB1 reads the paired slope and offset as white gain and lift. Mid Contrast
+then changes the slope in that PQ LUT around the midpoint of the display's
+linear luminance range, expressed in PQ. The effect tapers towards black
+and peak. Both endpoints and the anchor stay fixed, and the LUT stays
+increasing when Mid Contrast and the primary trims are combined. The remaining
+pointwise controls operate in the authored linear RGB basis. The renderer preserves excursions outside that
+basis and returns to the display basis before output. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. SDR-only trims
 are ineligible for HDR targets. During compression, a signed L8 detail trim
 changes local highlight contrast on the finished film, before output coding
 and overlays. Its common RGB gain is limited by the nearest four pixels'
 per-channel range and the target peak. Exact zero, uniform areas and untrimmed
 frames keep the original response. An explicit replacement of the principal
-tone curve leaves these two native mapping adjustments inactive. These are CB1
+tone curve leaves the native L3 floor and L8 tone controls inactive, including
+Tone Detail, Mid Contrast and Highlight Clipping. L8 Chroma Weight and
+Saturation Gain can still affect the mapped colours. These are CB1
 rendering policies; their pixel response has not been qualified against Dolby
 CM4. Secondary SDR trims and L2 spatial detail are not rendered by these routes.
 

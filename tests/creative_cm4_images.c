@@ -277,8 +277,10 @@ static void cross_gamut_gpu(pl_gpu gpu,bool reverse)
     assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));
     reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,output);
     assert(!memcmp(neutral,output,sizeof(neutral)));
-    trim=test_plan(reverse?0:11,reverse);
-    if(reverse)trim.cm4_lower.controls.primary[0]=2049;
+    /* This oracle isolates the authored-gamut chroma stage. The primary tone
+     * trims are exercised independently through the shared PQ LUT. */
+    trim=test_plan(reverse?0:5,reverse);
+    if(reverse)trim.cm4_lower.controls.primary[4]=2052;
     *l8=wire_controls(&trim.cm4_lower.controls,target);
     ++id.picture;
     assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));
