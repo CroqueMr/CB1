@@ -622,7 +622,11 @@ static void check_l8_detail_position(struct dvbridge_renderer *renderer, pl_gpu 
                             assert(bar[4*x+c]==0);
                 }
             }
-            assert(memcmp(rows[placed][0],rows[placed][1],sizeof(rows[placed][0])));
+            float delta=0;
+            for (unsigned x=0;x<64;x++)
+                for (unsigned c=0;c<3;c++)
+                    delta=fmaxf(delta,fabsf(rows[placed][0][4*x+c]-rows[placed][1][4*x+c]));
+            assert(delta>2.0f/65535.0f);
         }
         for (unsigned detail=0;detail<2;detail++)
             for (unsigned x=0;x<64;x++)
