@@ -578,6 +578,65 @@ static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvb
     av_free(isolated);
 }
 
+static void check_l8_detail_position(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                                     const struct dvbridge_policy *base)
+{
+    size_t bytes;
+    AVDOVIMetadata *metadata=expert_fixture(&bytes,false);
+    av_dovi_get_header(metadata)->bl_video_full_range_flag=1;
+    *av_dovi_get_ext(metadata,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
+    AVDOVIDmData *trim=av_dovi_get_ext(metadata,1);
+    metadata->num_ext_blocks=2;
+    struct pl_frame source=source_frame(gpu,64,48,false);
+    const struct dvbridge_policy policy={.revision=base->revision,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    const struct dvbridge_geometry placements[]={
+        {64,48,0,0,64,48,64,48},
+        {64,48,6,4,64,48,80,64},
+    };
+    float rows[2][2][64*4];
+    for (unsigned l5=0;l5<2;l5++) {
+        metadata->num_ext_blocks=2+l5;
+        if (l5)
+            *av_dovi_get_ext(metadata,2)=(AVDOVIDmData){.level=5,.l5={
+                .left_offset=9,.right_offset=5,.top_offset=2,.bottom_offset=5}};
+        for (unsigned placed=0;placed<2;placed++) {
+            const struct dvbridge_geometry g=placements[placed];
+            for (unsigned detail=0;detail<2;detail++) {
+                *trim=player_led_l8(2048,2048);
+                if (!detail) {
+                    trim->l8.ms_weight=2048;
+                    trim->dvbridge_original_bytes[8]=8;
+                }
+                const struct dvbridge_identity id={1,1+4*l5+2*placed+detail,base->revision};
+                assert(dvbridge_render_hdr10_policy_rgb(renderer,&policy,&id,&source,metadata,bytes,1,1,g));
+                const struct dvbridge_creative_plan *plan=&dvbridge_render_policy_output(renderer)->creative;
+                assert((bool)(plan->l8_coverage.applied & (1u<<5)) == (bool)detail);
+                pl_tex output=dvbridge_render_texture(renderer);
+                reference_read(gpu,output,g.x,g.y+(l5?2:0),64,1,rows[placed][detail]);
+                if (placed) {
+                    float bar[64*4];
+                    reference_read(gpu,output,g.x,g.y-1,64,1,bar);
+                    for (unsigned x=0;x<64;x++)
+                        for (unsigned c=0;c<3;c++)
+                            assert(bar[4*x+c]==0);
+                }
+            }
+            float delta=0;
+            for (unsigned x=0;x<64;x++)
+                for (unsigned c=0;c<3;c++)
+                    delta=fmaxf(delta,fabsf(rows[placed][0][4*x+c]-rows[placed][1][4*x+c]));
+            assert(delta>2.0f/65535.0f);
+        }
+        for (unsigned detail=0;detail<2;detail++)
+            for (unsigned x=0;x<64;x++)
+                for (unsigned c=0;c<3;c++)
+                    assert(fabsf(rows[0][detail][4*x+c]-rows[1][detail][4*x+c])<=2.0f/65535.0f);
+    }
+    free_source(gpu,source);
+    av_free(metadata);
+}
+
 static void check_l8_lift(struct dvbridge_renderer *renderer, pl_gpu gpu,
                           const struct dvbridge_policy *base, const struct pl_frame *source,
                           const AVDOVIMetadata *metadata, size_t bytes, pl_tex target)
@@ -766,6 +825,7 @@ int main(int argc,char **argv)
     const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
+    check_l8_detail_position(renderer,gpu,&policy);
     check_l8_lift(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_mid_contrast(renderer, gpu, &policy, &source, meta, bytes, output);
     const struct dvbridge_curve_config curve={.revision=1,.source_hdr=true,.output_hdr10=true,
