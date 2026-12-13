@@ -611,10 +611,13 @@ static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
         plan->reason=DVBRIDGE_CREATIVE_OK;
 }
 
-static void player_led_l8_receipt(struct dvbridge_creative_plan *plan,
-                                  const struct dvbridge_cm4_coefficients *cm4, bool base_replaced)
+static void player_led_profile_receipt(struct dvbridge_creative_plan *plan,
+                                       const struct dvbridge_cm4_coefficients *cm4, bool base_replaced)
 {
-    if (!base_replaced || !cm4 || plan->backend != DVBRIDGE_CREATIVE_CM4)
+    if (!base_replaced)
+        return;
+    plan->applied_levels &= ~(1u << 3);
+    if (!cm4 || plan->backend != DVBRIDGE_CREATIVE_CM4)
         return;
 
     const unsigned colour = (cm4->chroma_base != 1 ? 1u << 3 : 0) |
@@ -2361,8 +2364,6 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         reference.studio_peak=r->studio_peak;
         memcpy(reference.expert_shape,expert.tone_shape,sizeof(reference.expert_shape));
         reference.expert_pq_cap=cb1_hdr10_expert_ceiling(policy);
-        if(expert.shadow_only && curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))
-            creative.applied_levels&=~(1u<<3);
         reference.creative_plan=creative;
         if(creative.backend==DVBRIDGE_CREATIVE_CM4)reference.cm4=&cm4;
         reference.creative_source=mapped.color;reference.creative_target=nominal;
@@ -2440,7 +2441,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     if (r->ready && policy) {
         if(reference.detail_applied)player_led_detail_receipt(&creative);
-        player_led_l8_receipt(&creative, reference.cm4, reference.base_replaced);
+        player_led_profile_receipt(&creative, reference.cm4, reference.base_replaced);
         const bool l2_bypassed_by_profile=policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
             player_led_l2_receipt(&creative,reference.base_replaced);
         r->reconstructed_color = (struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
@@ -3088,8 +3089,6 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
         active_rows[0]=bounded?(int)fminf(active_rows[0],gui->rect[1]):0;
         active_rows[1]=bounded?(int)fmaxf(active_rows[1],gui->rect[3]):h;
     }
-    if(render.plan.shadow_only && render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping))
-        render.plan.creative.applied_levels&=~(1u<<3);
     int count=render.detail?2:1;
     const bool full_gui=gui && !host;
     const int *prune=full_gui || render.detail?NULL:active_rows;
@@ -3141,7 +3140,7 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     if(!render.rendered || (render.detail && !render.detail_applied))return CB1_MASTER_FAILED;
     if(render.detail_applied)player_led_detail_receipt(&render.plan.creative);
     const bool base_replaced = render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping);
-    player_led_l8_receipt(&render.plan.creative, &render.cm4, base_replaced);
+    player_led_profile_receipt(&render.plan.creative, &render.cm4, base_replaced);
     player_led_l2_receipt(&render.plan.creative, base_replaced);
     if(applied)*applied=render.plan.creative;
     if(rendered_rows){

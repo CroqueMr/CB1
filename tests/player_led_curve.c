@@ -577,6 +577,41 @@ static struct dvbridge_creative_plan render_creative_receipt(struct dvbridge_ren
     return receipt;
 }
 
+static void check_l3_receipt(struct dvbridge_renderer *renderer,const struct dvbridge_policy *base,
+    const struct pl_frame *source,const AVDOVIMetadata *metadata,size_t bytes,pl_tex target)
+{
+    AVDOVIMetadata *m=av_memdup(metadata,bytes);
+    assert(m);
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3696,2081}};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=3,.l3={2048,2048,2112},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+        .dvbridge_original_bytes={0x80,0x08,0x00,0x84,0x00}};
+    m->num_ext_blocks=2;
+    const struct dvbridge_curve_config filter={.revision=base->revision,.source_hdr=true,.output_hdr10=true,
+        .target_nits=1000,.sdr_white_nits=203,.num_points=3,.points={{0,0},{200,80},{10000,1000}}};
+    struct dvbridge_curve_config replacement=filter;
+    replacement.num_points=0;
+    replacement.hdr_mapping=(struct pl_cb1_hdr_mapping){.mode=PL_CB1_BASE_HDR,.target_peak=1000,
+        .compressor={.threshold_nits=150,.ratio=2,.knee_stops=1}};
+    struct dvbridge_policy policy=*base;
+    const unsigned l3=1u<<3;
+    for (unsigned route=0;route<2;route++) {
+        if (route) {
+            policy.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_generation=policy.lldv_edid_version=0;
+            memset(policy.lldv_primaries,0,sizeof(policy.lldv_primaries));
+        }
+        struct dvbridge_creative_plan receipt=render_creative_receipt(renderer,&policy,source,m,bytes,target,NULL);
+        assert(receipt.applied_levels & l3);
+        receipt=render_creative_receipt(renderer,&policy,source,m,bytes,target,&filter);
+        assert(receipt.applied_levels & l3);
+        receipt=render_creative_receipt(renderer,&policy,source,m,bytes,target,&replacement);
+        assert(!(receipt.applied_levels & l3));
+        assert((receipt.preserved_levels & l3) && receipt.analysis[2]==2209);
+    }
+    av_free(m);
+}
+
 static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvbridge_policy *base,
     const struct pl_frame *source,AVDOVIMetadata *metadata,size_t bytes,pl_tex target)
 {
@@ -982,6 +1017,7 @@ int main(int argc,char **argv)
     check_post_trim_gain(gpu,renderer,&source,&policy,meta,bytes,output,&curve);
     check_advanced_target(gpu,renderer,&policy,&source,meta,bytes,output,carrier);
     check_fel(gpu,renderer,&source,&policy,meta,bytes,output,&profile);
+    check_l3_receipt(renderer,&policy,&source,meta,bytes,output);
     check_l2_receipt(renderer,&policy,&source,meta,bytes,output);
     if(argc==2 && !strcmp(argv[1],"host")){
         struct pl_frame fhd=source_frame(gpu,3840,2160,false);
