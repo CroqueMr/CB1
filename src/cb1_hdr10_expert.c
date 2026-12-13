@@ -96,7 +96,21 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
            (p.creative.analysis[1]!=l1->l1.max_pq || p.creative.analysis[2]!=l1->l1.avg_pq))
             p.creative.applied_levels|=1u<<3;
     }
-    for(unsigned i=0;i<3;i++)p.tone_shape[i]=(p.creative.codes[i]-2048)/2048;
+    if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
+        /* Lift changes slope and offset together. Read their sum as white gain.
+         * Shape the existing PQ LUT instead of shifting each linear channel. */
+        const double lift = cm4->sop[1];
+        p.tone_shape[0] = fmax(-1, fmin(1, 2 * (cm4->sop[0] - 1 + lift)));
+        p.tone_shape[1] = 2 * lift;
+        p.tone_shape[2] = 2 * (cm4->sop[2] - 1);
+        cm4->sop[0] = cm4->sop[2] = 1;
+        cm4->sop[1] = 0;
+        p.mid_contrast_bias = cm4->mid_exponent - 1;
+        cm4->mid_exponent = 1;
+    } else {
+        for (unsigned i = 0; i < 3; i++)
+            p.tone_shape[i] = (p.creative.codes[i] - 2048) / 2048;
+    }
     if(!analysis)p.creative.reason=l1?DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1:DVBRIDGE_CREATIVE_STATIC_MISSING_L1;
     else if(p.creative.reason==DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1 ||
             p.creative.reason==DVBRIDGE_CREATIVE_STATIC_MISSING_L1)
