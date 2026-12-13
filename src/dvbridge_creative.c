@@ -668,7 +668,7 @@ static bool fit_anchor(struct trim_fit *f,const struct dvbridge_creative_plan *p
 }
 
 static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_plan *out,
-    const void *metadata,size_t bytes,const struct dvbridge_policy *policy,bool floor_l3_minimum)
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy,bool display_curve)
 {
     if(!out)return DVBRIDGE_CREATIVE_INVALID;
     *out=(struct dvbridge_creative_plan){.status=DVBRIDGE_CREATIVE_INVALID};
@@ -683,6 +683,9 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     if(c->source_min_pq>=c->source_max_pq || c->source_max_pq>4095)return out->status;
     p.master_pq=c->source_max_pq;
     const AVDOVIDmData *l1=NULL,*l3=NULL,*l9=NULL,*lower=NULL,*upper=NULL;
+    const bool player_led=display_curve && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT;
+    const int target_code=player_led ? lround(p.target_pq) : -1;
+    const AVDOVIDmData *exact=NULL;
     double low[5],high[5];bool spatial=false;
     for(int i=0;i<5;i++)p.codes[i]=2048;
     for(int i=0;i<m->num_ext_blocks;i++){
@@ -712,6 +715,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             if(prior->level==2 && prior->l2.target_max_pq==e->l2.target_max_pq)return out->status;
         }
         spatial|=e->l2.ms_weight!=-1;
+        if(e->l2.target_max_pq==target_code)exact=e;
         if(e->l2.target_max_pq<=p.target_pq && (!lower || e->l2.target_max_pq>lower->l2.target_max_pq))lower=e;
         if(e->l2.target_max_pq>=p.target_pq && (!upper || e->l2.target_max_pq<upper->l2.target_max_pq))upper=e;
     }
@@ -756,7 +760,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         if(l3){effective[0]+=((int)l3->l3.min_pq_offset-2048)*(4095.0/2048.0);
             effective[1]+=((int)l3->l3.max_pq_offset-2048)*(4095.0/2048.0);
             effective[2]+=((int)l3->l3.avg_pq_offset-2048)*(4095.0/2048.0);}
-        if(floor_l3_minimum && effective[0]<0)effective[0]=0;
+        if(display_curve && effective[0]<0)effective[0]=0;
         bool invalid=effective[0]<0 || effective[0]>effective[2] || effective[2]>effective[1] || effective[1]>4095;
         if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
             invalid|=l1->l1.min_pq>l1->l1.avg_pq || l1->l1.avg_pq>l1->l1.max_pq || l1->l1.max_pq>4095;
@@ -771,7 +775,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         p.l3_present=l3!=NULL;
     }
     if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
-        l2_detail_resolve(&p,lower,upper);
+        l2_detail_resolve(&p,exact ? exact : lower,exact ? exact : upper);
         spatial=p.l2_detail.state==DVBRIDGE_DETAIL_NUMERIC ||
             p.l2_detail.state==DVBRIDGE_DETAIL_UNRESOLVED;
     }
@@ -781,7 +785,11 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         controls(low,lower);
         double q1=lower->l2.target_max_pq,q2;
         if(upper){controls(high,upper);q2=upper->l2.target_max_pq;}
-        else {for(int j=0;j<5;j++)high[j]=2048;q2=p.master_pq;}
+        else {
+            // An authored endpoint at or above the master leaves no neutral segment.
+            for(int j=0;j<5;j++)high[j]=player_led && p.master_pq<=q1 ? low[j] : 2048;
+            q2=p.master_pq;
+        }
         cb1_trim_blend(p.codes,low,high,5,cb1_trim_weight(p.target_pq,q1,q2));
     }
     p.backend=p.anchor_present?(p.cm4?DVBRIDGE_CREATIVE_CM29_COMPATIBILITY:DVBRIDGE_CREATIVE_CM29):DVBRIDGE_CREATIVE_NONE;
