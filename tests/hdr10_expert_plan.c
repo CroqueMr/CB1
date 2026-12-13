@@ -308,11 +308,32 @@ static void l2_preserves_authored_endpoint(void)
             assert(plan.creative.codes[0]>2048 && plan.creative.codes[0]<3072);
 
             trim->l2.ms_weight=-1;
+            color->source_max_pq=pq;
             policy.tv.peak_nits=targets[t].nits;
             assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
             assert(plan.creative.codes[0]==3072);
             assert(plan.creative.l2_detail.state==DVBRIDGE_DETAIL_SENTINEL);
         }
+
+        // Two adjacent authored targets still interpolate with continuous weights.
+        policy.tv.peak_nits=600;
+        color->source_max_pq=3079;
+        trim->l2.target_max_pq=2851;
+        trim->l2.ms_weight=2990;
+        AVDOVIDmData *upper=av_dovi_get_ext(m,2);
+        *upper=*trim;
+        upper->l2.target_max_pq=2852;
+        upper->l2.trim_slope=1536;
+        m->num_ext_blocks=3;
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.target_pq>2851 && plan.creative.target_pq<2852);
+        const double expected=3072+(1536-3072)*(plan.creative.target_pq-2851);
+        assert(fabs(plan.creative.codes[0]-expected)<1e-6);
+        assert(plan.creative.l2_detail.state==DVBRIDGE_DETAIL_NUMERIC);
+        assert(plan.creative.l2_detail.num_anchors==1);
+        m->num_ext_blocks=2;
     }
     av_free(m);
 }

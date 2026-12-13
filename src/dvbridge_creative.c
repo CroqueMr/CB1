@@ -774,9 +774,8 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         p.l1_present=policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT || p.analysis[1]>0;
         p.l3_present=l3!=NULL;
     }
-    if(exact)lower=upper=exact;
     if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
-        l2_detail_resolve(&p,lower,upper);
+        l2_detail_resolve(&p,exact ? exact : lower,exact ? exact : upper);
         spatial=p.l2_detail.state==DVBRIDGE_DETAIL_NUMERIC ||
             p.l2_detail.state==DVBRIDGE_DETAIL_UNRESOLVED;
     }
