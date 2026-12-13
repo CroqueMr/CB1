@@ -2351,10 +2351,11 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         reference.expert=true;reference.expert_tone=expert.tone;
         reference.shadow_offset=expert.shadow_offset;
         reference.mid_contrast_bias=expert.mid_contrast_bias;
-        if(destination[0]==0 && destination[1]==0 && destination[2]==target_width && destination[3]==target_height &&
-           !(curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))){
+        if(!(curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))){
             reference.detail=player_led_detail_strength(&expert,&cm4);
-            memcpy(reference.detail_area,policy_area,sizeof(reference.detail_area));
+            // The scaled hook sees the video-local texture before placement.
+            for(unsigned i=0;i<4;i++)
+                reference.detail_area[i]=policy_area[i]-destination[i%2];
         }
         reference.curve=curve;
         reference.studio_peak=r->studio_peak;
