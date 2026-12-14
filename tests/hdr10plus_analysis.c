@@ -115,7 +115,7 @@ static void uniform_pq(pl_gpu gpu,struct cb1_hdr10plus_analysis *ctx)
 
 static void reconstructed(struct reference_gpu *gpu,struct cb1_hdr10plus_analysis *analysis)
 {
-    enum {W=32,H=32};
+    enum {W=128,H=128};
     float input[W*H*4],residual[W*H*4],before[W*H*4],after[W*H*4];
     for(unsigned i=0;i<W*H;i++)for(unsigned c=0;c<4;c++){
         input[4*i+c]=c==3?1:.4f+.01f*c;
@@ -221,6 +221,23 @@ static void reconstructed(struct reference_gpu *gpu,struct cb1_hdr10plus_analysi
         rgb=dvbridge_render_texture(r);assert(rgb);
         reference_read(gpu->gl->gpu,rgb,0,0,W,H,after);
         assert(!memcmp(before,after,sizeof before));
+        if (!mode) {
+            profile.processing=(struct pl_cb1_processing){0};
+            profile.hdr_mapping=(struct pl_cb1_hdr_mapping){
+                .mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=600,
+                .expansion_start=.1f,.dynamic={.strength=1,.fallback_peak=1000,
+                    .adaptation_speed=1,.limit_highlights=true}};
+            float scene=0,master=0,average=0;
+            for (unsigned frame_id=1;frame_id<=5;frame_id++) {
+                assert(dvbridge_render_hdr10plus_probe(r,&frame,m,bytes,frame_id,frame_id,geometry));
+                assert(dvbridge_render_hdr10plus_rgb_curve(r,&frame,m,bytes,frame_id,frame_id,geometry,&profile));
+                glFinish();
+                assert(dvbridge_renderer_studio_dynamic_peak(r,&scene,&master,&average));
+            }
+            assert(scene>0 && average>0);
+            dvbridge_hdr10plus_probe_rejected(r);
+            assert(!dvbridge_renderer_studio_dynamic_peak(r,&scene,&master,&average));
+        }
         av_free(saved);
     }
     dvbridge_renderer_destroy(r);av_free(m);
