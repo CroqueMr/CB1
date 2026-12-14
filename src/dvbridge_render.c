@@ -56,6 +56,7 @@ struct reference_source_key {
 struct dvbridge_dv_slot {
     bool active, retiring, ready, quarantined;
     bool borrowed_storage, ordered_handoff, reference_curve, reference_writable, reference_adaptive;
+    uint16_t reference_ceiling;
     GLsync fence;
     PFNGLCLIENTWAITSYNCPROC wait_sync;
     PFNGLDELETESYNCPROC delete_sync;
@@ -215,6 +216,10 @@ struct dvbridge_renderer {
         struct reference_source_key source;
         pl_tex film;
     } reference_cache;
+    struct {
+        uint64_t profile, revision;
+        uint16_t ceiling;
+    } reference_ceiling_receipt;
     bool dv_has_committed;
     struct cb1_dv_enhanced_plan enhanced_committed;
     uint64_t enhanced_stream, enhanced_profile_id, enhanced_profile_revision;
@@ -4630,8 +4635,8 @@ bool dvbridge_render_circuit_curve(struct dvbridge_renderer *r,
 }
 
 
-/* Output-film analysis. 128-lane reduction; counts carry an invalid-input
- * bit, while the fixed48-byte record has a separate flag. */
+/* Output-film analysis. Keep the 2x2 L1 reduction and independently verify
+ * the declared ceiling against every RGB sample on the active raster. */
 static const char dv_analysis_shader[] =
     "#version 310 es\nprecision highp float;precision highp int;\n"
     "layout(local_size_x=128)in;\n"
@@ -4640,7 +4645,7 @@ static const char dv_analysis_shader[] =
     "layout(std430,binding=1)writeonly buffer Output{uvec4 output_part[];};\n"
     "layout(std430,binding=2)coherent buffer Scalar{uint scalar[12];};\n"
     "uniform uvec4 area;uniform uint count;uniform uint pass;uniform uint final_pass;uniform bool validate_alpha;\n"
-    "uniform uvec2 stream_id,picture_id,revision_id;\n"
+    "uniform uvec2 stream_id,picture_id,revision_id;uniform float limit_pq;\n"
     "shared vec3 values[128];shared uint counts[128];\n"
     "float decode_pq(float q){if(q<=0.0)return 0.0;float z=log(q)/78.84375,y=z/16.0;"
     "float d=-y*(1.0+y*(0.5+y*(1.0/6.0+y*(1.0/24.0+y/120.0))));"
@@ -4657,7 +4662,7 @@ static const char dv_analysis_shader[] =
     "for(uint y=0u;y<2u;y++)for(uint x=0u;x<2u;x++){uvec2 p=origin+uvec2(x,y);"
     "if(p.x>=area.z||p.y>=area.w)continue;vec4 pixel=texelFetch(video,ivec2(p),0);vec3 q=pixel.rgb;"
     "if((validate_alpha&&pixel.a!=1.0)||any(isnan(q))||any(isinf(q))||any(lessThan(q,vec3(0.0)))||any(greaterThan(q,vec3(1.0)))){bad=0x80000000u;q=vec3(0.0);}"
-    "qv[pixels++]=q;}"
+    "if(any(greaterThan(q,vec3(limit_pq))))bad|=0x40000000u;qv[pixels++]=q;}"
     /* A channel that dominates at every pixel also dominates the summed
      * linear light. A one-code PQ12 gap avoids near-tie rounding; equal
      * samples are exact. Crossings retain the full analytic calculation. */
@@ -4674,12 +4679,13 @@ static const char dv_analysis_shader[] =
     "values[lane]=value;counts[lane]=n;barrier();"
     "for(uint stride=1u;stride<128u;stride*=2u){uint left=lane*stride*2u;"
     "if(left<128u){vec3 a=values[left],b=values[left+stride];values[left]=vec3(min(a.x,b.x),a.y+b.y,max(a.z,b.z));"
-    "uint na=counts[left],nb=counts[left+stride];counts[left]=((na&0x7fffffffu)+(nb&0x7fffffffu))|((na|nb)&0x80000000u);}barrier();}"
-    "if(lane==0u){uvec3 bits=floatBitsToUint(values[0]);uint groups=counts[0]&0x7fffffffu;"
+    "uint na=counts[left],nb=counts[left+stride];counts[left]=((na&0x3fffffffu)+(nb&0x3fffffffu))|((na|nb)&0xc0000000u);}barrier();}"
+    "if(lane==0u){uvec3 bits=floatBitsToUint(values[0]);uint groups=counts[0]&0x3fffffffu;"
     "if(final_pass==0u)output_part[gl_WorkGroupID.x]=uvec4(bits,counts[0]);"
     "else{scalar[0]=bits.x;scalar[1]=bits.y;scalar[2]=bits.z;scalar[3]=groups;"
     "scalar[4]=stream_id.x;scalar[5]=stream_id.y;scalar[6]=picture_id.x;scalar[7]=picture_id.y;"
-    "scalar[8]=revision_id.x;scalar[9]=revision_id.y;scalar[10]=(counts[0]&0x80000000u)==0u?1u:0u;scalar[11]=0u;}}}\n";
+    "scalar[8]=revision_id.x;scalar[9]=revision_id.y;scalar[10]=(counts[0]&0x80000000u)==0u?1u:0u;"
+    "scalar[11]=(counts[0]&0x40000000u)!=0u?1u:0u;}}}\n";
 
 static GLuint dv_compute_program(void)
 {
@@ -4991,6 +4997,8 @@ static bool dv_analyze(struct dvbridge_renderer *r,pl_tex texture)
     glBindSampler(0,s->sampler);
     glUniform4ui(glGetUniformLocation(s->program,"area"),m[0],m[2],3840-m[1],2160-m[3]);
     glUniform1i(glGetUniformLocation(s->program,"validate_alpha"),s->reference_curve && compact_reference_format(texture->params.format));
+    const float limit=s->reference_ceiling?s->reference_ceiling/4095.0f:1.0f;
+    glUniform1f(glGetUniformLocation(s->program,"limit_pq"),limit);
     const struct dvbridge_identity *id=&s->output.value.identity;
     glUniform2ui(glGetUniformLocation(s->program,"stream_id"),id->stream,id->stream>>32);
     glUniform2ui(glGetUniformLocation(s->program,"picture_id"),id->picture,id->picture>>32);
@@ -5389,10 +5397,39 @@ static void canonical_source_metadata(AVDOVIMetadata *m)
 
 static bool reference_adaptive_original(struct dvbridge_renderer *r);
 
+static uint16_t reference_static_ceiling(const struct dvbridge_curve_config *curve)
+{
+    const struct pl_cb1_hdr_mapping *base=&curve->hdr_mapping;
+    const bool compression=(base->mode==PL_CB1_BASE_HDR && base->compressor.ratio>0) ||
+        base->mode==PL_CB1_BASE_ST2094_10;
+    if(!curve->adjust_dv_metadata || !compression || curve->num_points ||
+       pl_cb1_processing_active(&curve->processing) || base->target_peak>=10000)
+        return 0;
+    // The full-resolution UNORM16 carrier and the L1 reduction round differently.
+    const double pq=dv_ideal_pq(base->target_peak);
+    const double carrier=ceil(4095*fmin(1.0,pq+0.5/65535.0));
+    const double compact=round(pq*65535.0)/65535.0;
+    const uint16_t l1=dv_wire_code(floor(fmax(pq,compact)*100000+.5)/100000);
+    return (uint16_t)fmax(carrier,l1);
+}
+
+static bool reference_ceiling_refused(const struct dvbridge_renderer *r)
+{
+    const struct dvbridge_dv_slot *s=&r->dv;
+    const struct dvbridge_dv_policy_snapshot *v=&s->output.value,*prior=&r->dv_committed;
+    return s->reference_ceiling && r->dv_has_committed &&
+        r->reference_ceiling_receipt.ceiling==s->reference_ceiling &&
+        r->reference_ceiling_receipt.profile==s->reference_profile_id &&
+        r->reference_ceiling_receipt.revision==s->reference_profile_revision &&
+        prior->identity.stream==v->identity.stream && prior->policy.mode==v->policy.mode &&
+        prior->policy.master_ipt==v->policy.master_ipt && prior->source_pq[1]==4095;
+}
+
 static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
 {
     struct dvbridge_dv_slot *s=&r->dv;struct dvbridge_dv_policy_snapshot *v=&s->output.value;
-    if(record[3]!=s->groups || !record[3] || record[3]>2073600 || record[10]!=1 || record[11] ||
+    if(record[3]!=s->groups || !record[3] || record[3]>2073600 || record[10]!=1 ||
+       record[11]>1 || (record[11] && !s->reference_ceiling) ||
        ((uint64_t)record[4]|(uint64_t)record[5]<<32)!=v->identity.stream ||
        ((uint64_t)record[6]|(uint64_t)record[7]<<32)!=v->identity.picture ||
        ((uint64_t)record[8]|(uint64_t)record[9]<<32)!=v->identity.revision)return false;
@@ -5416,6 +5453,8 @@ static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
     if(v->statistics[0]>v->statistics[1] || v->statistics[1]>v->statistics[2])return false;
     v->l1[0]=dv_wire_code(v->statistics[0]);v->l1[1]=dv_wire_code(v->statistics[2]);v->l1[2]=dv_wire_code(v->statistics[1]);
     v->source_pq[1]=dv_wire_code(dv_ideal_pq(v->nominal_max_nits));
+    if(s->reference_ceiling && !record[11] && v->l1[1]<=s->reference_ceiling && !reference_ceiling_refused(r))
+        v->source_pq[1]=s->reference_ceiling;
     s->output_metadata=av_dovi_metadata_alloc(&s->output_bytes);if(!s->output_metadata)return false;
     AVDOVIMetadata *m=s->output_metadata;m->num_ext_blocks=2;
     av_dovi_get_header(m)->disable_residual_flag=1;
@@ -5426,7 +5465,8 @@ static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
     l5->l5.left_offset=v->margins[0];l5->l5.right_offset=v->margins[1];
     l5->l5.top_offset=v->margins[2];l5->l5.bottom_offset=v->margins[3];
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
-        r->dv_committed.identity.revision!=v->identity.revision || r->dv_committed.output_generation!=v->output_generation;
+        r->dv_committed.identity.revision!=v->identity.revision || r->dv_committed.output_generation!=v->output_generation ||
+        r->dv_committed.source_pq[1]!=v->source_pq[1];
     if(master_curve_ipt(s))canonical_source_metadata(m);
     r->pending=(master_curve_ipt(s)?dvbridge_prepare_ipt_output:dvbridge_prepare_output)(
         r->context,m,s->output_bytes,s->pts,carrier_geometry(v->geometry),v->fel_reconstructed,force);
@@ -5961,6 +6001,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     s->reference_source_bytes=bytes;
     s->reference_profile_id=curve->profile_id;
     s->reference_profile_revision=curve->profile_revision;
+    s->reference_ceiling=reference_static_ceiling(curve);
     s->reference_source_key=key;
     clear_reference_cache(r);
     if (!s->source_metadata) {
@@ -5993,6 +6034,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
         uint32_t record[12]={0};memcpy(record,raw,sizeof(raw));record[3]=s->groups=groups;
         record[4]=id->stream;record[5]=id->stream>>32;record[6]=id->picture;record[7]=id->picture>>32;
         record[8]=id->revision;record[9]=id->revision>>32;record[10]=1;
+        record[11]=reference_ceiling_refused(r);
         s->output.intermediate=r->rgb;
         r->reconstructed_color=pq;
         if(!dv_derive(r,record)){dvbridge_render_dv_policy_cancel(r);return DVBRIDGE_DV_FAILED;}
@@ -6100,7 +6142,8 @@ static bool dve_refresh_candidate(struct dvbridge_renderer *r)
         carrier_geometry(v->geometry):v->geometry;
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
         r->dv_committed.identity.revision!=v->identity.revision ||
-        r->dv_committed.output_generation!=v->output_generation;
+        r->dv_committed.output_generation!=v->output_generation ||
+        (s->reference_curve && r->dv_committed.source_pq[1]!=v->source_pq[1]);
     struct dvbridge_candidate *candidate=(master_curve_ipt(s)?dvbridge_prepare_ipt_output:dvbridge_prepare_output)(
         r->context,s->output_metadata,s->output_bytes,s->pts,geometry,v->fel_reconstructed,force);
     if(!candidate)return false;
@@ -6662,6 +6705,9 @@ bool dvbridge_render_dv_policy_commit(struct dvbridge_renderer *r,
         out->intermediate==r->rgb;
     void *source=keep?r->dv.source_metadata:NULL;
     if(keep)r->dv.source_metadata=NULL;
+    r->reference_ceiling_receipt.profile=r->dv.reference_profile_id;
+    r->reference_ceiling_receipt.revision=r->dv.reference_profile_revision;
+    r->reference_ceiling_receipt.ceiling=r->dv.reference_ceiling;
     r->dv_committed=out->value;r->dv_has_committed=true;dvbridge_render_dv_policy_cancel(r);
     if(keep){
         r->reference_cache.metadata=source;
