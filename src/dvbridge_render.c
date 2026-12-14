@@ -140,6 +140,7 @@ struct dvbridge_renderer {
     pl_gpu gpu;
     pl_buf studio_peak;
     bool studio_peak_failed,studio_peak_expansion;
+    bool hdr10plus_profile_probe;
     struct {
         pl_buf buffer;
         struct dvbridge_identity identity;
@@ -2128,7 +2129,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         resolve_hdr_base(&resolved,source,metadata,bytes);
         resolve_dynamic_peak(r,&resolved,source,metadata,bytes,0,pts);
         curve = &resolved;
-    } else if (!r->sdr_reconstruction && (!direct || !direct->curve)) {
+    } else if (!r->sdr_reconstruction && (!direct || !direct->curve) && !r->hdr10plus_profile_probe) {
         resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
     }
     if (session && curve && curve->hdr_mapping.target_peak) {
@@ -2541,6 +2542,24 @@ bool dvbridge_render_rgb(struct dvbridge_renderer *r, const struct pl_frame *sou
                         struct dvbridge_geometry geometry)
 {
     return render(r, source, metadata, bytes, pts, el_pts, geometry, NULL, false, NULL, NULL, NULL,false,NULL,false,NULL,false,NULL,NULL);
+}
+
+bool dvbridge_render_hdr10plus_probe(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts, struct dvbridge_geometry geometry)
+{
+    if (!r) return false;
+    const pl_buf peak = r->studio_peak;
+    r->studio_peak = NULL;
+    r->hdr10plus_profile_probe = true;
+    const bool ready = dvbridge_render_rgb(r,source,metadata,bytes,pts,el_pts,geometry);
+    r->hdr10plus_profile_probe = false;
+    r->studio_peak = peak;
+    return ready;
+}
+
+void dvbridge_hdr10plus_probe_rejected(struct dvbridge_renderer *r)
+{
+    if (r) resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
 }
 
 bool dvbridge_render_hdr10plus_rgb_curve(struct dvbridge_renderer *r, const struct pl_frame *source,

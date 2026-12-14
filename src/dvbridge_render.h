@@ -265,6 +265,11 @@ bool dvbridge_renderer_supports_mode(struct dvbridge_renderer *renderer, enum dv
 /* AI Reference retains its analysis requirements; Enhanced also needs the dense executor. */
 bool dvbridge_renderer_supports_hdr10_ai(struct dvbridge_renderer *renderer, enum dvbridge_mode mode);
 
+/* Only the classified and graded picture contributes to the profile's peak. */
+bool dvbridge_render_hdr10plus_probe(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const void *metadata, size_t bytes, double pts, double el_pts, struct dvbridge_geometry geometry);
+void dvbridge_hdr10plus_probe_rejected(struct dvbridge_renderer *r);
+
 /* Produces an intermediate PQ RGB image, not a scanout-ready DV frame. */
 bool dvbridge_render_hdr10plus_rgb_curve(struct dvbridge_renderer *r, const struct pl_frame *source,
     const void *metadata, size_t bytes, double pts, double el_pts, struct dvbridge_geometry geometry,
