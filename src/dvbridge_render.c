@@ -28,6 +28,7 @@
 #include <libplacebo/filters.h>
 #include <libplacebo/dispatch.h>
 #include <libplacebo/opengl.h>
+#include <libplacebo/utils/libav.h>
 #if defined(DVBRIDGE_DESKTOP_GL)
 #include "dvbridge_gl_api.h"
 #define DVBRIDGE_BUFFER_STORAGE "glBufferStorage"
@@ -1897,43 +1898,15 @@ static struct pl_hook_res raw_studio_peak(void *priv,const struct pl_hook_params
             .body="color=cb1_peak_signal;\n"})};
 }
 
-static void hdr10_identity_dovi_decode(pl_renderer renderer, struct dvbridge_color *mapped,
-                                      const struct pl_frame *image, const struct pl_frame *target,
-                                      const AVDOVIMetadata *metadata)
+static void map_display_codes(struct dvbridge_color *mapped, const struct pl_frame *source,
+                              const AVDOVIMetadata *metadata)
 {
-    const AVDOVIRpuDataHeader *h=av_dovi_get_header(metadata);
-    if(!mapped->dovi.cb1_normalized || h->bl_video_full_range_flag || !h->disable_residual_flag)
-        return;
-
-    for(unsigned c=0;c<3;c++){
-        const struct pl_reshape_data *curve=&mapped->dovi.comp[c];
-        for(unsigned i=0;i+1<curve->num_pivots;i++)
-            if(curve->method[i] || curve->poly_coeffs[i][0]!=0.0f ||
-               curve->poly_coeffs[i][1]!=1.0f || curve->poly_coeffs[i][2]!=0.0f)
-                return;
-    }
-
-    struct pl_bit_encoding bits=image->repr.bits;
-    if(!bits.sample_depth || !bits.color_depth){
-        struct pl_frame input=*image, output=*target;
-        pl_frames_infer(renderer,&input,&output);
-        bits=input.repr.bits;
-    }
-    const int depth=bits.color_depth?bits.color_depth:bits.sample_depth;
-    const int storage=bits.sample_depth?bits.sample_depth:depth;
-    if(depth!=h->bl_bit_depth || storage<depth || storage>16)
-        return;
-
-    /* Identity reshaping leaves samples in code/(2^depth-1), while the RPU
-     * matrix expects code/2^depth. Fold that conversion into the matrix.
-     * libplacebo expands the offsets using the texture depth at decode. */
-    const float signal=1.0f-ldexpf(1.0f,-depth);
-    const float offset=(1.0f-ldexpf(1.0f,-storage))/signal;
-    for(unsigned i=0;i<3;i++){
-        mapped->dovi.nonlinear_offset[i]*=offset;
-        for(unsigned j=0;j<3;j++)
-            mapped->dovi.nonlinear.m[i][j]*=signal;
-    }
+    /* Decoder planes carry integer BL/EL codes. Reshape and NLQ must use
+     * those same units. Untagged float frames are already normalized. */
+    const struct pl_bit_encoding bits=source->repr.bits;
+    const unsigned depth=bits.color_depth?bits.color_depth:bits.sample_depth;
+    if(depth==av_dovi_get_header(metadata)->bl_bit_depth)
+        pl_map_dovi_metadata(&mapped->dovi,metadata);
 }
 
 static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *source,
@@ -2010,7 +1983,10 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if((session || policy || enhanced_reconstruction || native_stage || (!packed && !direct)) &&
        !(enhanced_reconstruction && r->reuse_authored_storage && r->enhanced_authored && r->enhanced_input) &&
        !ensure_rgb(r))return false;
-    mapped.dovi.cb1_native_bounds=!session && !policy && !enhanced_reconstruction;
+    if(session || policy || r->sdr_reconstruction || enhanced_reconstruction)
+        map_display_codes(&mapped,source,metadata);
+    else
+        mapped.dovi.cb1_native_bounds=true;
     unsigned margins[4]={0};
     float policy_area[4];
     if (policy) {
@@ -2050,8 +2026,6 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         .color = mapped.color,
         .crop = {destination[0], destination[1], destination[2], destination[3]},
     };
-    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
-        hdr10_identity_dovi_decode(r->renderer,&mapped,&image,&target,metadata);
     if(direct && !direct->custom_quantize) {
         target.repr.levels=direct->limited?PL_COLOR_LEVELS_LIMITED:PL_COLOR_LEVELS_FULL;
         target.repr.bits.sample_depth=direct->bits;
@@ -2360,7 +2334,11 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         .to_xyz=pl_get_rgb2xyz_matrix(pl_raw_primaries_get(target.color.primaries)),
         .to_bt2020=pl_get_xyz2rgb_matrix(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)),
     };
-    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
+    /* A non-linear reconstruction already binds the same PQ encoder.
+     * libplacebo rejects a second binding of a texture in one pass. */
+    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
+       (params.cb1_dovi_linear || !params.cb1_processing ||
+        !(params.cb1_processing->groups & CB1_PROCESSING_COLOUR)))
         reference.pq_encoder=cb1_processing_pq_encoder(&r->processing,r->gpu);
     params.cb1_hook_color_space=params.cb1_dovi_linear;
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
@@ -6046,6 +6024,8 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
         if(!dv_derive(r,record)){dvbridge_render_dv_policy_cancel(r);return DVBRIDGE_DV_FAILED;}
         s->ready=r->ready=true;return DVBRIDGE_DV_READY;
     }
+    if(!master)
+        map_display_codes(&mapped,source,metadata);
     struct pl_frame image = *source;
     mapped.repr.bits = source->repr.bits;
     mapped.repr.alpha = source->repr.alpha;

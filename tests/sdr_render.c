@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "reference_test.h"
+#include <libplacebo/utils/libav.h>
 #include "cb1_circuit.h"
 #include "dvbridge_gl_frame.h"
 enum { W=256,H=8,N=W*H*4 };
@@ -446,7 +447,13 @@ int main(void)
     struct pl_frame enhancement=reference_frame(et,2,2),dvframe=frame;
     dvframe.repr=(struct pl_color_repr){0};dvframe.color.transfer=PL_COLOR_TRC_HLG;
     float without_fel[16];
+    /* Exercise normalized samples and decoder codes with the same oracle. */
+    for(unsigned coded=0;coded<2;coded++)
     for(unsigned fel=0;fel<2;fel++){
+        if(coded){
+            dvframe.repr.bits=(struct pl_bit_encoding){16,10,6};
+            enhancement.repr.bits=dvframe.repr.bits;
+        }
         av_dovi_get_header(dv)->disable_residual_flag=!fel;
         dvframe.enhancement_layer=fel?&enhancement:NULL;
         AVDOVIDataMapping *mapping=av_dovi_get_mapping(dv);mapping->nlq_method_idc=AV_DOVI_NLQ_LINEAR_DZ;
@@ -454,7 +461,13 @@ int main(void)
             mapping->nlq[c].nlq_offset=512;mapping->nlq[c].linear_deadzone_slope=4096;
             mapping->nlq[c].vdr_in_max=1023*4096;
         }
-        struct dvbridge_color mapped;assert(dvbridge_map_color(&mapped,dv,dvbytes,fel));
+        struct dvbridge_color mapped={0};
+        if(coded){
+            pl_map_avdovi_metadata(&mapped.color,&mapped.repr,&mapped.dovi,dv);
+            mapped.repr.bits=dvframe.repr.bits;
+        }else{
+            assert(dvbridge_map_color(&mapped,dv,dvbytes,fel));
+        }
         pl_tex reconstructed_tex=reference_texture(gpu.gl->gpu,2,2,NULL);
         struct pl_frame oracle_source=dvframe;oracle_source.repr=mapped.repr;oracle_source.color=mapped.color;
         struct pl_frame oracle_target=reference_frame(reconstructed_tex,2,2);

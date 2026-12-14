@@ -77,6 +77,76 @@ static void limited_dolby_gray(pl_gpu gpu)
         }
         assert(dvbridge_render_policy_commit(r,&id,output));
     }
+    /* A neutral enhancement layer must preserve grey through both polynomial
+     * and MMR reshaping. Include the near-black codes most sensitive to an
+     * incorrect chroma centre, and verify that a real residual still acts. */
+    uint16_t residual[8*8];
+    for(unsigned i=0;i<8*8;i++)
+        residual[i]=512<<6;
+    pl_tex el_y=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=y->params.format,
+        .sampleable=true,.initial_data=residual));
+    assert(el_y);
+    frame.repr.bits=(struct pl_bit_encoding){16,10,6};
+    struct pl_frame el=frame;
+    for(unsigned i=0;i<8*8;i++)
+        gray[i]=(i%2?680:100)<<6;
+    pl_tex ramp=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=y->params.format,
+        .sampleable=true,.initial_data=gray));
+    assert(ramp);
+    frame.planes[0].texture=ramp;
+    el.planes[0].texture=el_y;
+    pl_tex el_uv=pl_tex_create(gpu,pl_tex_params(.w=4,.h=4,.format=uv->params.format,
+        .sampleable=true,.initial_data=neutral));
+    assert(el_uv);
+    el.planes[1].texture=el_uv;
+    frame.enhancement_layer=&el;
+    av_dovi_get_header(m)->disable_residual_flag=0;
+    AVDOVIDataMapping *mapping=av_dovi_get_mapping(m);
+    for(int channel=0;channel<3;channel++){
+        mapping->nlq[channel].nlq_offset=512;
+        mapping->nlq[channel].linear_deadzone_slope=4;
+    }
+    AVDOVIReshapingCurve *cr=&mapping->curves[2];
+    cr->mapping_idc[0]=AV_DOVI_MAPPING_MMR;
+    cr->mmr_order[0]=1;
+    cr->mmr_coef[0][0][2]=4096;
+    policy.expert_output_bits=12;
+    policy.expert_output_limited=false;
+    const struct dvbridge_geometry g={8,8,0,0,8,8,8,8};
+    for(unsigned opt=0;opt<2;opt++){
+        dvbridge_renderer_set_processing_optimizations(r,opt);
+        float previous=0;
+        for(unsigned sample=0;sample<2;sample++){
+            mapping->nlq[0].nlq_offset=sample?508:512;
+            struct dvbridge_hdr10_session session;
+            assert(dvbridge_hdr10_session_init(&session,m,bytes));
+            assert(dvbridge_render_hdr10_direct(r,&session,&frame,m,bytes,0,0,g,output,false,false,12));
+            float basic[8];
+            read_pixels(gpu,output,basic);
+            for(unsigned x=0;x<8;x+=4){
+                assert(basic[x]>0 && basic[x]<1);
+                assert(fabsf(basic[x]-basic[x+1])<=1.0f/4095 &&
+                       fabsf(basic[x]-basic[x+2])<=1.0f/4095);
+            }
+            const struct dvbridge_identity id={3,1+2*opt+sample,1};
+            assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,g));
+            assert(dvbridge_render_policy_output(r)->fel_reconstructed);
+            assert(dvbridge_render_hdr10_policy_resolve(r,output,false,false,12));
+            float rgb[8];
+            read_pixels(gpu,output,rgb);
+            for(unsigned x=0;x<8;x+=4){
+                assert(rgb[x]>0 && rgb[x]<1);
+                assert(fabsf(rgb[x]-rgb[x+1])<=1.0f/4095 &&
+                       fabsf(rgb[x]-rgb[x+2])<=1.0f/4095);
+            }
+            assert(rgb[0]>previous);
+            previous=rgb[0];
+            assert(dvbridge_render_policy_commit(r,&id,output));
+        }
+    }
+    pl_tex_destroy(gpu,&el_uv);
+    pl_tex_destroy(gpu,&ramp);
+    pl_tex_destroy(gpu,&el_y);
     av_free(m);
     dvbridge_renderer_destroy(r);
     pl_tex_destroy(gpu,&y);
