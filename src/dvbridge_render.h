@@ -117,6 +117,11 @@ enum cb1_master_status dvbridge_render_player_led_host_curve(struct dvbridge_ren
 bool dvbridge_render_player_led_source(struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *policy,const struct pl_frame *source,pl_tex target,
     const struct dvbridge_native_overlay *gui);
+/* Keep display ownership and transport identical for a rendered profile. */
+bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,pl_tex target,
+    const struct dvbridge_native_overlay *gui,const struct dvbridge_curve_config *config,
+    uint64_t stream,double pts);
 
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *renderer, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry);

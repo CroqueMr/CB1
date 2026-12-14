@@ -3217,9 +3217,10 @@ static struct pl_hook_res player_led_source_output(void *priv,const struct pl_ho
     return (struct pl_hook_res){.failed=!render->rendered,.output=PL_HOOK_SIG_NONE};
 }
 
-bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
+bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct pl_frame *source,pl_tex target,
-    const struct dvbridge_native_overlay *gui)
+    const struct dvbridge_native_overlay *gui,const struct dvbridge_curve_config *config,
+    uint64_t stream,double pts)
 {
     if(!r || !policy || policy->mode!=DVBRIDGE_MODE_PLAYER_LED || !policy->lldv_edid_generation ||
        !policy->lldv_edid_version || dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID ||
@@ -3227,6 +3228,13 @@ bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
        (gui && (!gui->texture || !gui->degamma || gui->input_pq ||
         gui->texture->params.w!=target->params.w || gui->texture->params.h!=target->params.h)))
         return false;
+    const bool profiled=dvbridge_curve_active(config);
+    if(profiled && (!processing_supported(config) || !dvbridge_curve_controls_validate(config) ||
+        config->source_hdr!=pl_color_transfer_is_hdr(source->color.transfer) || !config->output_hdr10 ||
+        config->revision!=policy->revision || config->target_nits!=(float)policy->tv.peak_nits ||
+        !quick_matches_display(config,policy)))
+        return false;
+
     struct pl_frame image=*source;
     if(image.color.transfer==PL_COLOR_TRC_HLG)
         image.color=cb1_hlg_reference_color(PL_COLOR_TRC_HLG);
@@ -3251,7 +3259,21 @@ bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
     params.dither_params=NULL;
     params.hooks=hooks;
     params.num_hooks=1;
-    return pl_render_image(r->renderer,&image,&output,&params) && render.rendered;
+    if(!profiled){
+        resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
+        return pl_render_image(r->renderer,&image,&output,&params) && render.rendered;
+    }
+    struct pl_cb1_luminance_curve curve=luminance_curve(config,1);
+    resolve_hdr_base(&curve,&image,NULL,0);
+    resolve_dynamic_peak(r,&curve,&image,NULL,0,stream,pts);
+    return render_video_retry(r,&image,&output,&params,&curve) && render.rendered;
+}
+
+bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,pl_tex target,
+    const struct dvbridge_native_overlay *gui)
+{
+    return dvbridge_render_player_led_source_curve(r,policy,source,target,gui,NULL,0,0);
 }
 
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,

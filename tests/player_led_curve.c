@@ -59,6 +59,25 @@ static void check_native_inputs(pl_gpu gpu,struct dvbridge_renderer *renderer,
         if(!family)assert(row[28]*policy->tv.peak_nits<210);
         assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,10,false));
         assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,12,false));
+        struct dvbridge_curve_config profile={.revision=policy->revision,.profile_id=1,
+            .profile_revision=1,.source_hdr=family!=0,.output_hdr10=true,.conversion_preset=!family,
+            .target_nits=policy->tv.peak_nits,.sdr_white_nits=203,.gamut=policy->tv.gamut,
+            .black_nits=policy->expert_black_nits,
+            .hdr_mapping={.mode=family ? PL_CB1_BASE_DYNAMIC_EXPANSION : PL_CB1_BASE_SDR_EXPANSION,
+                .target_peak=600,.expansion_start=family?.1f:0,
+                .dynamic={.strength=family?1:0,.fallback_peak=family?1000:0,
+                    .adaptation_speed=family?1:0,.limit_highlights=family!=0}}
+        };
+        assert(dvbridge_curve_controls_validate(&profile));
+        assert(dvbridge_render_player_led_source_curve(renderer,policy,&source,output,NULL,&profile,1,family));
+        float mapped[32];
+        reference_read(gpu,output,0,0,8,1,mapped);
+        assert(memcmp(row,mapped,sizeof(row)));
+        assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,12,false));
+        assert(dvbridge_render_player_led_source(renderer,policy,&source,output,NULL));
+        reference_read(gpu,output,0,0,8,1,mapped);
+        assert(!memcmp(row,mapped,sizeof(row)));
+
     }
     struct dvbridge_policy missing=*policy;
     missing.lldv_edid_generation=0;
