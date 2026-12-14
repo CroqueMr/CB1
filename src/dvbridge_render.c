@@ -5408,7 +5408,8 @@ static uint16_t reference_static_ceiling(const struct dvbridge_curve_config *cur
     // The full-resolution UNORM16 carrier and the L1 reduction round differently.
     const double pq=dv_ideal_pq(base->target_peak);
     const double carrier=ceil(4095*fmin(1.0,pq+0.5/65535.0));
-    const uint16_t l1=dv_wire_code(floor(pq*100000+.5)/100000);
+    const double compact=round(pq*65535.0)/65535.0;
+    const uint16_t l1=dv_wire_code(floor(fmax(pq,compact)*100000+.5)/100000);
     return (uint16_t)fmax(carrier,l1);
 }
 
