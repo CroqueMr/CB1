@@ -55,7 +55,7 @@ struct reference_source_key {
 
 struct dvbridge_dv_slot {
     bool active, retiring, ready, quarantined;
-    bool borrowed_storage, ordered_handoff, reference_curve, reference_writable;
+    bool borrowed_storage, ordered_handoff, reference_curve, reference_writable, reference_adaptive;
     GLsync fence;
     PFNGLCLIENTWAITSYNCPROC wait_sync;
     PFNGLDELETESYNCPROC delete_sync;
@@ -217,7 +217,7 @@ struct dvbridge_renderer {
     } reference_cache;
     bool dv_has_committed;
     struct cb1_dv_enhanced_plan enhanced_committed;
-    uint64_t enhanced_stream;
+    uint64_t enhanced_stream, enhanced_profile_id, enhanced_profile_revision;
     double enhanced_pts;
     bool enhanced_has_committed;
     uint64_t resolve_serial;
@@ -331,7 +331,7 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
         r->dynamic_pending = false;
     }
     m->source_peak = r->dynamic_applied_peak = r->dynamic_scene.mapped_nits;
-    if (m->mode == PL_CB1_BASE_DYNAMIC_LIBPLACEBO)
+    if (m->mode == PL_CB1_BASE_DYNAMIC_LIBPLACEBO || pl_cb1_dynamic_expansion_mapping(m->mode))
         m->dynamic.scene_average = r->dynamic_scene.average_nits;
     if (next && (r->dynamic_cadence++ % 3 == 0) && !r->dynamic_pending) {
         const uint32_t zero[PL_CB1_DYNAMIC_BINS] = {0};
@@ -1580,7 +1580,15 @@ bool dvbridge_renderer_read_studio_output_peak(struct dvbridge_renderer *r,
 
 bool dvbridge_renderer_studio_dynamic_peak(const struct dvbridge_renderer *r, float *scene, float *fallback, float *average)
 {
-    if (!r || !r->dynamic_fallback_peak)
+    if(!r)return false;
+    if(r->dv.reference_adaptive && r->dv.active && r->dv.ready && !r->dv.retiring){
+        const struct cb1_dv_enhanced_plan *plan=&r->dv.enhanced_plan;
+        *scene=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,plan->analysis[1]/4095.0f);
+        *fallback=plan->master;
+        *average=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,plan->analysis[2]/4095.0f);
+        return true;
+    }
+    if (!r->dynamic_fallback_peak)
         return false;
     *scene = r->dynamic_unsupported ? -1 : r->dynamic_applied_peak;
     *fallback = r->dynamic_fallback_peak;
@@ -5042,7 +5050,7 @@ static bool dve_program(struct dvbridge_renderer *r,bool pq_lookup)
         (unsigned)r->enhanced_linear<<2 | (unsigned)r->enhanced_prepack<<3 |
         (unsigned)r->ai_enhanced_fused<<4 | (unsigned)quad<<5 |
         (unsigned)r->enhanced_authored<<6 | (unsigned)r->enhanced_skip_aux<<7 |
-        (unsigned)r->enhanced_authored_curve<<8;
+        (unsigned)r->enhanced_authored_curve<<8 | (unsigned)r->dv.reference_adaptive<<9;
     if(!r->enhanced_program || r->enhanced_program_key!=key){
         GLuint program=r->enhanced_previous_program_key==key?r->enhanced_previous_program:0;
         if(!program){
@@ -5057,6 +5065,7 @@ static bool dve_program(struct dvbridge_renderer *r,bool pq_lookup)
                 r->enhanced_authored?"#define CB1_DVE_AUTHORED 1\n":"",
                 r->enhanced_skip_aux?"#define CB1_DVE_SKIP_AUX 1\n":"",
                 r->enhanced_authored_curve?"#define CB1_DVE_AUTHORED_CURVE 1\n":"",
+                 r->dv.reference_adaptive?"#define CB1_DVE_VALIDATE_ALPHA 1\n":"",
                 dve_shader_uniforms,dve_math,dve_shader};
             glShaderSource(shader,sizeof(text)/sizeof(*text),text,NULL);glCompileShader(shader);GLint ok=GL_FALSE;
             glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
@@ -5368,6 +5377,8 @@ static void canonical_source_metadata(AVDOVIMetadata *m)
     av_dovi_get_header(m)->vdr_bit_depth=12;
     AVDOVIColorMetadata *c=av_dovi_get_color(m);
     c->signal_bit_depth=12;c->signal_full_range_flag=1;c->source_diagonal=42;
+    c->signal_color_space=0;c->signal_chroma_format=0;
+    c->signal_eotf=65535;c->signal_eotf_param0=c->signal_eotf_param1=c->signal_eotf_param2=0;
     c->ycc_to_rgb_offset[0]=(AVRational){1,16};
     c->ycc_to_rgb_offset[1]=c->ycc_to_rgb_offset[2]=(AVRational){1,2};
     for(int i=0;i<9;i++){
@@ -5375,6 +5386,8 @@ static void canonical_source_metadata(AVDOVIMetadata *m)
         c->rgb_to_lms_matrix[i]=(AVRational){dvbridge_output_lms[i],16384};
     }
 }
+
+static bool reference_adaptive_original(struct dvbridge_renderer *r);
 
 static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
 {
@@ -5395,6 +5408,8 @@ static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
            raw[1]>dv_constant_sum(raw[2],record[3]))return false;
         stats[1]=fmin(stats[2],fmax(stats[0],stats[1]));
     }
+    if(s->reference_adaptive)
+        return reference_adaptive_original(r);
     v->raw_statistics[0]=raw[0];v->raw_statistics[1]=(double)raw[1]/record[3];v->raw_statistics[2]=raw[2];
     v->raw_sum=raw[1];v->sample_count=record[3];
     for(unsigned i=0;i<3;i++)v->statistics[i]=floor(stats[i]*100000+.5)/100000;
@@ -5733,6 +5748,90 @@ bool dvbridge_reference_curve_mapping_supported(const void *metadata, size_t byt
         pl_cb1_processing_map(mapping,0,mastering_peak,creative_target,curve->sdr_white_nits,&ignored);
 }
 
+static AVDOVIMetadata *dve_clone_with_area(const AVDOVIMetadata *source, size_t *bytes,
+    const unsigned margins[4])
+{
+    AVDOVIMetadata *m=av_dovi_metadata_alloc(bytes);
+    if(!m)return NULL;
+    *av_dovi_get_header(m)=*av_dovi_get_header(source);
+    *av_dovi_get_mapping(m)=*av_dovi_get_mapping(source);
+    *av_dovi_get_color(m)=*av_dovi_get_color(source);
+    m->num_ext_blocks=source->num_ext_blocks;
+    for(int i=0;i<m->num_ext_blocks;i++)
+        *av_dovi_get_ext(m,i)=*av_dovi_get_ext(source,i);
+    AVDOVIDmData *l5=(AVDOVIDmData *)av_dovi_find_level(m,5);
+    if(!l5){
+        if(m->num_ext_blocks>=AV_DOVI_MAX_EXT_BLOCKS){av_free(m);return NULL;}
+        l5=av_dovi_get_ext(m,m->num_ext_blocks++);*l5=(AVDOVIDmData){.level=5};
+    }
+    l5->l5.left_offset=margins[0];l5->l5.right_offset=margins[1];
+    l5->l5.top_offset=margins[2];l5->l5.bottom_offset=margins[3];
+    return m;
+}
+
+static bool reference_adaptive_plan(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy, const struct dvbridge_identity *id,
+    const void *metadata, size_t bytes, double pts, const struct dvbridge_curve_config *curve,
+    struct cb1_dv_enhanced_plan *plan)
+{
+    if(!curve->adjust_dv_metadata || curve->hdr_mapping.mode!=PL_CB1_BASE_DYNAMIC_ADAPTIVE_HDR ||
+       curve->num_points || pl_cb1_processing_active(&curve->processing) ||
+       r->l2_trims_disabled || r->cmv40.mode || !dve_requirements(r->gpu))
+        return false;
+
+    const struct dvbridge_policy adaptive={
+        .mode=DVBRIDGE_MODE_ENHANCED_DV, .adaptive=DVBRIDGE_ADAPTIVE_B_FP16,
+        .tv={curve->hdr_mapping.target_peak,curve->adaptive_display.panel,curve->adaptive_display.gamut},
+        .revision=curve->profile_revision,
+    };
+    struct dvbridge_creative_plan creative;
+    struct cb1_dv_enhanced_source guidance;
+    if(!dvbridge_creative_prepare_enhanced(&creative,&guidance,metadata,bytes,&adaptive) ||
+       cb1_dv_enhanced_build(plan,&guidance,&adaptive)==CB1_DVE_INVALID)
+        return false;
+    const bool reset=!r->enhanced_has_committed || r->enhanced_stream!=id->stream ||
+        r->dv_committed.policy.mode!=policy->mode || r->dv_committed.policy.master_ipt!=policy->master_ipt ||
+        r->enhanced_profile_id!=curve->profile_id || r->enhanced_profile_revision!=curve->profile_revision ||
+        pts<r->enhanced_pts || pts-r->enhanced_pts>1;
+    cb1_dv_enhanced_transition(plan,&r->enhanced_committed,pts-r->enhanced_pts,reset);
+    return true;
+}
+
+/* Return the unexpanded Reference picture and its authored metadata together. */
+static bool reference_adaptive_original(struct dvbridge_renderer *r)
+{
+    struct dvbridge_dv_slot *s=&r->dv;
+    struct dvbridge_dv_policy_snapshot *v=&s->output.value;
+    size_t bytes;
+    AVDOVIMetadata *m=dve_clone_with_area(s->source_metadata,&bytes,v->margins);
+    if(!m)return false;
+    av_dovi_get_header(m)->disable_residual_flag=1;
+    if(master_curve_ipt(s))canonical_source_metadata(m);
+    struct dvbridge_candidate *candidate=(master_curve_ipt(s)?dvbridge_prepare_ipt_output:dvbridge_prepare_output)(
+        r->context,m,bytes,s->pts,carrier_geometry(v->geometry),v->fel_reconstructed,
+        !r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
+        r->dv_committed.identity.revision!=v->identity.revision ||
+        r->dv_committed.output_generation!=DVBRIDGE_SOURCE_METADATA);
+    if(!candidate){av_free(m);return false;}
+    dvbridge_candidate_destroy(r->pending);
+    r->pending=candidate;
+    s->output_metadata=m;
+    s->output_bytes=bytes;
+    s->output.output_metadata=m;
+    s->output.bytes=s->output_bytes;
+    s->output.candidate=candidate;
+    s->output.intermediate=r->rgb;
+    const AVDOVIColorMetadata *c=av_dovi_get_color(m);
+    const AVDOVIDmData *l1=av_dovi_find_level(m,1);
+    v->source_pq[0]=c->source_min_pq;v->source_pq[1]=c->source_max_pq;
+    if(l1){v->l1[0]=l1->l1.min_pq;v->l1[1]=l1->l1.max_pq;v->l1[2]=l1->l1.avg_pq;}
+    v->nominal_max_nits=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,c->source_max_pq/4095.0);
+    v->output_generation=DVBRIDGE_SOURCE_METADATA;
+    v->analysis_model=NULL;
+    v->measured=false;
+    return true;
+}
+
 static enum dvbridge_dv_policy_status reference_curve_prepare(
     struct dvbridge_renderer *r, const struct dvbridge_policy *policy,
     const struct dvbridge_identity *id, const struct pl_frame *source,
@@ -5790,6 +5889,11 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     if (!original)
         return DVBRIDGE_DV_FAILED;
     dvbridge_candidate_destroy(original);
+    struct cb1_dv_enhanced_plan adaptive={0};
+    bool authored=reference_adaptive_plan(r,policy,id,metadata,bytes,pts,curve,&adaptive);
+    bool expanded=authored && adaptive.status==CB1_DVE_READY;
+    if (prior && authored)
+        return DVBRIDGE_DV_UNSUPPORTED;
     if (!dvbridge_renderer_supports_reference_curve(r) ||
         (master && policy->master_ipt && !cb1_master_ipt_tables(r->gpu,r->ipt_pq,r->master_ipt_compact)))
         return DVBRIDGE_DV_UNSUPPORTED;
@@ -5832,11 +5936,27 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     if (!configure_target(r,g) || (!prior && (!p5_preserve_backing(r) || !ensure_reference_rgb(r,policy->mode!=DVBRIDGE_MODE_MASTER_REFERENCE))))
         return DVBRIDGE_DV_FAILED;
     const bool compact=compact_reference_format(r->rgb->params.format);
-    r->enhanced_authored = false;
-    if (!dv_allocate(r, ((groups+127)/128)*16, true))
+    r->enhanced_authored = expanded;
+    r->dv.reference_adaptive=authored;
+    if (expanded) {
+        r->enhanced_linear=false;
+        r->enhanced_authored_curve=true;
+        r->enhanced_skip_aux=false;
+        if(!dve_allocate(r,width,height,false,true,-1)){
+            // Retry the usual profile path if the authored GPU resources are unavailable.
+            authored=false;
+            expanded=false;
+            r->enhanced_authored=false;
+            r->dv.reference_adaptive=false;
+        }
+    }
+    if(!expanded && !dv_allocate(r, ((groups+127)/128)*16, true))
         return DVBRIDGE_DV_FAILED;
     struct dvbridge_dv_slot *s = &r->dv;
-    s->program = r->dv_analysis_program;
+    if (!expanded)
+        s->program = r->dv_analysis_program;
+    if(authored)s->enhanced_plan=adaptive;
+    s->enhanced_pixels=expanded;
     s->source_metadata = av_memdup(metadata,bytes);
     s->reference_source_bytes=bytes;
     s->reference_profile_id=curve->profile_id;
@@ -5861,6 +5981,12 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
         .measured=true,.fel_reconstructed=fel,.pixel_algorithm=policy->mode==DVBRIDGE_MODE_REFERENCE_COMPACT?(compact?"cb1-reference-compact-curve-v1":"cb1-reference-fp32-curve-v1"):master?"cb1-master-curve-v1":"cb1-reference-curve-v1",
         .analysis_model="BT2020_LINEAR_2X2_MAXRGB_PQ_FRAME"};
     memcpy(s->output.value.margins,margins,sizeof(margins));
+    if(authored){
+        s->output.value.expansion_reason=adaptive.reason;
+        s->output.value.guidance_family=adaptive.family;
+        s->output.value.source_reference_nits=adaptive.master;
+        s->output.value.display_reference_nits=adaptive.target;
+    }
     if(prior){
         const struct dvbridge_dv_policy_snapshot *v=&r->dv_committed;
         const float raw[]={v->raw_statistics[0],v->raw_sum,v->raw_statistics[2]};
@@ -5895,9 +6021,14 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     params.cb1_stable_pq = true;
     params.cb1_nearest_identity = true;
     params.skip_caching_single_frame = true;
-    struct pl_cb1_luminance_curve points = luminance_curve(curve,1);
-    resolve_hdr_base(&points,source,metadata,bytes);
-    resolve_dynamic_peak(r,&points,source,metadata,bytes,id->stream,pts);
+    struct pl_cb1_luminance_curve points = {0};
+    if (!authored) {
+        points=luminance_curve(curve,1);
+        resolve_hdr_base(&points,source,metadata,bytes);
+        resolve_dynamic_peak(r,&points,source,metadata,bytes,id->stream,pts);
+    } else {
+        resolve_dynamic_peak(r,NULL,source,metadata,bytes,id->stream,pts);
+    }
     if (mapping) {
         points.mastering_peak=mastering_peak;
         points.reference_white_nits=curve->sdr_white_nits;
@@ -5917,7 +6048,9 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     bool rendered = master ? render_master_curve(r,source,metadata,bytes,pts,el_pts,g,
         &mapped,&pq,&points,margins,el_source) : render_video_retry(r,&image,&film,&params,&points);
     const struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
-    if (!rendered || errors.errors || errors.num_disabled_hooks || !dv_analyze(r,r->rgb)) {
+    const bool analyzed=rendered && !errors.errors && !errors.num_disabled_hooks &&
+        (expanded ? dve_run(r,&s->enhanced_plan,r->rgb,margins) : dv_analyze(r,r->rgb));
+    if (!analyzed) {
         dv_last_use(r);
         dvbridge_render_dv_policy_cancel(r);
         return DVBRIDGE_DV_FAILED;
@@ -6037,6 +6170,31 @@ static bool dve_native_pq(struct dvbridge_renderer *r)
     bool fenced=dv_last_use(r);
     return fenced && ok && !errors.errors && !errors.num_disabled_hooks;
 }
+/* Keep the authored scene description attached to its accepted expansion plan. */
+static AVDOVIMetadata *dve_authored_metadata(const AVDOVIMetadata *source, size_t *output_bytes,
+    const struct cb1_dv_enhanced_plan *plan, const unsigned margins[4], float measured_max_pq)
+{
+    AVDOVIMetadata *m=dve_clone_with_area(source,output_bytes,margins);
+    if(!m)return NULL;
+    AVDOVIDmData *l1=(AVDOVIDmData *)av_dovi_find_level(m,1);
+    if(!l1){av_free(m);return NULL;}
+    /* Transform authored scene statistics, not each frame's extrema. */
+    AVDOVIDmData *l3=(AVDOVIDmData *)av_dovi_find_level(m,3);
+    if(l3){
+        l3->l3.min_pq_offset=l3->l3.max_pq_offset=l3->l3.avg_pq_offset=2048;
+        memcpy(l3->dvbridge_original_bytes,(uint8_t[5]){0x80,0x08,0,0x80,0},5);
+    }
+    uint16_t analysis[3];
+    if(!cb1_dv_enhanced_analysis(plan,analysis)){av_free(m);return NULL;}
+    l1->l1.min_pq=analysis[0];l1->l1.max_pq=analysis[1];l1->l1.avg_pq=analysis[2];
+    AVDOVIColorMetadata *c=av_dovi_get_color(m);
+    /* Declare the applied transform's fixed envelope, not a per-frame master. */
+    c->source_max_pq=fmax(c->source_max_pq,dv_wire_code(dv_ideal_pq(plan->envelope)));
+    c->source_max_pq=fmax(c->source_max_pq,dv_wire_code(measured_max_pq));
+    c->source_max_pq=fmax(c->source_max_pq,l1->l1.max_pq);
+    return m;
+}
+
 static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
 {
     struct dvbridge_dv_slot *s=&r->dv;struct dvbridge_dv_policy_snapshot *v=&s->output.value;
@@ -6050,6 +6208,11 @@ static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
     if(!isfinite(raw[0]) || !isfinite(mean) || !isfinite(raw[2]) ||
        raw[0]<0 || raw[2]>1 || raw[0]>raw[2] || mean<raw[0]-1e-6 || mean>raw[2]+1e-6)return false;
     if(record[11]){
+        if(s->reference_curve){
+            s->enhanced_plan.status=CB1_DVE_IDENTITY;
+            v->expansion_reason=CB1_DVE_SOURCE_BOUND;
+            return reference_adaptive_original(r);
+        }
         bool direct=(!r->spatial_fit || r->target_identity || r->enhanced_placed_y>=0) &&
             !s->ai_source && r->enhanced_skip_aux && r->fragment_quad &&
             v->policy.adaptive!=DVBRIDGE_ADAPTIVE_A;
@@ -6076,37 +6239,11 @@ static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
                input[0]<0 || input[2]>1 || input[0]>input[1]+1e-6 || input[1]>input[2]+1e-6)return false;
             for(unsigned i=0;i<3;i++)if(output[i]<input[i]-1e-5)return false;
         }
-        m=av_dovi_metadata_alloc(&output_bytes);if(!m)return false;
-        *av_dovi_get_header(m)=*av_dovi_get_header(s->output_metadata);
-        *av_dovi_get_mapping(m)=*av_dovi_get_mapping(s->output_metadata);
-        *av_dovi_get_color(m)=*av_dovi_get_color(s->output_metadata);
-        m->num_ext_blocks=s->output_metadata->num_ext_blocks;
-        for(int i=0;i<m->num_ext_blocks;i++)*av_dovi_get_ext(m,i)=*av_dovi_get_ext(s->output_metadata,i);
-        AVDOVIDmData *l1=(AVDOVIDmData *)av_dovi_find_level(m,1);
-        if(!l1){av_free(m);return false;}
-        /* Transform authored scene statistics, not each frame's extrema. */
-        AVDOVIDmData *l3=(AVDOVIDmData *)av_dovi_find_level(m,3);
-        if(l3){
-            l3->l3.min_pq_offset=l3->l3.max_pq_offset=l3->l3.avg_pq_offset=2048;
-            memcpy(l3->dvbridge_original_bytes,(uint8_t[5]){0x80,0x08,0,0x80,0},5);
-        }
-        uint16_t analysis[3];
-        if(!cb1_dv_enhanced_analysis(&s->enhanced_plan,analysis)){av_free(m);return false;}
-        l1->l1.min_pq=analysis[0];l1->l1.max_pq=analysis[1];l1->l1.avg_pq=analysis[2];
-        AVDOVIColorMetadata *c=av_dovi_get_color(m);
-        /* Declare the applied transform's fixed envelope, not a per-frame master. */
-        c->source_max_pq=fmax(c->source_max_pq,dv_wire_code(dv_ideal_pq(s->enhanced_plan.envelope)));
         /* Guard statistics remain linear; only the wire maximum needs PQ. */
-        float measured_max_pq=r->enhanced_analytic_pq?dv_ideal_pq(raw[2]*10000.0):raw[2];
-        c->source_max_pq=fmax(c->source_max_pq,dv_wire_code(measured_max_pq));
-        c->source_max_pq=fmax(c->source_max_pq,l1->l1.max_pq);
-        AVDOVIDmData *l5=(AVDOVIDmData *)av_dovi_find_level(m,5);
-        if(!l5){
-            if(m->num_ext_blocks>=AV_DOVI_MAX_EXT_BLOCKS){av_free(m);return false;}
-            l5=av_dovi_get_ext(m,m->num_ext_blocks++);*l5=(AVDOVIDmData){.level=5};
-        }
-        l5->l5.left_offset=v->margins[0];l5->l5.right_offset=v->margins[1];
-        l5->l5.top_offset=v->margins[2];l5->l5.bottom_offset=v->margins[3];
+        const float measured_max_pq=r->enhanced_analytic_pq?dv_ideal_pq(raw[2]*10000.0):raw[2];
+        m=dve_authored_metadata(s->reference_curve?s->source_metadata:s->output_metadata,
+            &output_bytes,&s->enhanced_plan,v->margins,measured_max_pq);
+        if(!m)return false;
     }else{
     m=av_dovi_metadata_alloc(&output_bytes);if(!m)return false;
     m->num_ext_blocks=2;
@@ -6133,8 +6270,9 @@ static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
         r->dv_committed.identity.revision!=v->identity.revision ||
         r->dv_committed.output_generation!=DVBRIDGE_RECONSTRUCTED_ENHANCED;
-    struct dvbridge_candidate *candidate=dvbridge_prepare_output(r->context,m,output_bytes,s->pts,
-        carrier_geometry(v->geometry),v->fel_reconstructed,force);
+    if(master_curve_ipt(s))canonical_source_metadata(m);
+    struct dvbridge_candidate *candidate=(master_curve_ipt(s)?dvbridge_prepare_ipt_output:dvbridge_prepare_output)(
+        r->context,m,output_bytes,s->pts,carrier_geometry(v->geometry),v->fel_reconstructed,force);
     if(!candidate){av_free(m);return false;}
     dvbridge_candidate_destroy(r->pending);r->pending=candidate;
     av_free(s->output_metadata);s->output_metadata=m;
@@ -6150,9 +6288,10 @@ static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
     v->l1[0]=l1->l1.min_pq;v->l1[1]=l1->l1.max_pq;v->l1[2]=l1->l1.avg_pq;
     v->source_pq[0]=c->source_min_pq;v->source_pq[1]=c->source_max_pq;
     if(!s->ai_source)v->nominal_max_nits=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,c->source_max_pq/4095.0);
-    v->container=(struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
-        .hdr={.min_luma=PL_COLOR_HDR_BLACK,.max_luma=s->ai_source?s->enhanced_plan.envelope:v->nominal_max_nits,
-            .prim=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)}};
+    if(!s->reference_curve)
+        v->container=(struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
+            .hdr={.min_luma=PL_COLOR_HDR_BLACK,.max_luma=s->ai_source?s->enhanced_plan.envelope:v->nominal_max_nits,
+                .prim=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)}};
     return true;
 }
 
@@ -6510,6 +6649,8 @@ bool dvbridge_render_dv_policy_commit(struct dvbridge_renderer *r,
     if(r->dv.enhanced_pixels && r->dv.enhanced_plan.status==CB1_DVE_READY){
         r->enhanced_committed=r->dv.enhanced_plan;r->enhanced_pts=r->dv.pts;
         r->enhanced_stream=id->stream;r->enhanced_has_committed=true;
+        r->enhanced_profile_id=r->dv.reference_profile_id;
+        r->enhanced_profile_revision=r->dv.reference_profile_revision;
     }else r->enhanced_has_committed=false;
     /* All resolved authored Adaptive frames have finished analysis. The final
      * draw can still read image storage, which the ordered handoff protects. */
