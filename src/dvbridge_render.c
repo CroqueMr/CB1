@@ -3238,6 +3238,10 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
     struct pl_frame image=*source;
     if(image.color.transfer==PL_COLOR_TRC_HLG)
         image.color=cb1_hlg_reference_color(PL_COLOR_TRC_HLG);
+    const float sdr_white=profiled && config->hdr_mapping.target_peak ? 100 :
+        profiled ? config->sdr_white_nits : PL_COLOR_SDR_WHITE;
+    if(profiled && !config->source_hdr)
+        image.color.hdr=(struct pl_hdr_metadata){.max_luma=sdr_white,.min_luma=PL_COLOR_HDR_BLACK};
     struct pl_frame output={.num_planes=1,.planes={{.texture=target,.components=4,
         .component_mapping={0,1,2,3}}},.repr=pl_color_repr_rgb,.color=pl_color_space_hdr10};
     output.color.hdr=(struct pl_hdr_metadata){.max_luma=policy->tv.peak_nits,
@@ -3263,7 +3267,7 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
         resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
         return pl_render_image(r->renderer,&image,&output,&params) && render.rendered;
     }
-    struct pl_cb1_luminance_curve curve=luminance_curve(config,1);
+    struct pl_cb1_luminance_curve curve=luminance_curve(config,config->source_hdr ? 1 : sdr_white/100);
     resolve_hdr_base(&curve,&image,NULL,0);
     resolve_dynamic_peak(r,&curve,&image,NULL,0,stream,pts);
     return render_video_retry(r,&image,&output,&params,&curve) && render.rendered;
