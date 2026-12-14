@@ -383,9 +383,11 @@ static bool processing_supported(const struct dvbridge_curve_config *c)
 static bool quick_matches_display(const struct dvbridge_curve_config *c,
                                   const struct dvbridge_policy *policy)
 {
+    const bool source_sdr = !c->source_hdr && c->conversion_preset &&
+        c->hdr_mapping.mode==PL_CB1_BASE_IDENTITY;
     return !pl_cb1_processing_quick_active(&c->processing) ||
         (c->black_nits==(float)policy->expert_black_nits &&
-         c->processing.quick.black_nits==c->black_nits &&
+         c->processing.quick.black_nits==(source_sdr?0:c->black_nits) &&
          c->gamut==policy->tv.gamut);
 }
 

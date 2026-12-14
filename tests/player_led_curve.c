@@ -80,6 +80,18 @@ static void check_native_inputs(pl_gpu gpu,struct dvbridge_renderer *renderer,
             if(fabsf(light-expected)>15)
                 fprintf(stderr,"SDR expansion: %.1f nits (reference %.1f)\n",light,expected);
             assert(fabsf(light-expected)<=15);
+            struct dvbridge_policy display=*policy;
+            display.expert_black_nits=.005f;
+            profile.black_nits=display.expert_black_nits;
+            profile.hdr_mapping=(struct pl_cb1_hdr_mapping){.mode=PL_CB1_BASE_IDENTITY,
+                .target_peak=600};
+            profile.processing.quick=(struct pl_cb1_quick_tone){.white_nits=100,.peak_nits=profile.target_nits,
+                .domain_nits=profile.target_nits,.shadow_end_nits=25,.shadow_strength=0.4f};
+            dvbridge_renderer_reset(renderer);
+            assert(dvbridge_render_player_led_source_curve(renderer,&display,&source,output,NULL,&profile,1,1));
+            profile.black_nits=.01f;
+            assert(!dvbridge_render_player_led_source_curve(renderer,&display,&source,output,NULL,&profile,1,1));
+            assert(dvbridge_render_player_led_source(renderer,policy,&source,output,NULL));
         }
         assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,12,false));
         assert(dvbridge_render_player_led_source(renderer,policy,&source,output,NULL));
