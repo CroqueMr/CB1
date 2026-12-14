@@ -2,8 +2,62 @@
 #include "reference_test.h"
 #include "hdr10_expert_fixture.h"
 
+static float peak_nits(const float *pixels, unsigned count)
+{
+    float peak=0;
+    for (unsigned i=0;i<count*4;i++)
+        if (i%4!=3)
+            peak=fmaxf(pixels[i],peak);
+    return pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,peak);
+}
+
+static void check_expansion(pl_gpu gpu,struct dvbridge_renderer *r,
+    const struct pl_frame *frame,AVDOVIMetadata *meta,size_t bytes)
+{
+    const struct dvbridge_geometry geometries[]={{8,8,0,0,8,8,8,8},{8,8,0,0,16,16,16,16}};
+    for(unsigned i=0;i<2;i++){
+        struct dvbridge_geometry geometry=geometries[i];
+        pl_tex output=reference_texture(gpu,geometry.width,geometry.height,NULL);
+        for(unsigned master=1000;master<=4000;master+=3000){
+            *av_dovi_get_ext(meta,1)=(AVDOVIDmData){.level=6,.l6={.max_luminance=master}};
+            struct dvbridge_hdr10_session session;
+            assert(dvbridge_hdr10_session_init(&session,meta,bytes));
+            float peaks[2]={0};
+            for(unsigned limit=0;limit<2;limit++){
+                struct dvbridge_curve_config curve={
+                    .revision=1+master+limit,.profile_id=1,.profile_revision=1+limit,
+                    .source_hdr=true,.output_hdr10=true,.sdr_white_nits=203,
+                    .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=2050,.expansion_start=.1f,
+                        .dynamic={.strength=1,.fallback_peak=master,.adaptation_speed=1,.limit_highlights=limit}}
+                };
+                curve.target_nits=dvbridge_hdr10_output_peak(session.target.hdr.max_luma,curve.hdr_mapping);
+                curve.processing.quick=(struct pl_cb1_quick_tone){.white_nits=203,
+                    .peak_nits=2050,.shadow_end_nits=203,.shadow_strength=.4f,.domain_nits=curve.target_nits};
+                assert(dvbridge_curve_controls_validate(&curve));
+                assert(dvbridge_render_hdr10_direct_curve(r,&session,frame,meta,bytes,0,0,geometry,
+                    output,false,false,16,&curve));
+                float row[64];
+                reference_read(gpu,output,0,0,geometry.width,1,row);
+                peaks[limit]=peak_nits(row,geometry.width);
+                assert(dvbridge_render_commit(r));
+            }
+            assert(peaks[1]>100 && peaks[1]<=2055);
+            if(master==4000)assert(peaks[0]>peaks[1]+50 && peaks[0]<=4005);
+        }
+        pl_tex_destroy(gpu,&output);
+    }
+}
+
 int main(void)
 {
+    struct pl_cb1_hdr_mapping expansion={.mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=2050};
+    assert(dvbridge_hdr10_output_peak(1000, expansion)==2050);
+    assert(dvbridge_hdr10_output_peak(3300, expansion)==3300);
+    assert(dvbridge_hdr10_output_peak(4000, expansion)==4000);
+    expansion.dynamic.limit_highlights=true;
+    assert(dvbridge_hdr10_output_peak(4000, expansion)==2050);
+    assert(dvbridge_hdr10_output_peak(4000, (struct pl_cb1_hdr_mapping){0})==4000);
+
     struct reference_gpu gl=reference_gpu_create();
     pl_gpu gpu=gl.gl->gpu;
     struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
@@ -73,6 +127,8 @@ int main(void)
         assert(i%4==3 || fabsf(b[i]-via_rgb[i])<.001f);
     assert(!memcmp(&session,&saved,sizeof saved));
 
+    assert(dvbridge_render_commit(r));
+    check_expansion(gpu,r,&frame,meta,bytes);
     dvbridge_renderer_destroy(r);
     pl_tex_destroy(gpu,&output);
     pl_tex_destroy(gpu,&input);

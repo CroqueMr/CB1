@@ -39,6 +39,16 @@ struct dvbridge_hdr10_session {
     struct pl_color_space target;
     struct dvbridge_hdr10_metadata output;
 };
+/* An open highlight expansion can brighten the scene without lowering the
+ * source envelope. Use the same envelope for rendering and HDR10 signalling. */
+static inline float dvbridge_hdr10_output_peak(float source_peak, struct pl_cb1_hdr_mapping mapping)
+{
+    if (mapping.target_peak <= 0)
+        return source_peak;
+    if (pl_cb1_mapping_limits_output(mapping))
+        return mapping.target_peak;
+    return source_peak > mapping.target_peak ? source_peak : mapping.target_peak;
+}
 /* Construct a stream target and signal together; failure leaves out unchanged.
  * Required enhancement-layer pairing is checked when the picture is rendered. */
 bool dvbridge_hdr10_session_init(struct dvbridge_hdr10_session *out,
