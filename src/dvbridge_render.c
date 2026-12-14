@@ -303,7 +303,8 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
         r->dynamic_unsupported = r->dynamic_retry_after_studio = false;
         r->dynamic_fallback_peak = m->dynamic.fallback_peak;
     }
-    if (r->dynamic_unsupported || !m->dynamic.strength || !isfinite(position))
+    if (r->dynamic_unsupported || (!m->dynamic.strength && !m->dynamic.limit_highlights) ||
+        !isfinite(position))
         return;
     const bool next = !r->dynamic_active || position != r->dynamic_position;
     if (!r->dynamic_active) {
@@ -5397,16 +5398,16 @@ static void canonical_source_metadata(AVDOVIMetadata *m)
 
 static bool reference_adaptive_original(struct dvbridge_renderer *r);
 
-static uint16_t reference_static_ceiling(const struct dvbridge_curve_config *curve)
+static uint16_t reference_metadata_ceiling(const struct dvbridge_curve_config *curve,
+    struct pl_cb1_hdr_mapping base)
 {
-    const struct pl_cb1_hdr_mapping *base=&curve->hdr_mapping;
-    const bool compression=(base->mode==PL_CB1_BASE_HDR && base->compressor.ratio>0) ||
-        base->mode==PL_CB1_BASE_ST2094_10;
-    if(!curve->adjust_dv_metadata || !compression || curve->num_points ||
-       pl_cb1_processing_active(&curve->processing) || base->target_peak>=10000)
+    const bool bounded=base.mode==PL_CB1_BASE_HDR || base.mode==PL_CB1_BASE_ST2094_10 ||
+        (pl_cb1_dynamic_mapping(base.mode) && pl_cb1_mapping_limits_output(base));
+    if(!curve->adjust_dv_metadata || !bounded || !pl_cb1_hdr_mapping_active(base) ||
+       curve->num_points || pl_cb1_processing_active(&curve->processing) || base.target_peak>=10000)
         return 0;
     // The full-resolution UNORM16 carrier and the L1 reduction round differently.
-    const double pq=dv_ideal_pq(base->target_peak);
+    const double pq=dv_ideal_pq(base.target_peak);
     const double carrier=ceil(4095*fmin(1.0,pq+0.5/65535.0));
     const double compact=round(pq*65535.0)/65535.0;
     const uint16_t l1=dv_wire_code(floor(fmax(pq,compact)*100000+.5)/100000);
@@ -6001,7 +6002,12 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     s->reference_source_bytes=bytes;
     s->reference_profile_id=curve->profile_id;
     s->reference_profile_revision=curve->profile_revision;
-    s->reference_ceiling=reference_static_ceiling(curve);
+    struct pl_cb1_luminance_curve points={0};
+    if(!authored){
+        points=luminance_curve(curve,1);
+        resolve_hdr_base(&points,source,metadata,bytes);
+    }
+    s->reference_ceiling=reference_metadata_ceiling(curve,points.hdr_mapping);
     s->reference_source_key=key;
     clear_reference_cache(r);
     if (!s->source_metadata) {
@@ -6063,14 +6069,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     params.cb1_stable_pq = true;
     params.cb1_nearest_identity = true;
     params.skip_caching_single_frame = true;
-    struct pl_cb1_luminance_curve points = {0};
-    if (!authored) {
-        points=luminance_curve(curve,1);
-        resolve_hdr_base(&points,source,metadata,bytes);
-        resolve_dynamic_peak(r,&points,source,metadata,bytes,id->stream,pts);
-    } else {
-        resolve_dynamic_peak(r,NULL,source,metadata,bytes,id->stream,pts);
-    }
+    resolve_dynamic_peak(r,authored?NULL:&points,source,metadata,bytes,id->stream,pts);
     if (mapping) {
         points.mastering_peak=mastering_peak;
         points.reference_white_nits=curve->sdr_white_nits;
