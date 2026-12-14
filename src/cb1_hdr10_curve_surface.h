@@ -53,9 +53,9 @@ static inline void cb1_ai_curve_release(pl_gpu gpu, struct pl_frame *surface)
   memset(surface, 0, sizeof(*surface));
 }
 
-static inline bool cb1_ai_curve_render_source(pl_gpu gpu, pl_renderer renderer,
+static inline bool cb1_ai_curve_render_measured(pl_gpu gpu, pl_renderer renderer,
     const struct pl_frame *input, enum pl_chroma_location chroma,
-    const struct dvbridge_curve_config *c, struct pl_frame *surface, pl_tex *hlg_pq)
+    const struct dvbridge_curve_config *c, struct pl_frame *surface, pl_tex *hlg_pq, pl_buf histogram)
 {
   if (!gpu || !renderer || !surface || !input || input->num_planes<2 || surface==input || !c || !c->source_hdr || !c->output_hdr10 ||
       !dvbridge_curve_active(c) || !dvbridge_curve_controls_validate(c) ||
@@ -133,8 +133,11 @@ static inline bool cb1_ai_curve_render_source(pl_gpu gpu, pl_renderer renderer,
   curve.count=c->num_points;
   curve.processing=&c->processing;
   curve.hdr_mapping=c->hdr_mapping;
+  curve.dynamic_peak=histogram;
   if (pl_cb1_hdr_peak_expansion(curve.hdr_mapping)) {
-    if (original->max_luma > 0 && original->max_luma <= 10000)
+    if (input->color.transfer == PL_COLOR_TRC_HLG)
+      curve.hdr_mapping.source_peak=1000;
+    else if (original->max_luma > 0 && original->max_luma <= 10000)
       curve.hdr_mapping.source_peak=original->max_luma;
     else if (original->max_cll > 0 && original->max_cll <= 10000)
       curve.hdr_mapping.source_peak=original->max_cll;
@@ -167,6 +170,12 @@ static inline bool cb1_ai_curve_render_source(pl_gpu gpu, pl_renderer renderer,
       !(pl_renderer_get_errors(renderer).errors & (PL_RENDER_ERR_FBO|PL_RENDER_ERR_SAMPLING|PL_RENDER_ERR_HOOKS));
 }
 
+static inline bool cb1_ai_curve_render_source(pl_gpu gpu, pl_renderer renderer,
+    const struct pl_frame *input, enum pl_chroma_location chroma,
+    const struct dvbridge_curve_config *c, struct pl_frame *surface, pl_tex *hlg_pq)
+{
+  return cb1_ai_curve_render_measured(gpu,renderer,input,chroma,c,surface,hlg_pq,NULL);
+}
 static inline bool cb1_ai_curve_render(pl_gpu gpu, pl_renderer renderer,
     const struct pl_frame *input, enum pl_chroma_location chroma,
     const struct dvbridge_curve_config *c, struct pl_frame *surface)

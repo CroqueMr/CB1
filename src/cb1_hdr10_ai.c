@@ -243,6 +243,11 @@ struct cb1_hdr10_ai_curve {
     pl_renderer renderer;
     struct pl_frame frame;
     pl_tex hlg_pq;
+    pl_buf histogram;
+    struct pl_cb1_scene_peak scene;
+    uint64_t stream,revision;
+    unsigned cadence;
+    bool pending, discard_pending, sampling_unavailable;
 };
 bool cb1_hdr10_ai_curve_identity(const struct dvbridge_curve_config *curve)
 {
@@ -254,13 +259,14 @@ void cb1_hdr10_ai_curve_destroy(struct cb1_hdr10_ai_curve **scratch)
     struct cb1_hdr10_ai_curve *ctx=*scratch;
     cb1_ai_curve_release(ctx->gpu,&ctx->frame);
     pl_tex_destroy(ctx->gpu,&ctx->hlg_pq);
+    pl_buf_destroy(ctx->gpu,&ctx->histogram);
     pl_renderer_destroy(&ctx->renderer);
     free(ctx);
     *scratch=NULL;
 }
-const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scratch,
+const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve **scratch,
     pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
-    const struct dvbridge_curve_config *curve)
+    const struct dvbridge_curve_config *curve,struct cb1_hdr10_ai_scene *scene,uint64_t stream,bool analyse)
 {
     if(!curve || cb1_hdr10_ai_curve_identity(curve))return source;
     if(!scratch || !gpu || !source || (*scratch && (*scratch)->gpu!=gpu))return NULL;
@@ -272,6 +278,71 @@ const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scr
         if(!ctx->renderer){free(ctx);return NULL;}
         *scratch=ctx;
     }
-    return cb1_ai_curve_render_source(gpu,(*scratch)->renderer,source,chroma,curve,&(*scratch)->frame,&(*scratch)->hlg_pq)?
-        &(*scratch)->frame:NULL;
+    struct cb1_hdr10_ai_curve *ctx=*scratch;
+    if(!scene || !pl_cb1_dynamic_mapping(curve->hdr_mapping.mode))
+        return cb1_ai_curve_render_source(gpu,ctx->renderer,source,chroma,curve,&ctx->frame,&ctx->hlg_pq)?
+            &ctx->frame:NULL;
+
+    pl_buf histogram=NULL;
+    if(analyse){
+        if(ctx->stream!=stream || ctx->revision!=curve->revision){
+            ctx->stream=stream;
+            ctx->revision=curve->revision;
+            ctx->scene=(struct pl_cb1_scene_peak){0};
+            ctx->cadence=0;
+            ctx->discard_pending=ctx->pending;
+        }
+        if(ctx->pending && !pl_buf_poll(gpu,ctx->histogram,0)){
+            uint32_t bins[PL_CB1_DYNAMIC_BINS];
+            if(!ctx->discard_pending){
+                memcpy(bins,ctx->histogram->data,sizeof(bins));
+                pl_cb1_update_scene_peak_with_speed(&ctx->scene,bins,curve->hdr_mapping.dynamic.adaptation_speed);
+            }
+            ctx->pending=ctx->discard_pending=false;
+        }
+        float master=source->color.transfer==PL_COLOR_TRC_HLG ? 1000 : source->color.hdr.max_luma;
+        if(!isfinite(master) || master<=0 || master>10000)
+            master=source->color.hdr.max_cll;
+        if(!isfinite(master) || master<=0 || master>10000)
+            master=curve->hdr_mapping.dynamic.fallback_peak;
+        *scene=(struct cb1_hdr10_ai_scene){ctx->scene.mapped_nits,ctx->scene.average_nits,master};
+        if(!ctx->sampling_unavailable && !ctx->pending && ctx->cadence++%3==0 &&
+           (curve->hdr_mapping.dynamic.strength || curve->hdr_mapping.dynamic.limit_highlights)){
+            const uint32_t zero[PL_CB1_DYNAMIC_BINS]={0};
+            if(!ctx->histogram && gpu->limits.max_ssbo_size>=sizeof(zero) &&
+               gpu->glsl.version>=(gpu->glsl.gles?310:430))
+                ctx->histogram=pl_buf_create(gpu,pl_buf_params(.size=sizeof(zero),.storable=true,
+                    .host_writable=true,.host_mapped=true,.initial_data=zero));
+            if(ctx->histogram && ctx->histogram->data){
+                pl_buf_write(gpu,ctx->histogram,0,zero,sizeof(zero));
+                histogram=ctx->histogram;
+            }else{
+                ctx->sampling_unavailable=true;
+            }
+        }
+    }
+    if(!isfinite(scene->mastering_peak) || scene->mastering_peak<=0 || scene->mastering_peak>10000)
+        return NULL;
+    struct dvbridge_curve_config resolved=*curve;
+    resolved.hdr_mapping.source_peak=scene->peak;
+    resolved.hdr_mapping.dynamic.scene_average=scene->average;
+    resolved.hdr_mapping.dynamic.fallback_peak=scene->mastering_peak;
+    bool ok=cb1_ai_curve_render_measured(gpu,ctx->renderer,source,chroma,&resolved,
+        &ctx->frame,&ctx->hlg_pq,histogram);
+    if(histogram && !ok && !pl_gpu_is_failed(gpu)){
+        ctx->sampling_unavailable=true;
+        pl_renderer_reset_errors(ctx->renderer,NULL);
+        ok=cb1_ai_curve_render_measured(gpu,ctx->renderer,source,chroma,&resolved,
+            &ctx->frame,&ctx->hlg_pq,NULL);
+    }
+    ctx->pending|=histogram && !ctx->sampling_unavailable;
+    return ok?&ctx->frame:NULL;
+}
+
+
+const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scratch,
+    pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
+    const struct dvbridge_curve_config *curve)
+{
+    return cb1_hdr10_ai_curve_render_frame(scratch,gpu,source,chroma,curve,NULL,0,false);
 }

@@ -16,6 +16,14 @@ bool cb1_hdr10_ai_curve_identity(const struct dvbridge_curve_config *curve);
 const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scratch,
     pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
     const struct dvbridge_curve_config *curve);
+struct cb1_hdr10_ai_scene {
+    float peak, average, mastering_peak;
+};
+/* Analysis initializes the frame snapshot. Presentation reuses it without
+ * sampling again. The caller retains the snapshot with the source identity. */
+const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve **scratch,
+    pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
+    const struct dvbridge_curve_config *curve,struct cb1_hdr10_ai_scene *scene,uint64_t stream,bool analyse);
 void cb1_hdr10_ai_curve_destroy(struct cb1_hdr10_ai_curve **scratch);
 enum cb1_source_description_flags {
     CB1_SOURCE_HDR10PLUS=1, CB1_SOURCE_SCENE_REFRESH=2, CB1_SOURCE_STATISTICS=4,

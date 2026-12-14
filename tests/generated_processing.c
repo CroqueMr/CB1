@@ -2,7 +2,7 @@
 #include "reference_test.h"
 #include "cb1_hdr10_curve_surface.h"
 
-enum { WIDTH = 16, HEIGHT = 8, PELS = WIDTH * HEIGHT };
+enum { WIDTH = 128, HEIGHT = 128, PELS = WIDTH * HEIGHT };
 
 enum layout { P010, NV12, PLANAR420_10, PLANAR444_10, PLANAR420_8 };
 static struct pl_frame input_frame(pl_gpu gpu, enum pl_color_transfer transfer, enum layout layout)
@@ -162,10 +162,58 @@ static void check_mapping(pl_gpu gpu,pl_renderer renderer)
     pl_tex_destroy(gpu,&input.planes[1].texture);
 }
 
+#ifdef CB1_HAS_HDR10_AI
+#include "cb1_hdr10_ai.h"
+static void check_dynamic_replay(pl_gpu gpu)
+{
+    struct pl_frame source=input_frame(gpu,PL_COLOR_TRC_PQ,P010);
+    uint16_t luma[PELS];
+    for (unsigned i=0;i<PELS;i++) luma[i]=(64+((i+5)%16)*49)<<6;
+    const pl_fmt format=source.planes[0].texture->params.format;
+    pl_tex_destroy(gpu,&source.planes[0].texture);
+    source.planes[0].texture=pl_tex_create(gpu,pl_tex_params(.w=WIDTH,.h=HEIGHT,
+        .format=format,.sampleable=true,.initial_data=luma));
+    assert(source.planes[0].texture);
+    struct cb1_hdr10_ai_curve *scratch=NULL;
+    const struct dvbridge_curve_config profile={.source_hdr=true,.output_hdr10=true,
+        .revision=1,.profile_id=1,.profile_revision=1,.target_nits=10000,.sdr_white_nits=203,
+        .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=2050,.expansion_start=.1f,
+            .dynamic={.strength=1,.fallback_peak=1000,.adaptation_speed=1,.limit_highlights=true}}};
+    struct cb1_hdr10_ai_scene initial={0},current={0};
+    uint16_t first[PELS*4],replay[PELS*4];
+    const struct pl_frame* surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,
+        &profile,&initial,11,true);
+    assert(surface && initial.peak==0 && initial.mastering_peak==4000);
+    read_surface(gpu,surface,first);
+    for(unsigned i=0;i<5;i++){
+        pl_gpu_finish(gpu);
+        surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,11,true);
+        assert(surface);
+    }
+    assert(current.peak>0 && current.average>0);
+    read_surface(gpu,surface,replay);
+    assert(memcmp(first,replay,sizeof(first)));
+    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&initial,11,false);
+    assert(surface);
+    read_surface(gpu,surface,replay);
+    assert(!memcmp(first,replay,sizeof(first)));
+    source.color.transfer=PL_COLOR_TRC_HLG;
+    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,12,true);
+    assert(surface && current.mastering_peak==1000 && current.peak==0);
+    pl_gpu_finish(gpu);
+    cb1_hdr10_ai_curve_destroy(&scratch);
+    for(int p=0;p<source.num_planes;p++)
+        pl_tex_destroy(gpu,&source.planes[p].texture);
+}
+#endif
+
 int main(void)
 {
     struct reference_gpu context=reference_gpu_create();
     pl_gpu gpu=context.gl->gpu;
+#ifdef CB1_HAS_HDR10_AI
+    check_dynamic_replay(gpu);
+#endif
     pl_renderer renderer=pl_renderer_create(context.log,gpu);
     assert(renderer);
     check(gpu,renderer,PL_COLOR_TRC_PQ,P010);
