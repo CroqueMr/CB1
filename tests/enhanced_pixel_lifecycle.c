@@ -191,7 +191,7 @@ static void adaptive_storage_ownership(pl_gpu gpu)
     const size_t sizes[]={256,128,4096};
     r->enhanced_authored=true;
     for(unsigned step=0;step<3;step++){
-        assert(dv_allocate(r,sizes[step]));
+        assert(dv_allocate(r,sizes[step],true));
         if(step==1)assert(!memcmp(held,r->dv.buffers,sizeof(held)) && r->dv.mapped==mapping && r->dv.sampler==sampler);
         memcpy(held,r->dv.buffers,sizeof(held));mapping=r->dv.mapped;sampler=r->dv.sampler;
         GLint previous;glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING,&previous);
@@ -204,16 +204,16 @@ static void adaptive_storage_ownership(pl_gpu gpu)
         PFNGLCLIENTWAITSYNCPROC genuine=r->dv.wait_sync;
         r->dv.wait_sync=storage_timeout;dvbridge_render_dv_policy_cancel(r);
         assert(dvbridge_render_dv_policy_poll(r)==DVBRIDGE_DV_BUSY);
-        assert(!dv_allocate(r,sizes[step]) && "Pending cancellation cannot recycle storage");
+        assert(!dv_allocate(r,sizes[step],true) && "Pending cancellation cannot recycle storage");
         for(unsigned k=0;k<3;k++)assert(glIsBuffer(held[k]));
         r->dv.wait_sync=genuine;assert(finish(r)==DVBRIDGE_DV_IDLE);
     }
     /* The AI allocation contract remains frame-owned while DV storage is idle. */
-    r->enhanced_authored=false;assert(dv_allocate(r,128));
+    r->enhanced_authored=false;assert(dv_allocate(r,128,false));
     GLuint owned[3];memcpy(owned,r->dv.buffers,sizeof(owned));assert(!r->dv.borrowed_storage);
     r->dv.active=true;assert(dv_last_use(r));dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
     for(unsigned k=0;k<3;k++)assert(!glIsBuffer(owned[k]) && glIsBuffer(held[k]));
-    r->enhanced_authored=true;assert(dv_allocate(r,256));
+    r->enhanced_authored=true;assert(dv_allocate(r,256,true));
     assert(!memcmp(held,r->dv.buffers,sizeof(held)) && r->dv.mapped==mapping);
     r->dv.active=true;assert(dv_last_use(r));PFNGLCLIENTWAITSYNCPROC genuine=r->dv.wait_sync;
     r->dv.wait_sync=storage_timeout;dvbridge_renderer_destroy(r);
