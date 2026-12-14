@@ -73,6 +73,14 @@ static void check_native_inputs(pl_gpu gpu,struct dvbridge_renderer *renderer,
         float mapped[32];
         reference_read(gpu,output,0,0,8,1,mapped);
         assert(memcmp(row,mapped,sizeof(row)));
+        if(!family){
+            const float light=mapped[28]*policy->tv.peak_nits;
+            const float input=100*powf(980.0f/1023,2.4f);
+            const float expected=pl_cb1_hdr_mapping_sample(profile.hdr_mapping,input);
+            if(fabsf(light-expected)>15)
+                fprintf(stderr,"SDR expansion: %.1f nits (reference %.1f)\n",light,expected);
+            assert(fabsf(light-expected)<=15);
+        }
         assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,12,false));
         assert(dvbridge_render_player_led_source(renderer,policy,&source,output,NULL));
         reference_read(gpu,output,0,0,8,1,mapped);
