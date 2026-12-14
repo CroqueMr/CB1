@@ -7,20 +7,24 @@
 | Dolby Vision to Dolby Vision Reference | `CB1-DVDVR.1.0` |
 | Dolby Vision Master Reference | `CB1-DVDVMR.1.1` |
 | Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.1` |
-| Dolby Vision to HDR10 Rendering | `CB1-DVHDR10B.1.0` |
-| LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.1` |
-| LLDV Reference – Native | `CB1-DVLLDV.1.1` |
-| Dolby Vision to HDR10+ | `CB1-DVHDR10P.1.0` |
+| Dolby Vision to HDR10 Rendering | `CB1-DVHDR10B.1.1` |
+| LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.3` |
+| LLDV Reference – Native | `CB1-DVLLDV.1.3` |
+| Dolby Vision to HDR10+ | `CB1-DVHDR10P.1.1` |
 | Dolby Vision to Dolby Vision Adaptive HDR Mapping | `CB1-DVDVA.1.0` |
-| HDR10 to Dolby Vision Rendering, AI-assisted | `CB1-HDR10DVR.1.0` |
+| HDR10 to Dolby Vision Rendering, AI-assisted | `CB1-HDR10DVR.1.1` |
 | HDR10 to Dolby Vision Adaptive HDR Mapping, AI-assisted | `CB1-HDR10DVA.1.1` |
-| HDR10+ to Dolby Vision Rendering, metadata-guided | `CB1-HDR10PDVR.1.0` |
+| HDR10+ to Dolby Vision Rendering, metadata-guided | `CB1-HDR10PDVR.1.1` |
 | Dolby Vision to SDR Rendering | `CB1-DVSDR.1.0` |
 | HDR10/HDR10+ to SDR Rendering | `CB1-HDR10SDR.1.0` |
 | Plain HLG to SDR | `CB1-HLGSDR.1.0` |
-| Plain HLG to Dolby Vision Rendering | `CB1-HLGDVR.1.0` |
+| Plain HLG to Dolby Vision Rendering | `CB1-HLGDVR.1.1` |
 | SDR to HDR10 Rendering | `CB1-SDRHDR10.1.0` |
 | SDR to Dolby Vision Rendering | `CB1-SDRDVR.1.1` |
+| HLG to Dolby Vision LLDV Rendering | `CB1-HLGLLDV.1.1` |
+| HDR10+ to Dolby Vision LLDV Rendering | `CB1-HDR10PLLDV.1.1` |
+| HDR10 to Dolby Vision LLDV Rendering | `CB1-HDR10LLDV.1.1` |
+| SDR to Dolby Vision LLDV Rendering | `CB1-SDRLLDV.1.1` |
 
 Both SDR conversions decode the source matrix, range and transfer before mapping
 linear color to BT.2020. Their shared fixed curve maps a neutral 90% BT.1886
