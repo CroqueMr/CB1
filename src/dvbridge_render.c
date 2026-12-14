@@ -738,8 +738,10 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             h->failed|=!pl_shader_cb1_apply_processing_bounded(p->sh,h->creative_state,processing,
                 pl_raw_primaries_get(h->creative_target.primaries),h->creative_target.hdr.max_luma,
                 cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),
-                replace ? authored.hdr_mapping.target_peak : 0);
-            if (pl_cb1_dynamic_mapping(authored.hdr_mapping.mode))
+                replace && pl_cb1_mapping_limits_output(authored.hdr_mapping) ?
+                    authored.hdr_mapping.target_peak : 0);
+            if (pl_cb1_dynamic_mapping(authored.hdr_mapping.mode) &&
+                pl_cb1_mapping_limits_output(authored.hdr_mapping))
                 pl_shader_cb1_dynamic_cap(p->sh,authored.hdr_mapping.target_peak);
             if (!h->failed && h->studio_peak && !h->detail)
                 pl_shader_cb1_sample_output_peak(p->sh,h->studio_peak,
@@ -2127,8 +2129,10 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     } else if (!r->sdr_reconstruction && (!direct || !direct->curve)) {
         resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
     }
-    if (session && curve && curve->hdr_mapping.target_peak)
-        target.color.hdr.max_luma = curve->hdr_mapping.target_peak;
+    if (session && curve && curve->hdr_mapping.target_peak) {
+        target.color.hdr.max_luma = dvbridge_hdr10_output_peak(session->target.hdr.max_luma, curve->hdr_mapping);
+        r->reconstructed_color = target.color;
+    }
     const struct pl_cb1_luminance_curve *video_curve = session || (!policy && !direct && !packed && !master && !enhanced_reconstruction) ? curve : NULL;
     if(direct && direct->sdr_target) {
         sdr_final_params(&params);
@@ -2509,7 +2513,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
     }
     struct active_mask mask={.rect={margins[0],margins[2],target_width-margins[1],target_height-margins[3]}};
     if(policy)memcpy(mask.rect,area,sizeof(area));
-    mask.maximum_pq=policy?cb1_hdr10_expert_ceiling(policy):dv_ideal_pq(session->target.hdr.max_luma);
+    mask.maximum_pq=policy?cb1_hdr10_expert_ceiling(policy):dv_ideal_pq(r->reconstructed_color.hdr.max_luma);
     if(direct && direct->flip){float top=mask.rect[1];mask.rect[1]=target_height-mask.rect[3];mask.rect[3]=target_height-top;}
     const struct pl_hook blank={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
         .priv=&mask,.hook=mask_active_area,.signature=0x4342314853430001ULL};
@@ -2958,7 +2962,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     render->rendered=trimmed && pl_shader_cb1_apply_processing_at_cap(p->sh,render->state,processing,target,
             plan->creative.policy.tv.peak_nits,cb1_hdr10_expert_linear_cap(&plan->creative.policy));
     if (render->rendered && render->curve &&
-        pl_cb1_dynamic_mapping(render->curve->hdr_mapping.mode))
+        pl_cb1_dynamic_mapping(render->curve->hdr_mapping.mode) &&
+        pl_cb1_mapping_limits_output(render->curve->hdr_mapping))
         pl_shader_cb1_dynamic_cap(p->sh,render->curve->hdr_mapping.target_peak);
     if (render->rendered && sample_black)
         render->rendered=pl_shader_custom(p->sh,&zero);

@@ -577,6 +577,48 @@ static struct dvbridge_creative_plan render_creative_receipt(struct dvbridge_ren
     return receipt;
 }
 
+static void check_dynamic_limit(pl_gpu gpu,struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *base,const struct pl_frame *source,AVDOVIMetadata *metadata,
+    size_t bytes,pl_tex target)
+{
+    for (unsigned route=0;route<2;route++) {
+        struct dvbridge_policy policy=*base;
+        policy.tv.peak_nits=2400;
+        if(route) {
+            policy.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_generation=policy.lldv_edid_version=0;
+            memset(policy.lldv_primaries,0,sizeof(policy.lldv_primaries));
+        }
+        float peaks[2]={0};
+        for(unsigned limit=0;limit<2;limit++){
+            struct dvbridge_curve_config curve={
+                .revision=policy.revision,.source_hdr=true,.output_hdr10=true,
+                .target_nits=2400,.sdr_white_nits=203,.gamut=policy.tv.gamut,
+                .black_nits=policy.expert_black_nits,
+                .profile_id=1,.profile_revision=1+limit,
+                .processing={.quick={.black_nits=policy.expert_black_nits,.white_nits=203,.peak_nits=600,.domain_nits=2400,
+                    .shadow_end_nits=203,.shadow_strength=.4f}},
+                .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=600,
+                    .expansion_start=.1f,.dynamic={.strength=1,.fallback_peak=4000,
+                        .adaptation_speed=1,.limit_highlights=limit}}
+            };
+            assert(dvbridge_curve_controls_validate(&curve));
+            render_creative_receipt(renderer,&policy,source,metadata,bytes,target,&curve);
+            float row[32];
+            reference_read(gpu,route ? dvbridge_render_texture(renderer) : target,0,0,8,1,row);
+            for(unsigned i=0;i<32;i++)
+                if(i%4!=3)peaks[limit]=fmaxf(peaks[limit],row[i]);
+            if(route){
+                peaks[limit]=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,peaks[limit]);
+            }else{
+                peaks[limit]*=2400;
+            }
+        }
+        assert(peaks[0]>650 && peaks[0]<2410);
+        assert(peaks[1]>200 && peaks[1]<610);
+    }
+}
+
 static void check_l3_receipt(struct dvbridge_renderer *renderer,const struct dvbridge_policy *base,
     const struct pl_frame *source,const AVDOVIMetadata *metadata,size_t bytes,pl_tex target)
 {
@@ -1017,6 +1059,7 @@ int main(int argc,char **argv)
     check_post_trim_gain(gpu,renderer,&source,&policy,meta,bytes,output,&curve);
     check_advanced_target(gpu,renderer,&policy,&source,meta,bytes,output,carrier);
     check_fel(gpu,renderer,&source,&policy,meta,bytes,output,&profile);
+    check_dynamic_limit(gpu,renderer,&policy,&source,meta,bytes,output);
     check_l3_receipt(renderer,&policy,&source,meta,bytes,output);
     check_l2_receipt(renderer,&policy,&source,meta,bytes,output);
     if(argc==2 && !strcmp(argv[1],"host")){
