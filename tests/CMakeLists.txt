@@ -79,7 +79,7 @@ add_test(NAME expert_chroma COMMAND expert_chroma)
 set_tests_properties(expert_chroma PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
 if(CB1_CURVE_TESTS_ONLY)
-  foreach(name policy presentation_transaction sdr_render sdr_direct_guards)
+  foreach(name policy presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition)
     add_executable(${name} ${name}.c)
     target_link_libraries(${name} PRIVATE dvbridge_core)
     target_include_directories(${name} PRIVATE "${CMAKE_BINARY_DIR}/src")
