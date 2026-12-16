@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="232" viewBox="0 0 1200 232" role="img" aria-labelledby="title">
+  <title id="title">CB1 Engine | Dolby Vision Master Reference | HDR10+ · LLDV · HDR to Dolby Vision</title>
+  <rect x="1" y="1" width="1198" height="230" rx="19" fill="#0c0f11" stroke="#31373b" stroke-width="2"/>
+  <g font-family="DejaVu Sans, Arial, Helvetica, sans-serif">
+    <text x="66" y="137" font-size="67" font-weight="750" letter-spacing="-2.5" fill="#f1f4f6"><tspan fill="#67e28e">CB1</tspan> Engine</text>
+    <rect x="537" y="62" width="5" height="108" rx="2.5" fill="#67e28e"/>
+    <text x="587" y="99" font-size="32" font-weight="700" fill="#f1f4f6">Dolby Vision Master Reference</text>
+    <text x="588" y="148" font-size="24" font-weight="700" fill="#67e28e">HDR10+<tspan fill="#a8b4bb">&#160;&#160;·&#160;&#160;</tspan>LLDV<tspan fill="#a8b4bb">&#160;&#160;·&#160;&#160;</tspan>HDR to Dolby Vision</text>
+  </g>
+</svg>

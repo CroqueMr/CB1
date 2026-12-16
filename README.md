@@ -1,4 +1,4 @@
-![CB1 Engine](docs/images/cb1-engine-banner.webp)
+![CB1 Engine — Dolby Vision Master Reference, HDR10+, LLDV and HDR to Dolby Vision](docs/images/cb1-engine-banner.svg)
 
 # CB1 v2.2
 
