@@ -9,6 +9,55 @@
 
 #include "hdr10_expert_fixture.h"
 
+/* V6 uses a 13-byte L8 with Clip at opposite endpoints and neutral L2. */
+static AVDOVIDmData clip_anchor(unsigned id,unsigned clip)
+{
+    AVDOVIDmData a=player_led_l8(2048,2048);
+    a.l8.target_display_index=a.dvbridge_original_bytes[0]=id;
+    a.l8.ms_weight=2048;
+    a.dvbridge_original_bytes[8]=8;
+    a.l8.clip_trim=clip;
+    a.dvbridge_original_length=13;
+    a.dvbridge_original_bytes[11]=clip>>8;
+    a.dvbridge_original_bytes[12]=clip;
+    return a;
+}
+
+static void player_led_clip(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3559,2191}};
+    AVDOVIDmData *l2=av_dovi_get_ext(m,1);
+    m->num_ext_blocks=3;
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={775,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    for(unsigned route=0;route<2;route++){
+        policy.mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+        for(unsigned i=0;i<3;i++){
+            const unsigned clip=(unsigned[]){0,2048,4095}[i];
+            *av_dovi_get_ext(m,2)=clip_anchor(28,clip);
+            struct cb1_hdr10_expert_plan plan;
+            struct dvbridge_cm4_coefficients cm4;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
+            assert(plan.creative.l8_coverage.applied&(1u<<7));
+            assert(!(plan.creative.applied_levels&((1u<<2)|(1u<<3))));
+            assert(cm4.clip_strength==.25*((double)clip-2048)/2048);
+            assert(plan.tone_shape[0]==0 && plan.tone_shape[1]==0 && plan.tone_shape[2]==0);
+        }
+        /* A compatibility trim must not leak into a neutral HDR anchor. */
+        l2->l2.trim_slope=3072;
+        *av_dovi_get_ext(m,2)=clip_anchor(28,2048);
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4 && plan.tone_shape[0]==0);
+        assert(!plan.creative.l2_coverage.applied && cm4.clip_strength==0);
+        l2->l2.trim_slope=2048;
+    }
+}
+
 static void player_led_plan(void)
 {
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
@@ -344,6 +393,7 @@ int main(void)
     optional_l6_mastering_range();
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
+    player_led_clip();
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.005};
     for(unsigned residual=0;residual<2;residual++){
