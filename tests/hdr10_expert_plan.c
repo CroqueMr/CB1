@@ -281,6 +281,44 @@ static AVDOVIDmData l3_offsets(unsigned minimum, unsigned maximum, unsigned aver
     };
 }
 
+static void player_led_l3_average_limits(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    *av_dovi_get_ext(m,2)=clip_anchor(1,2048);
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={775,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    for(unsigned route=0;route<2;route++){
+        policy.mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+        struct cb1_hdr10_expert_plan p;
+        struct dvbridge_cm4_coefficients c;
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
+        for(unsigned i=0;i<2;i++){
+            *av_dovi_get_ext(m,1)=l3_offsets(2219,2048,i?2951:903);
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(p.creative.analysis[0]==354 && p.creative.analysis[1]==3849);
+            assert(p.creative.analysis[2]==(i?3849:354));
+            assert(p.creative.applied_levels&(1u<<3));
+            assert(p.shadow_offset>0 && p.tone.function==&pl_tone_map_st2094_10);
+        }
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3849,2290}};
+        *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,0);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(!p.creative.analysis[2] && p.tone.constants.knee_default==p.tone.constants.knee_minimum);
+
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,1229}};
+        *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2112);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.tone.function==&pl_tone_map_clip && !(p.creative.applied_levels&(1u<<3)));
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3079,1229}};
+        *av_dovi_get_ext(m,1)=l3_offsets(2048,1800,2048);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.tone.function==&pl_tone_map_clip && (p.creative.applied_levels&(1u<<3)));
+    }
+    av_free(m);
+}
+
 static void player_led_preserves_l3_when_minimum_is_below_black(void)
 {
     size_t bytes;
@@ -495,6 +533,7 @@ int main(void)
 {
     l2_preserves_authored_endpoint();
     optional_l6_mastering_range();
+    player_led_l3_average_limits();
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     player_led_clip();
