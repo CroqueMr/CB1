@@ -163,7 +163,8 @@ static bool cm4_same_gamut(const struct pl_raw_primaries *a,const struct pl_raw_
 static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p,bool player_led)
 {
     bool seen8[256]={0},seen10[256]={0},unknown=false,has_controls=false;
-    bool lower_ambiguous=false,upper_ambiguous=false;
+    bool lower_ambiguous=false,upper_ambiguous=false,rejected_gamut=false;
+    struct dvbridge_cm4_anchor reference={0};
     static const enum pl_color_primaries output_prim[]={
         [DVBRIDGE_GAMUT_BT709]=PL_COLOR_PRIM_BT_709,
         [DVBRIDGE_GAMUT_P3_D65]=PL_COLOR_PRIM_DISPLAY_P3,
@@ -208,9 +209,16 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             resolved=true;
         }
         if(!resolved){unknown=true;continue;}
+        if(player_led && id==1){
+            reference=a;
+            continue;
+        }
         if(player_led && id==42)continue; /* PQ cinema trim, not a home display. */
         if(a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=p->cm4_output.transfer)continue;
-        if(player_led_bt709 && !cm4_same_gamut(&a.target.primaries,&display))continue;
+        if(player_led_bt709 && !cm4_same_gamut(&a.target.primaries,&display)){
+            rejected_gamut=true;
+            continue;
+        }
         // A transport fit does not change the target that was declared by the display.
         int gamut=has_reported && cm4_same_gamut(&a.target.primaries,&reported)?5:
             cm4_same_gamut(&a.target.primaries,&display)?4:0;
@@ -250,6 +258,11 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             }else if(a.target.max_pq==p->cm4_upper.target.max_pq)upper_ambiguous=true;
         }
     }
+    /* Interpolate creative controls from the home reference. Its transfer
+     * and primaries never replace the PQ display or an authored HDR grade. */
+    if(reference.present && !p->cm4_lower.present &&
+       (p->cm4_upper.present || (!unknown && !rejected_gamut)))
+        p->cm4_lower=reference;
     bool unknown_blocks_selection=unknown && (p->policy.mode!=DVBRIDGE_MODE_HDR10_EXPERT ||
         (!p->cm4_lower.present && !p->cm4_upper.present));
     p->cm4_targets=!has_controls?DVBRIDGE_CM4_NO_CONTROLS:unknown_blocks_selection?DVBRIDGE_CM4_UNKNOWN_TARGET:
@@ -257,10 +270,13 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         DVBRIDGE_CM4_INCOMPATIBLE_TARGETS:DVBRIDGE_CM4_TARGETS_RESOLVED;
     if(p->cm4_targets!=DVBRIDGE_CM4_TARGETS_RESOLVED){
         p->cm4_lower=p->cm4_upper=(struct dvbridge_cm4_anchor){0};
-    }else if(p->cm4_lower.present && p->cm4_upper.present &&
-             p->cm4_upper.target.max_pq>p->cm4_lower.target.max_pq){
-        p->cm4_weight=(double)(p->cm4_output.max_pq-p->cm4_lower.target.max_pq)/
-            (p->cm4_upper.target.max_pq-p->cm4_lower.target.max_pq);
+    }else if(p->cm4_lower.present && p->cm4_upper.present){
+        p->cm4_weight=cb1_trim_weight(p->cm4_output.max_pq,p->cm4_lower.target.max_pq,
+                                     p->cm4_upper.target.max_pq);
+    }else if(reference.present && p->cm4_lower.present &&
+             p->master_pq>p->cm4_lower.target.max_pq){
+        p->cm4_weight=cb1_trim_weight(p->cm4_output.max_pq,p->cm4_lower.target.max_pq,
+                                     p->master_pq);
     }
     return true;
 }
@@ -325,6 +341,13 @@ static bool cm4_decode(struct dvbridge_cm4_coefficients *c,const struct dvbridge
     }
     return true;
 }
+static bool cm4_hdr_target(const struct dvbridge_cm4_target *target,
+                           const struct pl_raw_primaries *prim)
+{
+    return cm4_same_gamut(prim,&target->primaries) &&
+        (target->transfer==PL_COLOR_TRC_UNKNOWN || target->transfer==PL_COLOR_TRC_PQ);
+}
+
 bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     const struct dvbridge_creative_plan *p)
 {
@@ -341,13 +364,21 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
         &a->target.primaries.red,&a->target.primaries.green,&a->target.primaries.blue,&a->target.primaries.white,
         &b->target.primaries.red,&b->target.primaries.green,&b->target.primaries.blue,&b->target.primaries.white};
     for(int i=0;i<12;i++)if(!isfinite(xy[i]->x) || !isfinite(xy[i]->y))return false;
-    if(!pl_primaries_valid(prim) || !cm4_same_gamut(prim,&a->target.primaries) ||
-       !cm4_same_gamut(prim,&b->target.primaries) ||
-       (a->target.transfer!=PL_COLOR_TRC_UNKNOWN && a->target.transfer!=PL_COLOR_TRC_PQ) ||
-       (b->target.transfer!=PL_COLOR_TRC_UNKNOWN && b->target.transfer!=PL_COLOR_TRC_PQ))return false;
+    if(!pl_primaries_valid(prim))return false;
+    const bool reference=p->policy.mode==DVBRIDGE_MODE_HDR10_EXPERT &&
+        p->cm4_lower.present && a->target.origin==DVBRIDGE_CM4_PRESET &&
+        a->target.display_index==1 && a->target.transfer==PL_COLOR_TRC_BT_1886;
+    if(!reference && !cm4_hdr_target(&a->target,prim))return false;
+    if(b!=a && !cm4_hdr_target(&b->target,prim))return false;
     struct dvbridge_cm4_coefficients c,d;
     if(!cm4_decode(&c,&a->controls) || !cm4_decode(&d,&b->controls))return false;
-    double w=p->cm4_lower.present && p->cm4_upper.present?p->cm4_weight:0;
+    if(reference)c.detail_mix=0; /* Tone Detail is disabled for the SDR reference. */
+    double w=p->cm4_weight;
+    if(!p->cm4_upper.present && w>0){
+        /* The untrimmed master is an endpoint, not an authored L8 block. */
+        cm4_decode(&d,&(struct dvbridge_cm4_controls){0});
+        d.present=c.present;
+    }
 #define BLEND(field) c.field+=(d.field-c.field)*w
     for(int i=0;i<3;i++)BLEND(sop[i]);
     BLEND(chroma_base);BLEND(saturation_gain);BLEND(mid_exponent);BLEND(clip_strength);BLEND(detail_mix);
