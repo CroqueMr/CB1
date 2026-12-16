@@ -138,8 +138,11 @@ The public table does not specify preset black levels; `min_pq_present=false`
 retains that gap rather than inventing a minimum. Custom L10 retains its
 explicit minimum. Manual output retains only the user's peak and gamut.
 L10 has no EOTF field; custom transfer remains explicitly unknown.
-IDs 24 and 25 are custom targets, not reserved presets. Their L10 descriptors
-must pass the same raw/parsed bounds and primaries validation as other custom targets.
+For player-led home rendering, IDs 24 and 25 without an explicit L10
+identify the 300-nit P3-D65 and BT.2020 PQ targets respectively. An explicit
+L10 takes precedence and must pass raw/parsed validation. The 108-nit
+cinema target (42) is excluded even though its transfer is PQ. This
+selection does not change authoring or TV-led metadata.
 
 The target resolver selects nearest anchors matching the manual gamut at
 signed 16-bit coordinate precision and matching transfer, with a bounded

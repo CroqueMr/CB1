@@ -160,7 +160,7 @@ static bool cm4_same_gamut(const struct pl_raw_primaries *a,const struct pl_raw_
     return true;
 }
 
-static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p)
+static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p,bool player_led)
 {
     bool seen8[256]={0},seen10[256]={0},unknown=false,has_controls=false;
     bool lower_ambiguous=false,upper_ambiguous=false;
@@ -199,7 +199,16 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             if(t->level==10 && t->l10.target_display_index==e->l8.target_display_index)
                 resolved=cm4_custom_target(t,&a.target)==1;
         }
+        /* Older streams can define these IDs explicitly in L10. */
+        const unsigned id=e->l8.target_display_index;
+        if(player_led && !seen10[id] && (id==24 || id==25)){
+            a.target=(struct dvbridge_cm4_target){.display_index=id,.max_pq=lround(pq(300)),
+                .primaries=*pl_raw_primaries_get(id==24?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020),
+                .transfer=PL_COLOR_TRC_PQ,.origin=DVBRIDGE_CM4_PRESET};
+            resolved=true;
+        }
         if(!resolved){unknown=true;continue;}
+        if(player_led && id==42)continue; /* PQ cinema trim, not a home display. */
         if(a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=p->cm4_output.transfer)continue;
         if(player_led_bt709 && !cm4_same_gamut(&a.target.primaries,&display))continue;
         // A transport fit does not change the target that was declared by the display.
@@ -722,7 +731,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         if(e->l2.target_max_pq<=p.target_pq && (!lower || e->l2.target_max_pq>lower->l2.target_max_pq))lower=e;
         if(e->l2.target_max_pq>=p.target_pq && (!upper || e->l2.target_max_pq<upper->l2.target_max_pq))upper=e;
     }
-    if(p.cm4 && !cm4_targets(m,&p))return out->status;
+    if(p.cm4 && !cm4_targets(m,&p,player_led))return out->status;
     if(l9){
         unsigned index=l9->dvbridge_original_bytes[0];
         if(index!=l9->l9.source_primary_index)return out->status;

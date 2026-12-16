@@ -58,6 +58,45 @@ static void player_led_clip(void)
     }
 }
 
+static void home_display_targets(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={775,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    for(unsigned route=0;route<2;route++){
+        policy.mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        for(unsigned id=24;id<=25;id++){
+            m->num_ext_blocks=3;
+            *av_dovi_get_ext(m,2)=clip_anchor(id,4095);
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
+            const struct dvbridge_cm4_target *target=&plan.creative.cm4_lower.target;
+            assert(target->display_index==id && target->transfer==PL_COLOR_TRC_PQ);
+            assert(target->origin==DVBRIDGE_CM4_PRESET && target->max_pq==2547);
+            assert(pl_raw_primaries_equal(&target->primaries,pl_raw_primaries_get(
+                id==24?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020)));
+        }
+        /* An explicit L10 can assign a different peak to the same ID. */
+        *av_dovi_get_ext(m,3)=(AVDOVIDmData){.level=10,
+            .l10={.target_display_index=25,.target_max_pq=2851,.target_primary_index=2},
+            .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+            .dvbridge_original_bytes={25,0xb2,0x30,0,2}};
+        m->num_ext_blocks=4;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.cm4_lower.target.origin==DVBRIDGE_CM4_CUSTOM);
+        assert(plan.creative.cm4_lower.target.max_pq==2851);
+        m->num_ext_blocks=3;
+        *av_dovi_get_ext(m,2)=clip_anchor(42,4095);
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+        assert(!plan.creative.l8_coverage.applied);
+    }
+    av_free(m);
+}
+
 static void player_led_plan(void)
 {
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
@@ -394,6 +433,7 @@ int main(void)
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     player_led_clip();
+    home_display_targets();
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.005};
     for(unsigned residual=0;residual<2;residual++){
