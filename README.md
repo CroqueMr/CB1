@@ -22,7 +22,8 @@ complete image independently.
 | 8.2 | Yes |
 | 8.4 | Yes |
 | 10 | Yes |
-| 9, legacy profiles, 20 | No |
+| 20 (3D) | Yes, with a compatible 3D player integration |
+| 9, legacy profiles | No |
 
 CM2.9 and CM4 metadata are supported. Profile support does not imply that every
 source contains creative trims or that every output mode applies every field.
