@@ -417,7 +417,11 @@ static bool local_curve_active(const struct pl_cb1_luminance_curve *curve)
 static enum dvbridge_dv_policy_status dv_retire(struct dvbridge_renderer *r);
 static void dv_delete_storage(GLuint buffers[3],GLuint sampler,const void *mapped);
 
+static bool decode_master_codes(pl_shader sh,const struct pl_dovi_metadata *mapping,unsigned depth);
+
 struct reference_hook {
+    const struct pl_dovi_metadata *master_codes;
+    unsigned master_depth;
     float rect[4];
     float enhancement[4]; /* peak/203, brightness, chroma, scene mask */
     bool enhanced;
@@ -691,6 +695,8 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
     if (p->stage == PL_HOOK_SCALED) {
         /* Capture exact reconstructed/scaled black before IPT packing bias.
          * Color management must stay on this shader; otherwise fail closed. */
+        if(h->master_codes && !decode_master_codes(p->sh,h->master_codes,h->master_depth))
+            return (struct pl_hook_res){.failed=true};
         h->scaled_shader = p->sh;
         if (h->quantize)
             h->quantize->scaled_shader = p->sh;
@@ -1882,8 +1888,6 @@ static struct dvbridge_candidate *prepare_picture_candidate(struct dvbridge_rend
     return changed;
 }
 
-static bool decode_master_codes(pl_shader sh,const struct pl_dovi_metadata *mapping,unsigned depth);
-
 static struct pl_hook_res raw_studio_peak(void *priv,const struct pl_hook_params *p)
 {
     const struct active_mask *mask=priv;
@@ -1902,6 +1906,44 @@ static struct pl_hook_res raw_studio_peak(void *priv,const struct pl_hook_params
         .failed=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
             .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
             .body="color=cb1_peak_signal;\n"})};
+}
+
+static bool player_led_options(struct cb1_hdr10_expert_plan *plan,
+    struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired)
+{
+    if(!r->cmv40.mode && !r->l2_trims_disabled)return true;
+    struct cb1_cmv40_options options=r->cmv40;
+    options.tv_peak=policy->tv.peak_nits;
+    struct dvbridge_creative_plan *creative=&plan->creative;
+    const uint64_t source_hash=creative->source_hash;
+    const uint32_t source_levels=creative->preserved_levels;
+    bool rejected=false;
+    for(;;){
+        AVDOVIMetadata *effective=NULL;
+        size_t effective_bytes=0;
+        enum cb1_cmv40_status decision;
+        bool ok=cb1_cmv40_output(&options,metadata,bytes,r->l2_trims_disabled,
+                                 &effective,&effective_bytes,&decision);
+        if(ok && effective)
+            ok=cb1_player_led_prepare(plan,cm4,policy,effective,effective_bytes,paired);
+        av_free(effective);
+        if(ok){
+            creative->source_hash=source_hash;
+            creative->source_bytes=bytes;
+            creative->preserved_levels=source_levels;
+            creative->cmv40_status=rejected?CB1_CMV40_REJECTED:decision;
+            return true;
+        }
+        if(!r->l2_trims_disabled){
+            creative->cmv40_status=CB1_CMV40_REJECTED;
+            return true;
+        }
+        if(!options.mode)return false;
+        /* A rejected optional append must not restore explicitly disabled L2. */
+        options=(struct cb1_cmv40_options){0};
+        rejected=true;
+    }
 }
 
 static void map_display_codes(struct dvbridge_color *mapped, const struct pl_frame *source,
@@ -1930,7 +1972,9 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         return false;
     r->cmv40_status=CB1_CMV40_OFF;
     if(session || policy || enhanced_reconstruction){
-        r->l2_trims_disabled=false;dvbridge_renderer_set_cmv40(r,NULL);
+        if(!policy || policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT)
+            r->l2_trims_disabled=false;
+        dvbridge_renderer_set_cmv40(r,NULL);
     }
     if (r->dv.active) {
         dvbridge_render_dv_policy_cancel(r);
@@ -1977,7 +2021,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if (policy) {
         paired = source->enhancement_layer && pts == el_pts;
         if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
-            if(!cb1_player_led_prepare(&expert,&cm4,policy,metadata,bytes,paired))return false;
+            if(!cb1_player_led_prepare(&expert,&cm4,policy,metadata,bytes,paired) ||
+               !player_led_options(&expert,&cm4,r,policy,metadata,bytes,paired))return false;
             mapped=expert.source;mapped.repr.dovi=&mapped.dovi;
             nominal=expert.target;signal=expert.signal;creative=expert.creative;
         }else{
@@ -2284,6 +2329,30 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         target.crop=(struct pl_rect2df){0,0,target_width,target_height};
     }
     params.cb1_dovi_transport=mask.source_domain;
+    struct pl_cb1_dovi_reference raw;
+    bool authored_fel=false;
+    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
+        /* Reconstruct FEL on its authored grids before decoding to linear RGB. */
+        const struct cb1_master_el_source hint={.filter=r->fel_filter==DVBRIDGE_FEL_BILINEAR ?
+            PL_CB1_DOVI_EL_BILINEAR : PL_CB1_DOVI_EL_MASTER};
+        if(paired && mapped.dovi.nlq_active && !cropped_source && !source->num_overlays &&
+           !geometry.x && !geometry.y && geometry.width==target_width && geometry.height==target_height &&
+           geometry.source_width==target_width && geometry.source_height==target_height &&
+           cb1_master_reference_map(&raw,metadata,bytes,paired)==CB1_MASTER_READY && raw.residual &&
+           pl_cb1_dovi_reference_frame_supported(source,raw.bl_depth) &&
+           cb1_master_reference_select_el(&raw,source,metadata,
+               r->reference_el.filter==PL_CB1_DOVI_EL_PREFILTERED ? &r->reference_el : &hint)){
+            raw.contract=2;
+            params.cb1_dovi_reference=&raw;
+            params.cb1_dovi_transport=true;
+            params.cb1_fast_chroma=false;
+            params.disable_linear_scaling=true;
+            params.sigmoid_params=NULL;
+            processing=0;
+            authored_fel=true;
+            image.color.transfer=PL_COLOR_TRC_LINEAR;
+        }
+    }
     /* Source-domain transport reshapes without PQ decoding or encoding. */
     if(mask.source_domain)processing &= ~CB1_PROCESSING_COLOUR;
     if(processing && cb1_processing_prepare(&r->processing,r->gpu,
@@ -2339,6 +2408,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     params.hooks = hooks;
     params.num_hooks = mask.peak_dovi?2:1;
     struct reference_hook reference = {
+        .master_codes=authored_fel ? &expert.source.dovi : NULL,
+        .master_depth=authored_fel ? raw.output_depth : 0,
         .to_xyz=pl_get_rgb2xyz_matrix(pl_raw_primaries_get(target.color.primaries)),
         .to_bt2020=pl_get_xyz2rgb_matrix(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)),
     };
@@ -2431,8 +2502,14 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         float black=direct?direct->quantize.offset/direct->quantize.maximum:0.0f;
         pl_tex_clear(r->gpu, target.planes[0].texture, (float[4]){black,black,black,1});
     }
+    /* Skip only whole L5 rows. Detail reads adjacent pixels and direct targets
+     * need their own black code, so both keep the full render. */
+    const bool prune=reference.master_codes && !reference.detail && !direct &&
+        geometry.source_width==3840 && geometry.source_height==2160 &&
+        (policy_area[1]>0 || policy_area[3]<2160);
+    if(prune)memcpy(mask.rect,policy_area,sizeof(policy_area));
     r->ready=render_image(r,&image,&target,&params,&mask,policy?&reference:NULL,
-        mask.source_domain && mask.early_mask,video_curve);
+        prune || (mask.source_domain && mask.early_mask),video_curve);
     if(r->ready && direct && direct->custom_quantize)
         r->ready=direct->quantize.called && !direct->quantize.failed;
     if (!r->ready) {
@@ -3024,43 +3101,6 @@ static struct pl_hook_res player_led_detail(void *priv,const struct pl_hook_para
         .repr=p->repr,.components=p->components,.rect=p->rect};
 }
 
-static bool player_led_options(struct player_led_render *render,struct dvbridge_renderer *r,
-    const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired)
-{
-    if(!r->cmv40.mode && !r->l2_trims_disabled)return true;
-    struct cb1_cmv40_options options=r->cmv40;
-    options.tv_peak=policy->tv.peak_nits;
-    struct dvbridge_creative_plan *creative=&render->plan.creative;
-    const uint64_t source_hash=creative->source_hash;
-    const uint32_t source_levels=creative->preserved_levels;
-    bool rejected=false;
-    for(;;){
-        AVDOVIMetadata *effective=NULL;
-        size_t effective_bytes=0;
-        enum cb1_cmv40_status decision;
-        bool ok=cb1_cmv40_output(&options,metadata,bytes,r->l2_trims_disabled,
-                                 &effective,&effective_bytes,&decision);
-        if(ok && effective)
-            ok=cb1_player_led_prepare(&render->plan,&render->cm4,policy,effective,effective_bytes,paired);
-        av_free(effective);
-        if(ok){
-            creative->source_hash=source_hash;
-            creative->source_bytes=bytes;
-            creative->preserved_levels=source_levels;
-            creative->cmv40_status=rejected?CB1_CMV40_REJECTED:decision;
-            return true;
-        }
-        if(!r->l2_trims_disabled){
-            creative->cmv40_status=CB1_CMV40_REJECTED;
-            return true;
-        }
-        if(!options.mode)return false;
-        /* A rejected optional append must not restore explicitly disabled L2. */
-        options=(struct cb1_cmv40_options){0};
-        rejected=true;
-    }
-}
-
 static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex target,pl_buf host,struct dvbridge_creative_plan *applied,
@@ -3088,7 +3128,7 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const struct dvbridge_geometry geometry={w,h,0,0,w,h,w,h};
     if(!cb1_player_led_prepare(&render.plan,&render.cm4,policy,metadata,bytes,paired) ||
        !reference_area(render.area,metadata,geometry) ||
-       !player_led_options(&render,r,policy,metadata,bytes,paired))
+       !player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired))
         return CB1_MASTER_INVALID;
     const float *area=render.area;
     render.masked=area[0]!=0 || area[1]!=0 || area[2]!=w || area[3]!=h;
@@ -3377,6 +3417,7 @@ static bool player_led_compute_init(struct player_led_compute *c, pl_gpu gpu)
         function->glsl,
         PLAYER_LED_COLOR_GLSL
         "vec3 lldv_encode(vec3 rgb){\n"
+        "    if(lldv_scale==0.0)return clamp(rgb,0.0,1.0);\n"
         "    return ", function->name,
         "(vec4(clamp(lldv_matrix*rgb,0.0,1.0)*lldv_scale,1.0)).rgb;\n"
         "}\n"
@@ -3540,7 +3581,7 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
     const unsigned padding = 12 - bits;
     /* GLES image stores require immutable textures. Mutable framebuffer
      * targets keep the raster pass with the same layout and quantization. */
-    if (policy && r->gpu->glsl.gles && r->gpu->glsl.version >= 310) {
+    if (r->gpu->glsl.gles && r->gpu->glsl.version >= 310) {
         GLint bound, immutable;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         glBindTexture(GL_TEXTURE_2D, dst_name);
@@ -3548,9 +3589,11 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
         glBindTexture(GL_TEXTURE_2D, bound);
         if (glGetError() != GL_NO_ERROR)
             return false;
+        /* HDR10 is already BT.2020 PQ. A zero compute scale bypasses both
+         * primary conversion and PQ encoding, preserving the raster contract. */
         if (immutable && player_led_compute_init(&r->player_led_compute, r->gpu))
             return player_led_compute_pack(&r->player_led_compute, src_name, dst_name,
-                src->w, src->h, &columns[0][0], scale, flip, padding);
+                src->w, src->h, &columns[0][0], policy ? scale : 0.0f, flip, padding);
     }
 
     if (!r->player_led_dispatch) {

@@ -129,6 +129,12 @@ The frame-owned plan binds reconstruction, source descriptors, explicit tone
 mapping, target gamut, compatible L2 controls and HDR10 signaling. Required FEL
 must be paired; source metadata remains immutable.
 
+For uncropped, one-to-one FEL pictures with supported enhancement grids, both
+player-led outputs reconstruct the authored codes before linear decoding.
+HDR10 keeps its own target, trim selection and single mapping stage. Its
+4:2:2 packer receives BT.2020 PQ and skips the linear-to-PQ conversion.
+Disable L2 excludes L2 from either plan without suppressing authored L8.
+
 Peak `T` (50–10000 nits), black floor `B` and gamut are independent from other
 circuits' TV profiles. Black presets are OLED 0, LCD/Mini-LED 0.005 and projector
 0.05 nit, or a custom 0–0.5 nit value. Presets estimate black; they do not measure it.

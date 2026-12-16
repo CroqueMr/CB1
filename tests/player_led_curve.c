@@ -396,7 +396,7 @@ static void check_advanced_target(pl_gpu gpu,struct dvbridge_renderer *r,
  * MEL and true no-EL P5 are independent paths through the same processing. */
 static void check_fel(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_frame *base,
     const struct dvbridge_policy *policy,AVDOVIMetadata *meta,size_t bytes,pl_tex output,
-    const struct dvbridge_curve_config *profile)
+    const struct dvbridge_curve_config *profile,pl_tex carrier)
 {
     void *saved=av_memdup(meta,bytes);assert(saved);
     AVDOVIRpuDataHeader *h=av_dovi_get_header(meta);
@@ -418,6 +418,47 @@ static void check_fel(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_fra
     assert(dvbridge_render_player_led(r,policy,&source,meta,bytes,1,1,output,NULL)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,1,again);
     assert(!memcmp(a,again,sizeof a));
+    // Alternating chroma exposes reconstruction on the wrong grid.
+    uint16_t uv[4*4*2];
+    for(unsigned i=0;i<32;i++)uv[i]=(i%4<2?480:544)<<6;
+    pl_tex old=source.planes[1].texture;
+    source.planes[1].texture=pl_tex_create(gpu,pl_tex_params(.w=4,.h=4,.format=old->params.format,
+        .sampleable=true,.initial_data=uv));
+    assert(source.planes[1].texture);
+    assert(dvbridge_render_player_led(r,policy,&source,meta,bytes,1,1,output,NULL)==CB1_MASTER_READY);
+    float linear[32];
+    reference_read(gpu,output,0,0,8,1,linear);
+    const struct dvbridge_policy hdr={.revision=policy->revision,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .expert_black_nits=policy->expert_black_nits,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    const struct dvbridge_identity id={1,1,hdr.revision};
+    const struct dvbridge_geometry geometry={8,8,0,0,8,8,8,8};
+    assert(dvbridge_render_hdr10_policy_rgb(r,&hdr,&id,&source,meta,bytes,1,1,geometry));
+    assert(dvbridge_render_policy_output(r)->fel_reconstructed);
+    float pq[32];
+    reference_read(gpu,dvbridge_render_texture(r),0,0,8,1,pq);
+    for(unsigned i=0;i<32;i++)
+        if(i%4!=3)assert(fabs(wire_pq(linear[i],hdr.tv.peak_nits)-pq[i]) < 1.0/4095);
+    assert(dvbridge_render_hdr10_policy_pack422(r,carrier));
+    uint8_t raster[32],compute[32];
+    read_pack(gpu,carrier,raster);
+    if(gpu->glsl.gles && gpu->glsl.version>=310){
+        GLuint name;
+        glGenTextures(1,&name);
+        glBindTexture(GL_TEXTURE_2D,name);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,8,8);
+        glBindTexture(GL_TEXTURE_2D,0);
+        pl_tex packed=pl_opengl_wrap(gpu,pl_opengl_wrap_params(
+            .texture=name,.target=GL_TEXTURE_2D,.iformat=GL_RGBA8,.width=8,.height=8));
+        assert(packed && dvbridge_render_hdr10_policy_pack422(r,packed));
+        read_pack(gpu,packed,compute);
+        assert(!memcmp(raster,compute,sizeof raster));
+        pl_tex_destroy(gpu,&packed);
+        glDeleteTextures(1,&name);
+    }
+    dvbridge_render_policy_cancel(r);
+    pl_tex_destroy(gpu,&source.planes[1].texture);
+    source.planes[1].texture=old;
     for(unsigned c=0;c<3;c++)av_dovi_get_mapping(meta)->nlq[c]=(AVDOVINLQParams){.vdr_in_max=4096};
     assert(dvbridge_render_player_led(r,policy,base,meta,bytes,1,1,output,NULL)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,1,again);
@@ -725,6 +766,22 @@ static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvb
         trim->l2.trim_slope=2304;
         receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
         assert((receipt.applied_levels&(1u<<2)) && (receipt.l2_coverage.applied&7));
+        const uint64_t original_hash=receipt.source_hash;
+        dvbridge_renderer_set_l2_trims_disabled(renderer,true);
+        receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
+        assert(!(receipt.applied_levels&(1u<<2)) && receipt.source_hash==original_hash);
+        assert((receipt.preserved_levels&(1u<<2)) && !receipt.l2_coverage.applied);
+        assert(isolated->num_ext_blocks==2 && trim->l2.trim_slope==2304);
+        AVDOVIDmData saved=*av_dovi_get_ext(isolated,2);
+        *av_dovi_get_ext(isolated,2)=player_led_l8(3072,2048);
+        isolated->num_ext_blocks=3;
+        receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,NULL);
+        assert((receipt.applied_levels&(1u<<8)) && !(receipt.applied_levels&(1u<<2)));
+        *av_dovi_get_ext(isolated,2)=saved;
+        isolated->num_ext_blocks=2;
+        dvbridge_renderer_set_l2_trims_disabled(renderer,false);
+        receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
+        assert((receipt.applied_levels&(1u<<2)) && receipt.source_hash==original_hash);
         if(native)assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
         receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
         assert(!(receipt.applied_levels&(1u<<2)) && receipt.l2_coverage.applied==0);
@@ -1104,7 +1161,7 @@ int main(int argc,char **argv)
     check_asymmetric(gpu,renderer,&policy,meta,bytes,output,carrier,&curve);
     check_post_trim_gain(gpu,renderer,&source,&policy,meta,bytes,output,&curve);
     check_advanced_target(gpu,renderer,&policy,&source,meta,bytes,output,carrier);
-    check_fel(gpu,renderer,&source,&policy,meta,bytes,output,&profile);
+    check_fel(gpu,renderer,&source,&policy,meta,bytes,output,&profile,carrier);
     check_dynamic_limit(gpu,renderer,&policy,&source,meta,bytes,output);
     check_l3_receipt(renderer,&policy,&source,meta,bytes,output);
     check_l2_receipt(renderer,&policy,&source,meta,bytes,output);
