@@ -1,3 +1,5 @@
+![CB1 Engine](docs/images/cb1-engine-banner.webp)
+
 # CB1 v2.2
 
 CB1 reconstructs Dolby Vision pictures, converts between SDR and HDR formats
