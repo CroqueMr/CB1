@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/5f00846ac146d6afd8dd024ca070230994913e89.tar.gz",
-    "archive": "libplacebo-5f00846ac146d6afd8dd024ca070230994913e89.tar.gz",
-    "archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/64e5d452235ed609c5d9fe19bac7ecb9e60e3df8.tar.gz",
+    "archive": "libplacebo-64e5d452235ed609c5d9fe19bac7ecb9e60e3df8.tar.gz",
+    "archive_sha256": "41242e59e5fc2681705f39a58398b4b618f5487b2cb768012ff8fcd287b77242",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -55,14 +55,16 @@
       "pl_color_map_args.cb1_tone_map (Expert opt-in; PL_CB1_EXPERT_TONE_ABI; rebuild all consumers)",
       "pl_dovi_metadata.cb1_normalized_codes (explicit CB1 adapter; upstream integer code values remain the default)",
       "pl_opengl_create_with_gles_compute (explicit opt-in to core GLES compute; default constructor and parameters ABI unchanged)",
-      "CB1 scene peak and dynamic highlight compression (matched processing and renderer ABI)",
-      "pl_shader_color_map_cb1_expert_mid_contrast (shared PQ LUT; requires the LibreELEC Mid Contrast overlay)"
+      "CB1 scene peak, dynamic compression and bounded highlight expansion (matched processing and renderer ABI)",
+      "pl_shader_color_map_cb1_expert_mid_contrast (shared PQ LUT, included in the pinned fork)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
-    "integration_overlays": {
+    "fork_revision": "64e5d452235ed609c5d9fe19bac7ecb9e60e3df8",
+    "overlay_provenance": {
+      "base_fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
+      "base_archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",
       "repository": "https://github.com/CroqueMr/libreelec-CB1",
-      "revision": "1acdb00ada2029d540ce507c9e8f74454e263e03",
+      "revision": "1176510d6e443e415f10431fe6fab99c6da19fae",
       "directory": "packages/addons/addon-depends/multimedia-tools-depends/libplacebo",
       "patches": {
         "cb1-v2-r130.patch": "3d1677d5fc268f9f802e0f1411c55188853e8a85700bf9bff9805578f3bc07b4",
@@ -77,7 +79,8 @@
         "cb1-st2094-fixed.patch": "8a4fb5d205cbb90b2376901ad7cdd9403c0f780d37225e1027bbeb4c9c44dada",
         "cb1-mastering-peak.patch": "c8d7a6a8df77a41ccc727cbce46fd0e5195bde0a5e9a066032b46448a397510e",
         "cb1-fixed-sdr-gamut.patch": "df4ff242dcad50668c73222a21ff4e273e46b388c17f4f6710646676644e7150",
-        "cb1-dynamic-expansion.patch": "3191d301d2cb30007b4991bc4f05621a70246b4ec35c2f089560b76ceac75128"
+        "cb1-dynamic-expansion.patch": "3191d301d2cb30007b4991bc4f05621a70246b4ec35c2f089560b76ceac75128",
+        "cb1-expansion-output-bound.patch": "328f73f81e537fa6319894c8ad0167705923bc795a0b0ed6944a3436c497bc92"
       }
     }
   },
@@ -127,7 +130,8 @@
     "libplacebo/src/include/libplacebo/shaders.h": "bdc29cddb6545d09ce4b2c6602237cbb5d50c5ac2c1c55cecf9fa4794086bb60",
     "libplacebo/src/include/libplacebo/dispatch.h": "2208cbf66dc61069377d645309852319657be4b12fee6297315a2310ceb75d26",
     "libplacebo/src/renderer.c": "8a4190d670a8f4551ee2e403fecaebdfb5d92a554b1ad5c0588483d89324ce45",
-    "libplacebo/src/shaders/colorspace.c": "d33840ec71062bf003a7a48aa92d358150971867a3da7e2ab94395e7edfd1906",
+    "libplacebo/src/shaders/colorspace.c": "5bf84f8f4bfcad5441c9485af4eba99520b38e726cfbecddf28fa5a0c6380585",
+    "libplacebo/src/tone_mapping.c": "e2c62af2efd38765203025606a0696c907984faba1c25737b9795afa8e0653a0",
     "libplacebo/src/include/libplacebo/shaders/colorspace.h": "60f8cefe73f5e0c4073ee72764e7bdab6fbb676b11249d4e3851e6cae62765f2",
     "libplacebo/src/shaders/sampling.c": "1dcfcf4335cf98dbe2e0a1982cf1f367ed968d1867c883738cf240b434bd5300",
     "ffmpeg/libavcodec/itut35.c": "37147695cfb37df916a4a58859c496ca225b3602fdd483a0ea277564b7a39f02",
