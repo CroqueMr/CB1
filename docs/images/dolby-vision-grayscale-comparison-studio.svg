@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="620" viewBox="0 0 1120 620" role="img" aria-labelledby="title description">
+<title id="title">Dolby Vision grayscale output accuracy</title>
+<desc id="description">Comparison of three playback routes. Master Reference differs on 2.22% of intensity samples and 0.04% of each chroma component. AM6B+ measures 98.78%, 19.46% and 19.46%; Dune measures 90.15%, 31.81% and 31.81%. The second panel shows the minimum and maximum nonzero differences in 12-bit codes.</desc>
+<g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+<rect x="0" y="0" width="1120" height="620" rx="17" fill="#0c0f11"/>
+<rect x="28" y="27" width="6" height="48" rx="3" fill="#67e28e"/>
+<text x="49" y="50" font-size="30" fill="#f1f4f6" font-weight="750" text-anchor="start">Dolby Vision grayscale output accuracy</text>
+<text x="49" y="75" font-size="16" fill="#a8b4bb" font-weight="400" text-anchor="start">Synthetic grayscale test · player output compared with the reference</text>
+<rect x="28" y="102" width="1064" height="208" rx="12" fill="#181c1f"/>
+<rect x="28" y="323" width="1064" height="208" rx="12" fill="#181c1f"/>
+<text x="49" y="131" font-size="22" fill="#f1f4f6" font-weight="700" text-anchor="start">Samples differing from reference (%)</text>
+<text x="1064" y="130" font-size="11" fill="#67e28e" font-weight="700" text-anchor="end">LOWER IS BETTER</text>
+<text x="49" y="352" font-size="22" fill="#f1f4f6" font-weight="700" text-anchor="start">Nonzero difference range (12-bit codes)</text>
+<text x="1064" y="351" font-size="11" fill="#a8b4bb" font-weight="650" text-anchor="end">Δ = PLAYER OUTPUT − REFERENCE</text>
+<text x="277" y="160" font-size="16" fill="#f1f4f6" font-weight="680" text-anchor="start">I · intensity</text>
+<text x="277" y="381" font-size="16" fill="#f1f4f6" font-weight="680" text-anchor="start">I · intensity</text>
+<path d="M 277.0 170 L 277.0 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="277.0" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">0</text>
+<path d="M 336.75 170 L 336.75 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="336.75" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">25</text>
+<path d="M 396.5 170 L 396.5 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="396.5" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">50</text>
+<path d="M 456.25 170 L 456.25 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="456.25" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">75</text>
+<path d="M 516.0 170 L 516.0 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="516.0" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">100</text>
+<path d="M 277.0 392 L 277.0 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="277.0" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−8</text>
+<path d="M 316.8333333333333 392 L 316.8333333333333 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="316.8333333333333" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−6</text>
+<path d="M 356.6666666666667 392 L 356.6666666666667 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="356.6666666666667" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−4</text>
+<path d="M 396.5 392 L 396.5 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="396.5" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−2</text>
+<path d="M 436.33333333333337 392 L 436.33333333333337 500" stroke="#657278" stroke-width="1" stroke-linecap="round"/>
+<text x="436.33333333333337" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">0</text>
+<path d="M 476.16666666666663 392 L 476.16666666666663 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="476.16666666666663" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">+2</text>
+<path d="M 516.0 392 L 516.0 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="516.0" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">+4</text>
+<text x="255" y="195" font-size="15" fill="#67e28e" font-weight="720" text-anchor="end">LibreELEC / Master Reference</text>
+<text x="255" y="421" font-size="15" fill="#67e28e" font-weight="720" text-anchor="end">LibreELEC / Master Reference</text>
+<rect x="277" y="183" width="5.3058000000000005" height="14" rx="3" fill="#67e28e"/>
+<text x="290.3058" y="195" font-size="14" fill="#67e28e" font-weight="700" text-anchor="start">2.22%</text>
+<path d="M 396.5 419 L 476.16666666666663 419" stroke="#67e28e" stroke-width="3" stroke-linecap="round"/>
+<path d="M 396.5 414 L 396.5 424" stroke="#67e28e" stroke-width="2" stroke-linecap="round"/>
+<path d="M 476.16666666666663 414 L 476.16666666666663 424" stroke="#67e28e" stroke-width="2" stroke-linecap="round"/>
+<text x="436.3333333333333" y="409" font-size="14" fill="#67e28e" font-weight="700" text-anchor="middle">−2 / +2</text>
+<text x="255" y="229" font-size="15" fill="#f1f4f6" font-weight="500" text-anchor="end">AM6B+ / S922X</text>
+<text x="255" y="458" font-size="15" fill="#f1f4f6" font-weight="500" text-anchor="end">AM6B+ / S922X</text>
+<rect x="277" y="217" width="236.0842" height="14" rx="3" fill="#657278"/>
+<text x="506.0842" y="229" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="end">98.78%</text>
+<path d="M 336.75 456 L 456.25 456" stroke="#657278" stroke-width="3" stroke-linecap="round"/>
+<path d="M 336.75 451 L 336.75 461" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<path d="M 456.25 451 L 456.25 461" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<text x="396.5" y="446" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="middle">−5 / +1</text>
+<text x="255" y="263" font-size="15" fill="#f1f4f6" font-weight="500" text-anchor="end">Dune / S928X</text>
+<text x="255" y="495" font-size="15" fill="#f1f4f6" font-weight="500" text-anchor="end">Dune / S928X</text>
+<rect x="277" y="251" width="215.45850000000002" height="14" rx="3" fill="#657278"/>
+<text x="485.4585" y="263" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="end">90.15%</text>
+<path d="M 296.9166666666667 493 L 496.08333333333337 493" stroke="#657278" stroke-width="3" stroke-linecap="round"/>
+<path d="M 296.9166666666667 488 L 296.9166666666667 498" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<path d="M 496.08333333333337 488 L 496.08333333333337 498" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<text x="396.5" y="483" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="middle">−7 / +3</text>
+<text x="544" y="160" font-size="16" fill="#f1f4f6" font-weight="680" text-anchor="start">T · chroma</text>
+<text x="544" y="381" font-size="16" fill="#f1f4f6" font-weight="680" text-anchor="start">T · chroma</text>
+<path d="M 544.0 170 L 544.0 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="544.0" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">0</text>
+<path d="M 603.75 170 L 603.75 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="603.75" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">25</text>
+<path d="M 663.5 170 L 663.5 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="663.5" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">50</text>
+<path d="M 723.25 170 L 723.25 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="723.25" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">75</text>
+<path d="M 783.0 170 L 783.0 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="783.0" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">100</text>
+<path d="M 544.0 392 L 544.0 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="544.0" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−8</text>
+<path d="M 583.8333333333334 392 L 583.8333333333334 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="583.8333333333334" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−6</text>
+<path d="M 623.6666666666666 392 L 623.6666666666666 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="623.6666666666666" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−4</text>
+<path d="M 663.5 392 L 663.5 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="663.5" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−2</text>
+<path d="M 703.3333333333334 392 L 703.3333333333334 500" stroke="#657278" stroke-width="1" stroke-linecap="round"/>
+<text x="703.3333333333334" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">0</text>
+<path d="M 743.1666666666666 392 L 743.1666666666666 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="743.1666666666666" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">+2</text>
+<path d="M 783.0 392 L 783.0 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="783.0" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">+4</text>
+<rect x="544" y="183" width="2" height="14" rx="3" fill="#67e28e"/>
+<text x="554" y="195" font-size="14" fill="#67e28e" font-weight="700" text-anchor="start">0.04%</text>
+<circle cx="723.25" cy="419" r="4" fill="#67e28e"/>
+<text x="723.25" y="409" font-size="14" fill="#67e28e" font-weight="700" text-anchor="middle">+1 / +1</text>
+<rect x="544" y="217" width="46.50940000000001" height="14" rx="3" fill="#657278"/>
+<text x="598.5094" y="229" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="start">19.46%</text>
+<path d="M 583.8333333333334 456 L 723.25 456" stroke="#657278" stroke-width="3" stroke-linecap="round"/>
+<path d="M 583.8333333333334 451 L 583.8333333333334 461" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<path d="M 723.25 451 L 723.25 461" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<text x="653.5416666666667" y="446" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="middle">−6 / +1</text>
+<rect x="544" y="251" width="76.02590000000001" height="14" rx="3" fill="#657278"/>
+<text x="628.0259" y="263" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="start">31.81%</text>
+<path d="M 583.8333333333334 493 L 723.25 493" stroke="#657278" stroke-width="3" stroke-linecap="round"/>
+<path d="M 583.8333333333334 488 L 583.8333333333334 498" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<path d="M 723.25 488 L 723.25 498" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<text x="653.5416666666667" y="483" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="middle">−6 / +1</text>
+<text x="811" y="160" font-size="16" fill="#f1f4f6" font-weight="680" text-anchor="start">P · chroma</text>
+<text x="811" y="381" font-size="16" fill="#f1f4f6" font-weight="680" text-anchor="start">P · chroma</text>
+<path d="M 811.0 170 L 811.0 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="811.0" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">0</text>
+<path d="M 870.75 170 L 870.75 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="870.75" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">25</text>
+<path d="M 930.5 170 L 930.5 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="930.5" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">50</text>
+<path d="M 990.25 170 L 990.25 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="990.25" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">75</text>
+<path d="M 1050.0 170 L 1050.0 275" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="1050.0" y="294" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">100</text>
+<path d="M 811.0 392 L 811.0 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="811.0" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−8</text>
+<path d="M 850.8333333333334 392 L 850.8333333333334 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="850.8333333333334" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−6</text>
+<path d="M 890.6666666666666 392 L 890.6666666666666 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="890.6666666666666" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−4</text>
+<path d="M 930.5 392 L 930.5 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="930.5" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">−2</text>
+<path d="M 970.3333333333334 392 L 970.3333333333334 500" stroke="#657278" stroke-width="1" stroke-linecap="round"/>
+<text x="970.3333333333334" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">0</text>
+<path d="M 1010.1666666666666 392 L 1010.1666666666666 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="1010.1666666666666" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">+2</text>
+<path d="M 1050.0 392 L 1050.0 500" stroke="#31373b" stroke-width="1" stroke-linecap="round"/>
+<text x="1050.0" y="517" font-size="12" fill="#a8b4bb" font-weight="400" text-anchor="middle">+4</text>
+<rect x="811" y="183" width="2" height="14" rx="3" fill="#67e28e"/>
+<text x="821" y="195" font-size="14" fill="#67e28e" font-weight="700" text-anchor="start">0.04%</text>
+<circle cx="990.25" cy="419" r="4" fill="#67e28e"/>
+<text x="990.25" y="409" font-size="14" fill="#67e28e" font-weight="700" text-anchor="middle">+1 / +1</text>
+<rect x="811" y="217" width="46.50940000000001" height="14" rx="3" fill="#657278"/>
+<text x="865.5094" y="229" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="start">19.46%</text>
+<path d="M 930.5 456 L 990.25 456" stroke="#657278" stroke-width="3" stroke-linecap="round"/>
+<path d="M 930.5 451 L 930.5 461" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<path d="M 990.25 451 L 990.25 461" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<text x="960.375" y="446" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="middle">−2 / +1</text>
+<rect x="811" y="251" width="76.02590000000001" height="14" rx="3" fill="#657278"/>
+<text x="895.0259" y="263" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="start">31.81%</text>
+<path d="M 930.5 493 L 990.25 493" stroke="#657278" stroke-width="3" stroke-linecap="round"/>
+<path d="M 930.5 488 L 930.5 498" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<path d="M 990.25 488 L 990.25 498" stroke="#657278" stroke-width="2" stroke-linecap="round"/>
+<text x="960.375" y="483" font-size="14" fill="#f1f4f6" font-weight="520" text-anchor="middle">−2 / +1</text>
+<text x="29" y="557" font-size="14" fill="#a8b4bb" font-weight="400" text-anchor="start">I: 8,294,400 samples · T and P: 4,147,200 each · 4:2:2 sampling</text>
+<text x="29" y="578" font-size="14" fill="#a8b4bb" font-weight="400" text-anchor="start">Ranges exclude unchanged samples. Mean absolute error is not reported.</text>
+<text x="29" y="600" font-size="13" fill="#67e28e" font-weight="600" text-anchor="start">Source: DMDreview · LibreELEC R1.0.0 Beta5</text>
+</g>
+</svg>
