@@ -62,6 +62,21 @@ Master Reference offers YCbCr or IPT-PQc2 output, with YCbCr selected by default
 Profile 5 keeps the shared direct IPT path in both Master variants. Reference uses
 the dedicated, performance-oriented P5 IPT path.
 
+## Dolby Vision output accuracy
+
+[DMDreview independently measured](https://www.youtube.com/watch?v=-9wbVaEgMX8)
+Dolby Vision Master Reference on LibreELEC × CB1 R1.0.0 Beta5 using the same
+synthetic grayscale pattern on CB1, AM6B+ and Dune. On the CB1 route,
+**97.78% of intensity samples and 99.96% of samples in each chroma component
+matched the reference exactly**. The chart also shows the range of nonzero
+differences in 12-bit code values.
+
+[![DMDreview grayscale comparison: Dolby Vision Master Reference, AM6B+ and Dune](docs/images/dolby-vision-grayscale-comparison-studio.svg)](https://www.youtube.com/watch?v=-9wbVaEgMX8)
+
+These results describe the tested TV-led path and build, not current-release
+measurements or a claim about every circuit or display.
+[Chart source and context](https://github.com/CroqueMr/libreelec-CB1#dolby-vision-output-accuracy).
+
 ## CB1 Studio profiles and dynamic tone mapping
 
 In Kodi, open **Settings → Player → CB1 Profiles & Studio** to enable the
