@@ -42,7 +42,7 @@ int main(int argc,char **argv)
         av_free(metadata);assert(r->processing.view.groups==CB1_PROCESSING_COLOUR);
         params.cb1_processing=&r->processing.view;
     }
-    assert(render_image(r,&source,&target,&params,&mask,NULL,false));
+    assert(render_image(r,&source,&target,&params,&mask,NULL,false,NULL));
     assert(calls==failures+1 && !mask.gui_quad);
     assert(r->processing_failed_groups==(failures==2 || !gui?CB1_PROCESSING_COLOUR:0));
     if(processing && gui && failures==1)assert(params.cb1_processing==&r->processing.view);
