@@ -1,9 +1,13 @@
-# CB1
+# CB1 v2.2
 
-CB1 is an open-source Dolby Vision processing engine with HDR10 and HDR10+ output.
-**CB1 1.3** is a C11 static library linked into the player's render path, without
-a separate service or external player.
+CB1 reconstructs Dolby Vision pictures, converts between SDR and HDR formats
+and prepares output metadata. The player links `dvbridge_core`, a C11 static
+library, directly into its render path.
 
+Player Information reports **CB1 2.2** and a separate [circuit version](docs/CIRCUITS.md)
+for each processing path. The two LLDV Reference circuits report **1.4**.
+The four LLDV Rendering conversions report **1.2**. LibreELEC versions the
+complete image independently.
 
 ## Dolby Vision profiles
 
@@ -30,14 +34,19 @@ source contains creative trims or that every output mode applies every field.
 | Dolby Vision | Dolby Vision Master Reference | Dolby Vision, TV-Led | Reference reconstruction, aiming for bit-perfect playback within the supported contract |
 | Dolby Vision | Dolby Vision Adaptive HDR Mapping | Dolby Vision, TV-Led | Metadata-guided highlight expansion to the display profile |
 | Dolby Vision | HDR10 Rendering | HDR10 | Play Dolby Vision content in HDR10 without a manual TV profile |
-| Dolby Vision | LLDV Reference – HDR10 Output | HDR10 | Map to the display's peak, black floor and gamut with compatible L2 guidance |
+| Dolby Vision | LLDV Reference – HDR10 Output | HDR10 | Map to the selected peak, black floor and gamut with compatible L8 or L2 trims |
 | Dolby Vision | LLDV Reference – Native | Dolby Vision, Low Latency | Use the display target from its Dolby Vision EDID |
 | Dolby Vision | HDR10+ Rendering | HDR10+ | Reconstruct the source and generate frame-associated statistics and representable luminance guidance |
 | HDR10 | Dolby Vision Rendering | Dolby Vision, TV-Led | Generate scene metadata without an enhancement grade |
 | HDR10 | Dolby Vision Adaptive HDR Mapping | Dolby Vision, TV-Led | Adapt HDR10 highlights and colors to the display profile for Dolby Vision output |
 | HDR10+ | Dolby Vision Rendering | Dolby Vision, TV-Led | Preserve source pixels; use compatible source statistics and labelled estimates when incomplete |
+| Dolby Vision, HDR10, HDR10+ or plain HLG | SDR Rendering | SDR | Map to a BT.709 display target |
+| Plain HLG | Dolby Vision Rendering | Dolby Vision, TV-Led | Normalize the HLG picture before conversion |
+| SDR | HDR10 or Dolby Vision Rendering | HDR10 or Dolby Vision, TV-Led | Expand SDR luminance and convert to BT.2020 |
+| SDR, HDR10, HDR10+ or plain HLG | Dolby Vision LLDV Rendering | Dolby Vision, Low Latency | Map the converted picture for player-led output |
 
-For more details, see [rendering modes and algorithms](docs/ALGORITHMS.md).
+See [rendering modes and algorithms](docs/ALGORITHMS.md) and the
+[SDR and HLG contracts](docs/SDR-HLG.md).
 
 LLDV Reference – HDR10 Output uses separate manual peak, black-floor and gamut settings.
 Adaptive HDR Mapping requires a manual display profile. AI conversion uses the
@@ -49,6 +58,23 @@ through the player's supported output path. [HDR10+ processing](docs/HDR10PLUS.m
 Master Reference offers YCbCr or IPT-PQc2 output, with YCbCr selected by default.
 Profile 5 keeps the shared direct IPT path in both Master variants. Reference uses
 the dedicated, performance-oriented P5 IPT path.
+
+## CB1 Studio profiles and dynamic tone mapping
+
+In Kodi, open **Settings → Player → CB1 Profiles & Studio** to enable the
+browser editor. Choose the profile route (SDR → SDR, SDR → HDR, HDR → SDR or
+HDR → HDR) and a base mapping. Under **Circuit Profiles**, assign the profile
+to the effective playback circuit. **Fixed** uses one profile. **By mastering
+peak** selects one when playback starts. Live Edit previews changes on
+compatible routes. The Onscreen browser preview is SDR.
+
+Dynamic tone mapping (DTM) can continue adjusting the picture within the
+selected profile. **CB1 Compression** and **Libplacebo Compression** fit
+highlights to a target. HDR → HDR also offers **CB1 Expansion** and
+**CB1 Adaptative HDR**. The renderer tracks scene brightness and uses the
+profile's adaptation speed. Kodi can measure upcoming frames for compression
+on eligible native HDR10 paths. See the [Studio guide](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/STUDIO.md)
+and [look-ahead requirements](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/DTM-LOOKAHEAD.md).
 
 ## Documentation
 
@@ -62,24 +88,28 @@ the dedicated, performance-oriented P5 IPT path.
 | Path | Content |
 | --- | --- |
 | `src/` | Processing library and native API |
-| `patches/` | Matched FFmpeg and libplacebo changes |
-| `config/` | Dependencies, circuit and license manifests |
+| `patches/` | Historical patches already represented in the source forks |
+| `config/` | Pinned dependencies, source hashes and license manifests |
 | `models/l1l3/` | LightGBM model, normalization and runtime contract |
 | `tests/` | Regression and numerical controls |
 | `tools/` | Source verification helpers |
 | `docs/` | Technical and integration documentation |
 | `LICENSES/` | Retained license texts and notices |
 
-## Integration
+## Source ownership
 
-The player owns decoding, timing, audio, subtitles, UI and presentation. CB1
-owns reconstruction, processing and output metadata. Its native C API shares
-FFmpeg metadata and libplacebo/GLES resources, not a network API.
+| Repository | What to change | Starting points |
+| --- | --- | --- |
+| [CB1](src/) | Circuit identities, reconstruction, frame analysis, curve selection and output metadata | `src/cb1_circuit.c`, `src/dvbridge_render.c`, `src/dvbridge_policy.c` |
+| [Kodi](https://github.com/CroqueMr/xbmc/tree/main) | Playback, timing, profile storage and assignments, native look-ahead and presentation | Under `xbmc/cores/VideoPlayer/` see `CB1ToneCurveLibrary.h`, `CB1ProfileRules.h` and `VideoRenderers/NativePeakLookahead.h` |
+| [Studio in Kodi](https://github.com/CroqueMr/xbmc/tree/main/system/cb1-studio) | Browser editor, Live Edit and HTTP handlers | `system/cb1-studio/`, `xbmc/cores/VideoPlayer/CB1StudioLiveEdit.h`, `xbmc/network/httprequesthandler/HTTPStudioHandler.cpp` |
+| [libplacebo](https://github.com/CroqueMr/libplacebo/tree/main) | GPU rendering, scene statistics and tone mapping functions | `src/include/libplacebo/cb1_processing.h`, `src/tone_mapping.c`, `src/shaders/colorspace.c` |
+| [FFmpeg](https://github.com/CroqueMr/FFmpeg) | Demuxing and decoded Dolby Vision metadata | `libavcodec/dovi_rpudec.c`, `libavutil/dovi_meta.h` |
+| [LibreELEC](https://github.com/CroqueMr/libreelec-CB1/tree/main) | Pin the matching archives, package the player and integrate device support | `packages/multimedia/cb1-engine/package.mk`, `packages/mediacenter/kodi/package.mk`, `projects/Generic/` |
 
-The LibreELEC integration supports the listed Intel and AMD integrated/dedicated
-GPUs and NVIDIA GeForce GPUs. [Hardware and output support](../docs/cb1/HARDWARE.md).
-Performance may vary by hardware. Report playback problems to the integration
-repository with the exact CPU/GPU, display, connection chain and build version.
+The [dependency manifest](config/dependencies.json) identifies the exact
+FFmpeg and libplacebo archives for this engine. See [Build](docs/BUILD.md)
+for source and header checks.
 
 ## Integration limits
 
@@ -87,8 +117,10 @@ repository with the exact CPU/GPU, display, connection chain and build version.
 - Adaptive HDR Mapping remains subject to visual refinement.
 - Interface screenshots do not establish HDR/Dolby Vision HDMI output fidelity.
 
-See the integration [release notes](../docs/cb1/RELEASE.md) and
-[issues](https://github.com/CroqueMr/libreelec-x86-DV/issues) for current playback reports.
+Check [hardware support](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/HARDWARE.md)
+and [release notes](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/RELEASE.md).
+Include the CPU, GPU, display, connection chain and build version in
+[playback reports](https://github.com/CroqueMr/libreelec-CB1/issues).
 
 Test media and training datasets are excluded. No affiliation with or certification
 by Dolby, Intel or AMD.
