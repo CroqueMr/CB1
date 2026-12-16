@@ -125,6 +125,7 @@ static void home_reference_interpolation(void)
                     assert(plan.creative.cm4_lower.target.display_index==1);
                     assert(plan.creative.cm4_lower.target.transfer==PL_COLOR_TRC_BT_1886);
                     assert(!plan.creative.cm4_upper.present && cm4.detail_mix==0);
+                    assert(!!(plan.creative.applied_levels&(1u<<8))==(cm4.clip_strength!=0));
                     assert(!(plan.creative.applied_levels&(1u<<3)));
                     const unsigned peak=plan.creative.cm4_output.max_pq;
                     const double gain=fmax(0,(plan.creative.master_pq-peak)/(plan.creative.master_pq-2081));

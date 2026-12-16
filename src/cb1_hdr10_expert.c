@@ -39,11 +39,21 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
                              struct dvbridge_cm4_coefficients *cm4)
 {
     *cm4=(struct dvbridge_cm4_coefficients){0};
-    if(!dvbridge_creative_cm4_coefficients(cm4,p))return;
+    if(!dvbridge_creative_cm4_coefficients(cm4,p)){
+        /* Chroma Weight is inside the L2 saturation exponent. */
+        if(p->codes[0]==2048 && p->codes[1]==2048 && p->codes[2]==2048 && p->codes[4]==2048)
+            p->applied_levels&=~(1u<<2);
+        return;
+    }
     p->status=DVBRIDGE_CREATIVE_READY;
     p->backend=DVBRIDGE_CREATIVE_CM4;
     p->reason=cm4->detail_mix ? DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED : DVBRIDGE_CREATIVE_OK;
-    p->applied_levels=(p->applied_levels&~(1u<<2))|(1u<<8);
+    p->applied_levels&=~(1u<<2);
+    /* Field coverage describes supported stages. Report only active
+     * controls to the player. Detail is confirmed after the spatial pass. */
+    if(cm4->sop[0]!=1 || cm4->sop[1]!=0 || cm4->sop[2]!=1 || cm4->mid_exponent!=1 ||
+       cm4->clip_strength!=0 || cm4->chroma_base!=1 || cm4->saturation_gain!=1)
+        p->applied_levels|=1u<<8;
     p->l2_coverage.applied=0;
     p->l2_coverage.preserved=p->l2_coverage.present;
     /* Pointwise HDR controls: slope through saturation, mid contrast and clip. */
