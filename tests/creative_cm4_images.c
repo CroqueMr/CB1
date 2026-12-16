@@ -348,8 +348,9 @@ static void compatibility_gpu(pl_gpu gpu,bool colour)
         const struct dvbridge_hdr10_policy_output *pending=dvbridge_render_policy_output(r);
         assert(pending && pending->creative.backend==DVBRIDGE_CREATIVE_CM4);
         const bool detail=control==6;
-        assert((pending->creative.applied_levels&(1u<<8)) &&
-               pending->creative.l8_coverage.applied==(detail?0xff:0xdf));
+        const bool active=control!=0 && control!=9 && control!=10;
+        assert(!!(pending->creative.applied_levels&(1u<<8))==active);
+        assert(pending->creative.l8_coverage.applied==(detail?0xff:0xdf));
         assert(pending->creative.l8_coverage.preserved==(detail?0x300:0x320));
         assert(!(pending->creative.applied_levels&(1u<<2)));
         reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,output);

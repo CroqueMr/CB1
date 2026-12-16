@@ -175,8 +175,22 @@ and peak. Both endpoints and the anchor stay fixed, and the LUT stays
 increasing when Mid Contrast and the primary trims are combined. The remaining
 pointwise controls operate in the authored linear RGB basis. The renderer preserves excursions outside that
 basis and returns to the display basis before output. Compatibility L2 uses
-the original L1 scene statistics without reapplying L3 offsets. SDR-only trims
-are ineligible for HDR targets. During compression, a signed L8 detail trim
+the original L1 scene statistics without reapplying L3 offsets. On CM4, a
+signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
+A zero average caused by this offset uses the minimum knee, since the mapping
+library otherwise reads zero as missing. Invalid endpoints retain the L1 fallback.
+
+For an authored 100-nit L8 home reference, CB1 interpolates decoded controls
+between eligible targets in PQ. With that reference and no higher HDR trim,
+the other endpoint is neutral at the mastering peak, if higher. An exact HDR
+match wins. The SDR transfer, secondary vectors and reference spatial detail
+are excluded from the HDR display curve.
+
+The player reports an applied trim family only for non-neutral controls that
+reach the selected stages. Field coverage describes the stages available for
+the frame. In particular, L2 Chroma Weight enters the saturation power term
+and is inactive at neutral saturation. A neutral CM4 decision still excludes
+compatibility L2. During compression, a signed HDR L8 detail trim
 changes local highlight contrast on the finished film, before output coding
 and overlays. Its common RGB gain is limited by the nearest four pixels'
 per-channel range and the target peak. Exact zero, uniform areas and untrimmed

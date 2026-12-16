@@ -717,7 +717,13 @@ static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvb
             memset(policy.lldv_primaries,0,sizeof(policy.lldv_primaries));
         }
         trim->l2.trim_saturation_gain=2048;
-        struct dvbridge_creative_plan receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
+        trim->l2.trim_slope=2048;
+        trim->l2.trim_chroma_weight=3072;
+        struct dvbridge_creative_plan receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,NULL);
+        assert(!(receipt.applied_levels&(1u<<2)) && (receipt.preserved_levels&(1u<<2)));
+        trim->l2.trim_chroma_weight=2048;
+        trim->l2.trim_slope=2304;
+        receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
         assert((receipt.applied_levels&(1u<<2)) && (receipt.l2_coverage.applied&7));
         if(native)assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
         receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&replacement);
@@ -771,6 +777,7 @@ static void check_l8_detail_position(struct dvbridge_renderer *renderer, pl_gpu 
                 assert(dvbridge_render_hdr10_policy_rgb(renderer,&policy,&id,&source,metadata,bytes,1,1,g));
                 const struct dvbridge_creative_plan *plan=&dvbridge_render_policy_output(renderer)->creative;
                 assert((bool)(plan->l8_coverage.applied & (1u<<5)) == (bool)detail);
+                if(detail)assert(plan->applied_levels&(1u<<8));
                 pl_tex output=dvbridge_render_texture(renderer);
                 reference_read(gpu,output,g.x,g.y+(l5?2:0),64,1,rows[placed][detail]);
                 if (placed) {

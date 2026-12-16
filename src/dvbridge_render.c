@@ -615,6 +615,7 @@ static float player_led_detail_strength(const struct cb1_hdr10_expert_plan *plan
 static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
 {
     const unsigned field=1u<<5;
+    plan->applied_levels|=1u<<8;
     plan->l8_coverage.applied|=plan->l8_coverage.present&field;
     plan->l8_coverage.preserved&=~field;
     if(plan->reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED)
