@@ -90,12 +90,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     }
     unsigned maximum=analysis?p.creative.analysis[1]:color->source_max_pq;
     p.creative.l1_present=analysis;
-    if(analysis){
-        p.creative.applied_levels|=1u<<1;
-        if(p.creative.l3_present &&
-           (p.creative.analysis[1]!=l1->l1.max_pq || p.creative.analysis[2]!=l1->l1.avg_pq))
-            p.creative.applied_levels|=1u<<3;
-    }
+    if(analysis)p.creative.applied_levels|=1u<<1;
     if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
         /* Lift changes slope and offset together. Read their sum as white gain.
          * Shape the existing PQ LUT instead of shifting each linear channel. */
@@ -129,11 +124,18 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         .input_avg=analysis?p.creative.analysis[2]/4095.0f:0,
         .output_min=black_pq,
         .output_max=target_pq,.lut_size=nits(maximum)<=peak?4096:1024};
-    if(use_cm4_analysis && analysis && l1 && p.creative.l3_present &&
-       p.tone.function==&pl_tone_map_st2094_10){
-        const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
-        p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->l1.min_pq)/4095.0f;
-        if(p.shadow_offset)
+    if(use_cm4_analysis && analysis && l1 && p.creative.l3_present){
+        const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
+        if(compressed){
+            const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
+            p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->l1.min_pq)/4095.0f;
+            /* libplacebo treats input_avg zero as missing. A measured
+             * zero must use the same lower knee as the next PQ code. */
+            if(!p.creative.analysis[2] && l1->l1.avg_pq)
+                p.tone.constants.knee_default=p.tone.constants.knee_minimum;
+        }
+        if((compressed && (p.shadow_offset || p.creative.analysis[2]!=l1->l1.avg_pq)) ||
+           (maximum!=l1->l1.max_pq && (compressed || nits(l1->l1.max_pq)>peak)))
             p.creative.applied_levels|=1u<<3;
     }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;
