@@ -58,7 +58,7 @@ enum cb1_cmv40_status cb1_cmv40_decide(const struct cb1_cmv40_options *o,
 }
 
 bool cb1_cmv40_output(const struct cb1_cmv40_options *o,const AVDOVIMetadata *m,
-    size_t bytes,bool disable_l2,AVDOVIMetadata **copy,size_t *copy_bytes,
+    size_t bytes,bool disable_l2,bool player_led,AVDOVIMetadata **copy,size_t *copy_bytes,
     enum cb1_cmv40_status *status)
 {
     if(!copy || !copy_bytes || !status)return false;
@@ -67,7 +67,7 @@ bool cb1_cmv40_output(const struct cb1_cmv40_options *o,const AVDOVIMetadata *m,
     if(*status==CB1_CMV40_INVALID)return false;
     unsigned removed=0;
     if(disable_l2)for(int i=0;i<m->num_ext_blocks;i++)removed+=av_dovi_get_ext(m,i)->level==2;
-    unsigned added=*status==CB1_CMV40_APPEND?4:0;
+    unsigned added=*status==CB1_CMV40_APPEND?(player_led?3:4):0;
     if(!removed && !added)return true;
     unsigned count=m->num_ext_blocks-removed+added;
     if(count>AV_DOVI_MAX_EXT_BLOCKS ||
@@ -92,7 +92,9 @@ bool cb1_cmv40_output(const struct cb1_cmv40_options *o,const AVDOVIMetadata *m,
     static const struct {uint8_t level,length,data[5];} defaults[]={
         {3,5,{0x80,0x08,0x00,0x80,0x00}}, {9,1,{0}}, {254,2,{0,2}}, {11,4,{1,0,0,0}}
     };
-    if(added)for(unsigned i=0;i<4;i++){
+    if(added)for(unsigned i=0;i<sizeof(defaults)/sizeof(defaults[0]);i++){
+        /* A carrier default must not redefine the decoded source gamut. */
+        if(player_led && defaults[i].level==9)continue;
         AVDOVIDmData *b=av_dovi_get_ext(out,out->num_ext_blocks++);
         memset(b,0,m->ext_block_size);
         b->level=defaults[i].level;b->dvbridge_raw_magic=0x41424456;

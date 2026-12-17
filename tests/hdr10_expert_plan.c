@@ -200,6 +200,67 @@ static void player_led_clip(void)
     }
 }
 
+static AVDOVIDmData target_l10(unsigned id,unsigned peak,unsigned minimum)
+{
+    return (AVDOVIDmData){.level=10,.l10={.target_display_index=id,
+        .target_max_pq=peak,.target_min_pq=minimum,.target_primary_index=0},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+        .dvbridge_original_bytes={id,peak>>4,((peak&15)<<4)|(minimum>>8),minimum,0}};
+}
+
+static void player_led_target_groups(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    for(unsigned route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        AVDOVIDmData *a=av_dovi_get_ext(m,2),*b=av_dovi_get_ext(m,3);
+        AVDOVIDmData *lo=av_dovi_get_ext(m,4),*hi=av_dovi_get_ext(m,5);
+        AVDOVIDmData *first=av_dovi_get_ext(m,6),*second=av_dovi_get_ext(m,7);
+        *a=clip_anchor(70,1984);
+        *b=target_l10(70,3079,0);
+        m->num_ext_blocks=4;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
+        float clean=pl_tone_map_sample(.5,&plan.tone);
+        *lo=clip_anchor(71,1984);
+        *hi=target_l10(71,3079,0);
+        m->num_ext_blocks=6;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4 && pl_tone_map_sample(.5,&plan.tone)==clean);
+        *first=clip_anchor(27,1984);
+        *second=clip_anchor(37,2304);
+        *lo=clip_anchor(71,2304);
+        m->num_ext_blocks=8;
+        for(unsigned order=0;order<2;order++){
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.cm4_lower.target.display_index==27);
+            assert(plan.creative.cm4_upper.target.display_index==37);
+            AVDOVIDmData saved=*a;*a=*lo;*lo=saved;
+            saved=*b;*b=*hi;*hi=saved;
+        }
+        *a=clip_anchor(1,1984);
+        m->num_ext_blocks=3;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.cm4_lower.target.display_index==1);
+        *b=clip_anchor(70,2304); /* Missing L10 is local to this trim. */
+        *lo=target_l10(72,200,300); /* Unrelated invalid mastering range. */
+        m->num_ext_blocks=5;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.cm4_lower.target.display_index==1);
+        *lo=target_l10(70,200,300); /* Invalid linked range is also local. */
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.cm4_lower.target.display_index==1);
+        lo->dvbridge_original_bytes[0]=71; /* Conflicting copies are malformed. */
+        assert(!cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+    }
+    av_free(m);
+}
+
 static void custom_wide_gamut_targets(void)
 {
     size_t bytes;
@@ -771,6 +832,7 @@ int main(void)
     home_reference_interpolation();
     home_display_targets();
     custom_wide_gamut_targets();
+    player_led_target_groups();
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.005};
     for(unsigned residual=0;residual<2;residual++){
