@@ -49,9 +49,10 @@ Diagnostic result codes: 0 off, 1 existing CM4, 2 not selected, 3 missing TV pea
 ## Offline LLDV
 
 The player-led mapper uses the same decisions with its configured target peak
-and resolves a temporary copy. Neutral L3 leaves L1 values intact. The default
-P3-D65 L9 can affect gamut mapping. Existing CM4 takes precedence and legacy
-L2 remains usable unless explicitly disabled. The original metadata drives
+and resolves a temporary copy. Neutral L3 leaves L1 values intact. The player-led
+copy omits the P3-D65 carrier default because only source L9 describes the
+mastering primaries. Existing CM4 takes precedence and legacy L2 remains usable
+unless explicitly disabled. The original metadata drives
 BL/EL reconstruction and supplies the source identity in the result. The
 offline result exposes the decision in `applied.cmv40_status`. L8 can only come
 from the source.
