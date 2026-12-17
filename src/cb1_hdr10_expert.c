@@ -108,7 +108,8 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         /* Clip adjusts the scene bound in PQ, before compression. Keep
          * L1/L3 intact and do not apply the control again in linear RGB. */
         if (analysis && cm4->clip_strength != 0) {
-            const double lower = p.creative.analysis[2] + 1.0;
+            /* A negative Clip cannot raise a degenerate scene bound. */
+            const double lower = fmin(maximum, p.creative.analysis[2] + 1.0);
             /* cm4_decode stores (word - 2048) / (4 * 2048). */
             const double adjusted = maximum + 8192.0 * cm4->clip_strength;
             const unsigned clipped = lround(fmin(4095, fmax(lower, adjusted)));
