@@ -171,9 +171,10 @@ and that gamut's luminance weights. Zero channels/luminance are guarded.
 
 Both player-led routes use libplacebo’s relative colorimetric gamut mapping to
 preserve separation of bright saturated patches. Compatible HDR L8 pointwise
-controls supersede L2. A matching HDR gamut takes priority. A manual P3-D65
-or BT.2020 target can use a PQ trim authored for the other wide gamut when no
-exact gamut matches. L8 Highlight Clipping moves the effective L1/L3 scene
+controls supersede L2. A matching HDR gamut takes priority. When no exact gamut matches,
+both transports can use the other wide gamut (P3-D65 or BT.2020) in its
+authored basis. A validated L10 can identify these primaries and PQ bounds
+without declaring a transfer. Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
 maximum by the signed clip word in PQ12 before the tone LUT is generated.
 The bound stays above the effective scene average where possible and never
 exceeds 4095. The player retains the original scene analysis. An invalid

@@ -227,18 +227,15 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
            p->policy.lldv_trim_gamut<=DVBRIDGE_GAMUT_BT2020 &&
            cm4_same_gamut(&a.target.primaries,
                          pl_raw_primaries_get(output_prim[p->policy.lldv_trim_gamut])))gamut=3;
-        if(!gamut && p->policy.lldv_edid_version){
+        /* L10 names the target primaries and PQ bounds, not a transfer.
+         * Rank resolved wide-gamut alternatives alike on both transports. */
+        const bool wide_fallback=p->policy.lldv_edid_version ||
+            (p->policy.mode==DVBRIDGE_MODE_HDR10_EXPERT && !player_led_bt709 &&
+             (a.target.transfer==PL_COLOR_TRC_PQ ||
+              (player_led && a.target.origin==DVBRIDGE_CM4_CUSTOM)));
+        if(!gamut && wide_fallback){
             if(cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)))gamut=2;
             else if(cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)))gamut=1;
-        }else if(!gamut && p->policy.mode==DVBRIDGE_MODE_HDR10_EXPERT &&
-                 a.target.transfer==PL_COLOR_TRC_PQ){
-            /* Some grades supply HDR trims in a single wide gamut. Prefer
-             * an exact target; otherwise evaluate the trim in its own basis. */
-            if((p->policy.tv.gamut==DVBRIDGE_GAMUT_P3_D65 &&
-                cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020))) ||
-               (p->policy.tv.gamut==DVBRIDGE_GAMUT_BT2020 &&
-                cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3))))
-                gamut=1;
         }
         if(!gamut || gamut<best_gamut)continue;
         if(gamut>best_gamut){
