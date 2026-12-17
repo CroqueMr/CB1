@@ -541,6 +541,30 @@ static AVDOVIDmData l3_offsets(unsigned minimum, unsigned maximum, unsigned aver
     };
 }
 
+static void player_led_clip_sign(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3079,2851}};
+    *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2162);
+    for(unsigned route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        for(unsigned word=2047;word<=2049;word++){
+            *av_dovi_get_ext(m,2)=clip_anchor(48,word);
+            struct cb1_hdr10_expert_plan p;
+            struct dvbridge_cm4_coefficients c;
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(p.creative.analysis[1]==3079 && p.creative.analysis[2]==3079);
+            assert(p.scene.max_pq==(word==2049?3080:3079));
+            assert(!!(p.creative.l8_coverage.applied&(1u<<7))==(word==2049));
+        }
+    }
+    av_free(m);
+}
+
 static void player_led_l3_average_limits(void)
 {
     size_t bytes;
@@ -905,6 +929,7 @@ int main(void)
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     check_scene_clip();
+    player_led_clip_sign();
     l9_equivalent_primaries();
     player_led_effective_controls();
     player_led_clip();
