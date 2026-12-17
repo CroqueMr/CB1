@@ -150,6 +150,15 @@ static void player_led_effective_controls(void)
         assert(plan.creative.cm4_weight==.5 && plan.mid_contrast_bias==0);
         assert(plan.creative.l8_coverage.applied==1);
         assert(plan.creative.l8_coverage.preserved==0xfe);
+
+        /* The same zero in the tone parameters can mean two different things. */
+        av_dovi_get_ext(m,0)->l1.avg_pq=0;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.tone.input_avg==0 && plan.scene.has_scene_avg);
+        *av_dovi_get_ext(m,0)=*av_dovi_get_ext(m,3);
+        m->num_ext_blocks=3;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.tone.input_avg==0 && !plan.scene.has_scene_avg);
     }
     av_free(m);
 }

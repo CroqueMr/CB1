@@ -1105,17 +1105,16 @@ static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu
             policy.lldv_edid_generation = policy.lldv_edid_version = 0;
             memset(policy.lldv_primaries, 0, sizeof(policy.lldv_primaries));
         }
-        bool below = false, above = false;
-        const unsigned targets[] = {600, 1000, 2600, 1000};
+        const unsigned targets[] = {600, 1000, 2600, 1000, 1000};
         for (unsigned t = 0; t < sizeof(targets)/sizeof(targets[0]); t++) {
             policy.tv.peak_nits = targets[t];
             const unsigned peak_code = floorf(4095 * pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, targets[t]));
-            const unsigned average = t == 3 ? 0 : peak_code/2;
+            const unsigned average = t == 3 ? 0 : t == 4 ? peak_code : peak_code/2;
+            bool below = false, above = false;
             *analysis = (AVDOVIDmData){.level=1, .l1={0,peak_code,average}};
             uint16_t luma[8*8];
             for (unsigned x = 0; x < 8; x++) {
-                const float pq = average ? peak_code * x / (4095.f * 7) :
-                    pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, targets[t] * x / 7.0f);
+                const float pq = peak_code * x / (4095.f * 7);
                 const uint16_t code = lroundf(pq * 1023);
                 for (unsigned y = 0; y < 8; y++)
                     luma[8*y+x] = code << 6;
@@ -1139,8 +1138,7 @@ static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu
                                0, 0, 8, 1, pixels[i]);
             }
             assert(!memcmp(pixels[0], pixels[3], sizeof(pixels[0])));
-            const float pivot = average ? average / 4095.f :
-                pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, policy.tv.peak_nits / 2);
+            const float pivot = average / 4095.f;
             const float tolerance = .25f / 1023;
             for (unsigned x = 1; x < 8; x++) {
                 float pq[3];
@@ -1167,9 +1165,10 @@ static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu
                         if (x)
                             assert(v >= pixels[i][4*(x-1)+c]);
                     }
+            assert(below == (average > 0));
+            assert(above == (average < peak_code));
             pl_tex_destroy(gpu, &ramp.planes[0].texture);
         }
-        assert(below && above);
     }
     av_free(isolated);
 }

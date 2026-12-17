@@ -190,7 +190,9 @@ The correction and its derivative vanish at either bound. If a pair of LUT
 samples would reverse order, limit the overall contrast to the largest
 non-reversing strength. The scene interval belongs to the LUT cache key,
 even when two scenes fit the display and use the same identity mapper.
-With no usable interior mean, retain the half-light fallback.
+A mean on either boundary keeps the nonempty side of the contrast curve.
+Only missing scene analysis uses the half-light fallback. A measured zero
+and an absent mean therefore require distinct cache entries.
 
 For L8 SOP, let x be normalized output PQ after contrast. Apply the words as
 `v = (slope * x + offset - 2048) / 2048` and

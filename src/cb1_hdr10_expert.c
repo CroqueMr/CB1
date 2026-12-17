@@ -129,7 +129,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         cm4->clip_strength = 0;
         /* Contrast spans the effective scene, even when it fits below
          * the display peak. The neutral mapper may use a wider LUT. */
-        p.scene = (struct pl_cb1_cm4){.active=true,
+        p.scene = (struct pl_cb1_cm4){.active=true, .has_scene_avg=analysis,
             .min_pq=analysis ? p.creative.analysis[0] : 0, .max_pq=maximum};
         p.mid_contrast_bias = cm4->mid_bias;
         cm4->mid_bias = 0;
