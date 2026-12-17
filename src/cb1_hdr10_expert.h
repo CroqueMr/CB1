@@ -23,6 +23,9 @@ bool cb1_hdr10_expert_prepare(struct cb1_hdr10_expert_plan *out,
 bool cb1_player_led_prepare(struct cb1_hdr10_expert_plan *out,
     struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_policy *policy,
     const void *metadata,size_t bytes,bool paired);
+bool cb1_player_led_prepare_options(struct cb1_hdr10_expert_plan *out,
+    struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_policy *policy,
+    const void *metadata,size_t bytes,bool paired,bool disable_l2);
 /* Finite validated Expert policy only. Native output/range is not a user trim. */
 float cb1_hdr10_expert_ceiling(const struct dvbridge_policy *policy);
 /* Exact representable linear ceiling of the Expert target trim (PL_HDR_NORM). */

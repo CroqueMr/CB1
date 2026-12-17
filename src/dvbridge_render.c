@@ -860,7 +860,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
 }
 
 static bool reference_area(float rect[4], const void *metadata,
-                           struct dvbridge_geometry g)
+                           struct dvbridge_geometry g,bool player_led)
 {
     int width,height;float crop[4],dest[4];
     if(!dvbridge_geometry_raster(g,&width,&height) || !dvbridge_geometry_source(g,crop) ||
@@ -868,17 +868,26 @@ static bool reference_area(float rect[4], const void *metadata,
        g.x<0 || g.x>width || g.y<0 || g.y>height || g.width<=0 || g.width>width-g.x ||
        g.height<=0 || g.height>height-g.y)return false;
     unsigned l=0,r=0,t=0,b=0,count=0;
+    bool conflict=false;
     const AVDOVIMetadata *m=metadata;
-    for (int i=0;i<m->num_ext_blocks;i++) {
+    for (int i=0;i<m->num_ext_blocks && !(player_led && g.ignore_l5);i++) {
         const AVDOVIDmData *e=av_dovi_get_ext(m,i);
         if (e->level!=5) continue;
-        if (++count>1) return false;
-        if (!g.ignore_l5) {
+        if (count++) {
+            if(!player_led)return false;
+            conflict|=l!=e->l5.left_offset || r!=e->l5.right_offset ||
+                      t!=e->l5.top_offset || b!=e->l5.bottom_offset;
+        }else if (!g.ignore_l5) {
             l=e->l5.left_offset;r=e->l5.right_offset;t=e->l5.top_offset;b=e->l5.bottom_offset;
         }
     }
-    if (l>=(unsigned)g.source_width || r>=(unsigned)g.source_width-l ||
-        t>=(unsigned)g.source_height || b>=(unsigned)g.source_height-t) return false;
+    if (conflict || l>=(unsigned)g.source_width || r>=(unsigned)g.source_width-l ||
+        t>=(unsigned)g.source_height || b>=(unsigned)g.source_height-t ||
+        (player_led && (fmax(l,crop[0])>=fmin(g.source_width-r,crop[2]) ||
+                        fmax(t,crop[1])>=fmin(g.source_height-b,crop[3])))) {
+        if(!player_led)return false;
+        l=r=t=b=0;
+    }
     double sx=(dest[2]-dest[0])/(double)(crop[2]-crop[0]),sy=(dest[3]-dest[1])/(double)(crop[3]-crop[1]);
     rect[0]=dest[0]+(fmax(l,crop[0])-crop[0])*sx;
     rect[1]=dest[1]+(fmax(t,crop[1])-crop[1])*sy;
@@ -1915,38 +1924,25 @@ static bool player_led_options(struct cb1_hdr10_expert_plan *plan,
     struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired)
 {
-    if(!r->cmv40.mode && !r->l2_trims_disabled)return true;
+    if(!cb1_player_led_prepare_options(plan,cm4,policy,metadata,bytes,paired,r->l2_trims_disabled))
+        return false;
+    if(!r->cmv40.mode)return true;
     struct cb1_cmv40_options options=r->cmv40;
     options.tv_peak=policy->tv.peak_nits;
-    struct dvbridge_creative_plan *creative=&plan->creative;
-    const uint64_t source_hash=creative->source_hash;
-    const uint32_t source_levels=creative->preserved_levels;
-    bool rejected=false;
-    for(;;){
-        AVDOVIMetadata *effective=NULL;
-        size_t effective_bytes=0;
-        enum cb1_cmv40_status decision;
-        bool ok=cb1_cmv40_output(&options,metadata,bytes,r->l2_trims_disabled,true,
-                                 &effective,&effective_bytes,&decision);
-        if(ok && effective)
-            ok=cb1_player_led_prepare(plan,cm4,policy,effective,effective_bytes,paired);
-        av_free(effective);
-        if(ok){
-            creative->source_hash=source_hash;
-            creative->source_bytes=bytes;
-            creative->preserved_levels=source_levels;
-            creative->cmv40_status=rejected?CB1_CMV40_REJECTED:decision;
-            return true;
-        }
-        if(!r->l2_trims_disabled){
-            creative->cmv40_status=CB1_CMV40_REJECTED;
-            return true;
-        }
-        if(!options.mode)return false;
-        /* A rejected optional append must not restore explicitly disabled L2. */
-        options=(struct cb1_cmv40_options){0};
-        rejected=true;
-    }
+    const uint64_t source_hash=plan->creative.source_hash;
+    const uint32_t source_levels=plan->creative.preserved_levels;
+    AVDOVIMetadata *effective=NULL;
+    size_t effective_bytes=0;
+    enum cb1_cmv40_status decision;
+    bool ok=cb1_cmv40_output(&options,metadata,bytes,false,true,&effective,&effective_bytes,&decision);
+    if(ok && effective)
+        ok=cb1_player_led_prepare_options(plan,cm4,policy,effective,effective_bytes,paired,r->l2_trims_disabled);
+    av_free(effective);
+    plan->creative.source_hash=source_hash;
+    plan->creative.source_bytes=bytes;
+    plan->creative.preserved_levels=source_levels;
+    plan->creative.cmv40_status=ok?decision:CB1_CMV40_REJECTED;
+    return true;
 }
 
 static void map_display_codes(struct dvbridge_color *mapped, const struct pl_frame *source,
@@ -2024,8 +2020,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if (policy) {
         paired = source->enhancement_layer && pts == el_pts;
         if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
-            if(!cb1_player_led_prepare(&expert,&cm4,policy,metadata,bytes,paired) ||
-               !player_led_options(&expert,&cm4,r,policy,metadata,bytes,paired))return false;
+            if(!player_led_options(&expert,&cm4,r,policy,metadata,bytes,paired))return false;
             mapped=expert.source;mapped.repr.dovi=&mapped.dovi;
             nominal=expert.target;signal=expert.signal;creative=expert.creative;
         }else{
@@ -2048,7 +2043,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
             if (!dvbridge_frame_area(margins,metadata,bytes,geometry)) return false;
             policy_area[0]=margins[0];policy_area[1]=margins[2];
             policy_area[2]=target_width-margins[1];policy_area[3]=target_height-margins[3];
-        } else if (!reference_area(policy_area,metadata,geometry)) return false;
+        } else if (!reference_area(policy_area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)) return false;
     }
     if (session) {
         if (!dvbridge_frame_area(margins, metadata, bytes, geometry))
@@ -2569,7 +2564,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
     r->ready=r->direct_output=r->policy_ready=false;
     unsigned margins[4]={0};float area[4];
     if(!source || !dvbridge_metadata_bounds(metadata,bytes) ||
-       !(policy?reference_area(area,metadata,geometry):dvbridge_frame_area(margins,metadata,bytes,geometry)) ||
+       !(policy?reference_area(area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT):dvbridge_frame_area(margins,metadata,bytes,geometry)) ||
        geometry.source_width<=0 || geometry.source_width>3840 ||
        geometry.source_height<=0 || geometry.source_height>2160)return false;
     /* Non-Master HDR10 keeps its source grid in PQ before the native scaler. */
@@ -3131,9 +3126,8 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const bool paired=source->enhancement_layer && pts==el_pts;
     const int w=target->params.w,h=target->params.h;
     const struct dvbridge_geometry geometry={w,h,0,0,w,h,w,h};
-    if(!cb1_player_led_prepare(&render.plan,&render.cm4,policy,metadata,bytes,paired) ||
-       !reference_area(render.area,metadata,geometry) ||
-       !player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired))
+    if(!player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired) ||
+       !reference_area(render.area,metadata,geometry,true))
         return CB1_MASTER_INVALID;
     const float *area=render.area;
     render.masked=area[0]!=0 || area[1]!=0 || area[2]!=w || area[3]!=h;

@@ -51,17 +51,35 @@ static inline bool dvbridge_metadata_bounds(const void *metadata, size_t bytes)
 }
 #undef DVBRIDGE_META_ALIGN
 
+/* An identical repeated analysis is usable. Conflicting readings have no
+ * authoritative value. Storage must be validated by the caller. */
+static inline const AVDOVIDmLevel1 *dvbridge_scene_l1(const AVDOVIMetadata *metadata)
+{
+    const AVDOVIDmLevel1 *scene=NULL;
+    for(int i=0;i<metadata->num_ext_blocks;i++){
+        const AVDOVIDmData *block=av_dovi_get_ext(metadata,i);
+        if(block->level!=1)continue;
+        if(scene && (scene->min_pq!=block->l1.min_pq || scene->max_pq!=block->l1.max_pq ||
+                     scene->avg_pq!=block->l1.avg_pq))return NULL;
+        scene=&block->l1;
+    }
+    return scene;
+}
+
 /* The caller validates the metadata storage before reading the level 6 block. */
 static inline float dvbridge_authored_mastering_peak(const AVDOVIMetadata *metadata)
 {
-    float peak=0;
+    unsigned peak=0, minimum=0;
     for(int i=0;i<metadata->num_ext_blocks;i++) {
         const AVDOVIDmData *block=av_dovi_get_ext(metadata,i);
         if(block->level!=6)continue;
-        if(peak || !block->l6.max_luminance || block->l6.max_luminance>10000 ||
-           block->l6.min_luminance/10000.0>=block->l6.max_luminance)
+        if(!block->l6.max_luminance && !block->l6.min_luminance)continue;
+        if(!block->l6.max_luminance || block->l6.max_luminance>10000 ||
+           block->l6.min_luminance/10000.0>=block->l6.max_luminance ||
+           (peak && (peak!=block->l6.max_luminance || minimum!=block->l6.min_luminance)))
             return 0;
         peak=block->l6.max_luminance;
+        minimum=block->l6.min_luminance;
     }
     return peak;
 }

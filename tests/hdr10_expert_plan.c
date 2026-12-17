@@ -602,6 +602,78 @@ static void player_led_l3_average_limits(void)
     av_free(m);
 }
 
+static void player_led_optional_levels(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    const AVDOVIDmData l1={.level=1,.l1={0,3500,1800}};
+    const AVDOVIDmData l2={.level=2,.l2={.target_max_pq=3079,.trim_slope=2240,
+        .trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
+        .trim_saturation_gain=2048,.ms_weight=-1}};
+    const AVDOVIDmData l6={.level=6,.l6={2000,50,1000,350}};
+    for (unsigned route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        m->num_ext_blocks=3;
+        *av_dovi_get_ext(m,0)=l1;
+        *av_dovi_get_ext(m,1)=l2;
+        *av_dovi_get_ext(m,2)=l6;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        float clean=pl_tone_map_sample(.5,&plan.tone);
+        const uint64_t original=plan.creative.source_hash;
+        assert(cb1_player_led_prepare_options(&plan,&cm4,&policy,m,bytes,false,true));
+        assert(plan.creative.source_hash==original && !plan.creative.l2_coverage.applied);
+        m->num_ext_blocks=6;
+        *av_dovi_get_ext(m,3)=l1;
+        *av_dovi_get_ext(m,4)=l2;
+        *av_dovi_get_ext(m,5)=l6;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(pl_tone_map_sample(.5,&plan.tone)==clean);
+        assert(plan.source.color.hdr.max_luma==2000);
+        av_dovi_get_ext(m,4)->l2.target_max_pq=0;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(pl_tone_map_sample(.5,&plan.tone)==clean);
+        av_dovi_get_ext(m,2)->l6.max_luminance=0;
+        av_dovi_get_ext(m,5)->l6.max_luminance=0;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(fabs(plan.source.color.hdr.max_luma-2000)>1);
+        av_dovi_get_ext(m,3)->l1.avg_pq=1900;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(!plan.creative.analysis_valid);
+    }
+    av_free(m);
+}
+
+static void player_led_missing_and_black_scene(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    for(unsigned route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        struct cb1_hdr10_expert_plan missing,black;
+        struct dvbridge_cm4_coefficients cm4;
+        *av_dovi_get_ext(m,0)=clip_anchor(49,2304);
+        m->num_ext_blocks=1;
+        assert(cb1_player_led_prepare(&missing,&cm4,&policy,m,bytes,false));
+        assert(missing.tone.function==&pl_tone_map_st2094_10);
+        assert(!missing.tone.input_avg_present);
+        assert(missing.creative.l8_coverage.present&(1u<<7));
+        assert(!(missing.creative.l8_coverage.applied&(1u<<7)));
+        *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=1};
+        m->num_ext_blocks=2;
+        assert(cb1_player_led_prepare(&black,&cm4,&policy,m,bytes,false));
+        assert(black.tone.input_avg_present && black.creative.analysis_valid);
+        assert(black.tone.function==&pl_tone_map_clip);
+        assert(pl_tone_map_sample(0,&black.tone)==0);
+    }
+    av_free(m);
+}
+
 static void player_led_preserves_l3_when_minimum_is_below_black(void)
 {
     size_t bytes;
@@ -726,13 +798,17 @@ static void optional_l6_mastering_range(void)
 
         l6->l6.min_luminance = 10000;
         l6->l6.max_luminance = 1;
-        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
         l6->l6.max_luminance = 0;
-        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
         l6->l6.min_luminance = 50;
-        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
         l6->l6.max_luminance = 10001;
-        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
         l6->l6.max_luminance = 4000;
         assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
         assert(actual.source.color.hdr.max_luma == 4000);
@@ -745,7 +821,8 @@ static void optional_l6_mastering_range(void)
         l6->l6.min_luminance = l6->l6.max_luminance = 0;
         *av_dovi_get_ext(m, 3) = *l6;
         m->num_ext_blocks = 4;
-        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
     }
     av_free(m);
 }
@@ -823,6 +900,8 @@ int main(void)
     l2_preserves_authored_endpoint();
     optional_l6_mastering_range();
     player_led_l3_average_limits();
+    player_led_optional_levels();
+    player_led_missing_and_black_scene();
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     check_scene_clip();

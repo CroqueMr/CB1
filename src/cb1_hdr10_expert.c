@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Public player-led policy, not the proprietary Dolby content mapper. */
 #include "cb1_hdr10_expert.h"
+#include "dvbridge_metadata_bounds.h"
 #include <libplacebo/shaders/custom.h>
 #include <libavutil/dovi_meta.h>
 #include <math.h>
@@ -66,39 +67,31 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
 }
 
 static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coefficients *cm4,
-    const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired)
+    const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired,bool disable_l2)
 {
     if(!out || !policy || policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT ||
        dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID)return false;
     struct cb1_hdr10_expert_plan p={0};
     enum dvbridge_creative_status status=
-        dvbridge_creative_resolve_display_curve(&p.creative,metadata,bytes,policy);
+        dvbridge_creative_resolve_display_curve(&p.creative,metadata,bytes,policy,disable_l2);
     if(status==DVBRIDGE_CREATIVE_INVALID || status==DVBRIDGE_CREATIVE_UNSUPPORTED ||
        !dvbridge_map_color(&p.source,metadata,bytes,paired))return false;
     const AVDOVIColorMetadata *color=av_dovi_get_color(metadata);
     const AVDOVIMetadata *m=metadata;
-    const AVDOVIDmData *l6=NULL;
-    for(int i=0;i<m->num_ext_blocks;i++){
-        const AVDOVIDmData *block=av_dovi_get_ext(m,i);
-        if(block->level!=6)continue;
-        if(l6 || ((block->l6.min_luminance || block->l6.max_luminance) &&
-           (!block->l6.max_luminance || block->l6.max_luminance>10000 ||
-            block->l6.min_luminance/10000.0>=block->l6.max_luminance)))return false;
-        l6=block;
-    }
+    float mastering_peak=dvbridge_authored_mastering_peak(m);
     p.creative.applied_levels&=~((1u<<1)|(1u<<3)|(1u<<8));
     player_led_trims(&p.creative,cm4);
     /* Compatibility L2 is authored against the original CM2.9 L1.
      * Its derived trim already accounts for the CM4 offset. */
     const bool use_cm4_analysis=p.creative.backend!=DVBRIDGE_CREATIVE_CM29_COMPATIBILITY;
-    const AVDOVIDmData *l1=av_dovi_find_level(metadata,1);
-    bool analysis=l1 && l1->l1.min_pq<=l1->l1.avg_pq &&
-        l1->l1.avg_pq<=l1->l1.max_pq && l1->l1.max_pq<=4095;
+    const AVDOVIDmLevel1 *l1=dvbridge_scene_l1(m);
+    bool analysis=l1 && l1->min_pq<=l1->avg_pq &&
+        l1->avg_pq<=l1->max_pq && l1->max_pq<=4095;
     if(use_cm4_analysis && p.creative.analysis_valid)analysis=true;
     else{
-        p.creative.analysis[0]=analysis?l1->l1.min_pq:0;
-        p.creative.analysis[1]=analysis?l1->l1.max_pq:0;
-        p.creative.analysis[2]=analysis?l1->l1.avg_pq:0;
+        p.creative.analysis[0]=analysis?l1->min_pq:0;
+        p.creative.analysis[1]=analysis?l1->max_pq:0;
+        p.creative.analysis[2]=analysis?l1->avg_pq:0;
         p.creative.analysis_valid=analysis;
     }
     unsigned maximum=analysis?p.creative.analysis[1]:color->source_max_pq;
@@ -138,7 +131,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         for (unsigned i = 0; i < 3; i++)
             p.tone_shape[i] = (p.creative.codes[i] - 2048) / 2048;
     }
-    if(!analysis)p.creative.reason=l1?DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1:DVBRIDGE_CREATIVE_STATIC_MISSING_L1;
+    if(!analysis)p.creative.reason=(p.creative.preserved_levels&(1u<<1))?DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1:DVBRIDGE_CREATIVE_STATIC_MISSING_L1;
     else if(p.creative.reason==DVBRIDGE_CREATIVE_STATIC_UNUSABLE_L1 ||
             p.creative.reason==DVBRIDGE_CREATIVE_STATIC_MISSING_L1)
         p.creative.reason=!p.creative.anchor_present?DVBRIDGE_CREATIVE_NO_ANCHOR:
@@ -161,16 +154,15 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
         if(compressed){
             const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
-            p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->l1.min_pq)/4095.0f;
+            p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->min_pq)/4095.0f;
         }
-        if((compressed && (p.shadow_offset || p.creative.analysis[2]!=l1->l1.avg_pq)) ||
-           (p.creative.analysis[1]!=l1->l1.max_pq && (compressed || nits(l1->l1.max_pq)>peak)))
+        if((compressed && (p.shadow_offset || p.creative.analysis[2]!=l1->avg_pq)) ||
+           (p.creative.analysis[1]!=l1->max_pq && (compressed || nits(l1->max_pq)>peak)))
             p.creative.applied_levels|=1u<<3;
     }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;
     /* L6 may carry content light levels without a mastering range. */
-    p.source.color.hdr.max_luma=l6 && l6->l6.max_luminance?
-        l6->l6.max_luminance:nits(color->source_max_pq);
+    p.source.color.hdr.max_luma=mastering_peak ? mastering_peak : nits(color->source_max_pq);
     p.source.color.hdr.max_pq_y=p.source.color.hdr.avg_pq_y=0;
     p.source.color.hdr.max_cll=p.source.color.hdr.max_fall=0;
     p.source.color.hdr.prim=p.creative.mastering_primaries_present?p.creative.mastering_primaries:
@@ -190,17 +182,24 @@ bool cb1_hdr10_expert_prepare(struct cb1_hdr10_expert_plan *out,
     const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired)
 {
     struct dvbridge_cm4_coefficients cm4;
-    return prepare(out,&cm4,policy,metadata,bytes,paired);
+    return prepare(out,&cm4,policy,metadata,bytes,paired,false);
 }
 
 bool cb1_player_led_prepare(struct cb1_hdr10_expert_plan *out,
     struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_policy *policy,
     const void *metadata,size_t bytes,bool paired)
 {
+    return cb1_player_led_prepare_options(out,cm4,policy,metadata,bytes,paired,false);
+}
+
+bool cb1_player_led_prepare_options(struct cb1_hdr10_expert_plan *out,
+    struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_policy *policy,
+    const void *metadata,size_t bytes,bool paired,bool disable_l2)
+{
     if(!cm4 || !policy)return false;
     struct dvbridge_policy mapping=*policy;
     if(mapping.mode==DVBRIDGE_MODE_PLAYER_LED)mapping.mode=DVBRIDGE_MODE_HDR10_EXPERT;
-    return prepare(out,cm4,&mapping,metadata,bytes,paired);
+    return prepare(out,cm4,&mapping,metadata,bytes,paired,disable_l2);
 }
 
 float cb1_hdr10_expert_linear_cap(const struct dvbridge_policy *policy)

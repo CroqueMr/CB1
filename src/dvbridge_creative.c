@@ -807,7 +807,7 @@ static bool fit_anchor(struct trim_fit *f,const struct dvbridge_creative_plan *p
 }
 
 static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_plan *out,
-    const void *metadata,size_t bytes,const struct dvbridge_policy *policy,bool display_curve)
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy,bool display_curve,bool disable_l2)
 {
     if(!out)return DVBRIDGE_CREATIVE_INVALID;
     *out=(struct dvbridge_creative_plan){.status=DVBRIDGE_CREATIVE_INVALID};
@@ -821,7 +821,9 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     const AVDOVIMetadata *m=metadata;const AVDOVIColorMetadata *c=av_dovi_get_color(m);
     if(c->source_min_pq>=c->source_max_pq || c->source_max_pq>4095)return out->status;
     p.master_pq=c->source_max_pq;
-    const AVDOVIDmData *l1=NULL,*l3=NULL,*l9=NULL,*lower=NULL,*upper=NULL;
+    const AVDOVIDmLevel1 *l1=NULL;
+    const AVDOVIDmData *l3=NULL,*l9=NULL,*lower=NULL,*upper=NULL;
+    bool l3_conflict=false;
     const bool player_led=display_curve && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT;
     const int target_code=player_led ? lround(p.target_pq) : -1;
     const AVDOVIDmData *exact=NULL;
@@ -830,9 +832,21 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     for(int i=0;i<m->num_ext_blocks;i++){
         const AVDOVIDmData *e=av_dovi_get_ext(m,i);
         if(e->level<32)p.preserved_levels|=1u<<e->level;
-        if(e->level==1){if(l1)return out->status;l1=e;}
-        if(e->level==3){if(l3)return out->status;l3=e;}
-        if(e->level==9){if(l9)return out->status;l9=e;}
+        if(e->level==1 && !player_led){if(l1)return out->status;l1=&e->l1;}
+        if(e->level==3){
+            if(l3){
+                if(!player_led)return out->status;
+                l3_conflict|=memcmp(&l3->l3,&e->l3,sizeof(e->l3))!=0;
+            }else l3=e;
+        }
+        if(e->level==9){
+            if(l9 && (!player_led || l9->dvbridge_original_length!=e->dvbridge_original_length ||
+               memcmp(l9->dvbridge_original_bytes,e->dvbridge_original_bytes,sizeof(e->dvbridge_original_bytes)) ||
+               l9->l9.source_primary_index!=e->l9.source_primary_index ||
+               memcmp(&l9->l9.source_display_primaries,&e->l9.source_display_primaries,
+                      sizeof(e->l9.source_display_primaries))))return out->status;
+            l9=e;
+        }
         if(e->level==3 || (e->level>=8 && e->level<=11) || e->level==254)p.cm4=true;
         if(e->level==3 || (e->level>=8 && e->level<=11) || e->level==254){
             uint8_t wire[32];
@@ -844,20 +858,31 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
                 for(int j=0;j<3;j++)if(values[j]!=((unsigned)wire[j*2]<<8|wire[j*2+1]))return out->status;
             }
         }
-        if(e->level!=2)continue;
+        if(e->level!=2 || (player_led && disable_l2))continue;
         double codes[5];controls(codes,e);
-        if(!e->l2.target_max_pq || e->l2.target_max_pq>4095 || e->l2.ms_weight < -1 || e->l2.ms_weight>4095)
+        bool unusable=!e->l2.target_max_pq || e->l2.target_max_pq>4095 ||
+            e->l2.ms_weight < -1 || e->l2.ms_weight>4095;
+        for(int j=0;j<5;j++)unusable|=codes[j]>4095;
+        if(unusable){
+            if(player_led)continue;
             return out->status;
-        for(int j=0;j<5;j++)if(codes[j]>4095)return out->status;
-        for(int j=0;j<i;j++){
-            const AVDOVIDmData *prior=av_dovi_get_ext(m,j);
-            if(prior->level==2 && prior->l2.target_max_pq==e->l2.target_max_pq)return out->status;
         }
+        bool duplicate=false;
+        for(int j=0;j<(player_led?m->num_ext_blocks:i);j++){
+            if(j==i)continue;
+            const AVDOVIDmData *other=av_dovi_get_ext(m,j);
+            if(other->level!=2 || other->l2.target_max_pq!=e->l2.target_max_pq)continue;
+            if(!player_led)return out->status;
+            if(j<i || memcmp(&e->l2,&other->l2,sizeof(e->l2)))duplicate=true;
+        }
+        if(duplicate)continue;
         spatial|=e->l2.ms_weight!=-1;
         if(e->l2.target_max_pq==target_code)exact=e;
         if(e->l2.target_max_pq<=p.target_pq && (!lower || e->l2.target_max_pq>lower->l2.target_max_pq))lower=e;
         if(e->l2.target_max_pq>=p.target_pq && (!upper || e->l2.target_max_pq<upper->l2.target_max_pq))upper=e;
     }
+    if(player_led)l1=dvbridge_scene_l1(m);
+    if(l3_conflict)l3=NULL;
     if(p.cm4 && !cm4_targets(m,&p,player_led))return out->status;
     if(l9){
         unsigned index=l9->dvbridge_original_bytes[0];
@@ -903,7 +928,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         }
     }
     if(l1){
-        double effective[3]={l1->l1.min_pq,l1->l1.max_pq,l1->l1.avg_pq};
+        double effective[3]={l1->min_pq,l1->max_pq,l1->avg_pq};
         /* L3 is signed normalized PQ; L1 uses full-range 12-bit PQ. */
         if(l3){effective[0]+=((int)l3->l3.min_pq_offset-2048)*(4095.0/2048.0);
             effective[1]+=((int)l3->l3.max_pq_offset-2048)*(4095.0/2048.0);
@@ -916,7 +941,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             effective[2]=fmax(effective[0],fmin(effective[1],effective[2]));
         bool invalid=effective[0]<0 || effective[0]>effective[2] || effective[2]>effective[1] || effective[1]>4095;
         if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)
-            invalid|=l1->l1.min_pq>l1->l1.avg_pq || l1->l1.avg_pq>l1->l1.max_pq || l1->l1.max_pq>4095;
+            invalid|=l1->min_pq>l1->avg_pq || l1->avg_pq>l1->max_pq || l1->max_pq>4095;
         if(invalid){
             if(policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT)return out->status;
             /* Unusable scene statistics do not invalidate reconstruction or trims. */
@@ -975,13 +1000,13 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
 enum dvbridge_creative_status dvbridge_creative_resolve(struct dvbridge_creative_plan *out,
     const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
 {
-    return resolve_creative(out,metadata,bytes,policy,false);
+    return resolve_creative(out,metadata,bytes,policy,false,false);
 }
 
 enum dvbridge_creative_status dvbridge_creative_resolve_display_curve(struct dvbridge_creative_plan *out,
-    const void *metadata,size_t bytes,const struct dvbridge_policy *policy)
+    const void *metadata,size_t bytes,const struct dvbridge_policy *policy,bool disable_l2)
 {
-    return resolve_creative(out,metadata,bytes,policy,true);
+    return resolve_creative(out,metadata,bytes,policy,true,disable_l2);
 }
 
 double dvbridge_creative_scene_weight(const struct dvbridge_creative_plan *p)
