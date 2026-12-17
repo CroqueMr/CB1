@@ -26,7 +26,7 @@ enum cb1_cmv40_status cb1_cmv40_decide(const struct cb1_cmv40_options *options,
     const AVDOVIMetadata *source,size_t bytes);
 /* A successful no-op returns a NULL copy. Source is never modified. */
 bool cb1_cmv40_output(const struct cb1_cmv40_options *options,
-    const AVDOVIMetadata *source,size_t bytes,bool disable_l2,
+    const AVDOVIMetadata *source,size_t bytes,bool disable_l2,bool player_led,
     AVDOVIMetadata **copy,size_t *copy_bytes,enum cb1_cmv40_status *status);
 #ifdef __cplusplus
 }
