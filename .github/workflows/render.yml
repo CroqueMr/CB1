@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   transport:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +46,7 @@ jobs:
           PKG_CONFIG_PATH: ${{ runner.temp }}/prefix/lib/pkgconfig
           LD_LIBRARY_PATH: ${{ runner.temp }}/prefix/lib
           LP_NUM_THREADS: 2
+          CFLAGS: -Werror=incompatible-pointer-types
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCB1_BUILD_TESTS=ON \
             -DCB1_CURVE_TESTS_ONLY=ON -DCB1_TEST_QUAD=ON
