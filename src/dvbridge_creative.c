@@ -160,6 +160,21 @@ static bool cm4_same_gamut(const struct pl_raw_primaries *a,const struct pl_raw_
     return true;
 }
 
+static const struct pl_raw_primaries *l9_primaries(unsigned index)
+{
+    static const enum pl_color_primaries prim[]={
+        PL_COLOR_PRIM_DISPLAY_P3, PL_COLOR_PRIM_BT_709, PL_COLOR_PRIM_BT_2020,
+        PL_COLOR_PRIM_BT_601_525, PL_COLOR_PRIM_BT_601_625, PL_COLOR_PRIM_DCI_P3,
+        PL_COLOR_PRIM_ACES_AP0, PL_COLOR_PRIM_S_GAMUT,
+    };
+    /* S-Gamut3.Cine has different primaries from Sony S-Gamut. */
+    static const struct pl_raw_primaries cine={
+        .red={.766,.275},.green={.225,.800},.blue={.089,-.087},.white={.3127,.329},
+    };
+    if(index==8)return &cine;
+    return index<sizeof(prim)/sizeof(prim[0])?pl_raw_primaries_get(prim[index]):NULL;
+}
+
 static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p,bool player_led)
 {
     bool seen8[256]={0},seen10[256]={0},unknown=false,has_controls=false;
@@ -764,10 +779,9 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     if(l9){
         unsigned index=l9->dvbridge_original_bytes[0];
         if(index!=l9->l9.source_primary_index)return out->status;
-        if(index<3){
-            static const enum pl_color_primaries prim[]={PL_COLOR_PRIM_DISPLAY_P3,
-                PL_COLOR_PRIM_BT_709,PL_COLOR_PRIM_BT_2020};
-            p.mastering_primaries=*pl_raw_primaries_get(prim[index]);
+        const struct pl_raw_primaries *known=l9_primaries(index);
+        if(known && (index<3 || policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)){
+            p.mastering_primaries=*known;
             p.mastering_primaries_present=true;
         }else if(index==255){
             const AVColorPrimariesDesc *parsed=&l9->l9.source_display_primaries;
@@ -788,6 +802,16 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
                 xy[i]->y=(y>=32768?(int)y-65536:(int)y)/32767.0;
             }
             if(!pl_primaries_valid(&p.mastering_primaries))return out->status;
+            /* Compare all eight signed L9 words after validation. Tiny coordinate
+             * rounding differences otherwise select a different gamut mapping. */
+            if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
+                for(unsigned i=0;(known=l9_primaries(i));i++){
+                    if(cm4_same_gamut(&p.mastering_primaries,known)){
+                        p.mastering_primaries=*known;
+                        break;
+                    }
+                }
+            }
             p.mastering_primaries_present=true;
         }else if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
             p.status=DVBRIDGE_CREATIVE_UNSUPPORTED;
