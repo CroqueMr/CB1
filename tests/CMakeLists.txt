@@ -80,13 +80,17 @@ set_tests_properties(expert_chroma PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
 if(CB1_CURVE_TESTS_ONLY)
   foreach(name policy presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition
-               creative_cm4 player_led_pack)
+               creative_cm4 player_led_pack cmv40)
     add_executable(${name} ${name}.c)
     target_link_libraries(${name} PRIVATE dvbridge_core)
     target_include_directories(${name} PRIVATE "${CMAKE_BINARY_DIR}/src")
-    add_test(NAME ${name} COMMAND ${name})
-    set_tests_properties(${name} PROPERTIES ENVIRONMENT
-      "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+    if(name STREQUAL "cmv40")
+      add_test(NAME cmv40_player_led COMMAND cmv40 player-led)
+    else()
+      add_test(NAME ${name} COMMAND ${name})
+      set_tests_properties(${name} PROPERTIES ENVIRONMENT
+        "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+    endif()
   endforeach()
   target_link_options(player_led_pack PRIVATE "-Wl,--wrap=glDispatchCompute")
   option(CB1_TEST_QUAD "Require the software transport suite including fragment quads" OFF)

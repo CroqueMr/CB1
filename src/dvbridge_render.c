@@ -1881,7 +1881,7 @@ static struct dvbridge_candidate *prepare_picture_candidate(struct dvbridge_rend
     r->cmv40_status=CB1_CMV40_OFF;
     if(!candidate || (!disable_l2 && !r->cmv40.mode))return candidate;
     AVDOVIMetadata *output=NULL;size_t output_bytes=0;
-    if(!cb1_cmv40_output(&r->cmv40,metadata,bytes,disable_l2,&output,&output_bytes,&r->cmv40_status)){
+    if(!cb1_cmv40_output(&r->cmv40,metadata,bytes,disable_l2,false,&output,&output_bytes,&r->cmv40_status)){
         r->cmv40_status=CB1_CMV40_REJECTED;
         if(!disable_l2)return candidate;
         dvbridge_candidate_destroy(candidate);return NULL;
@@ -1934,7 +1934,7 @@ static bool player_led_options(struct cb1_hdr10_expert_plan *plan,
     AVDOVIMetadata *effective=NULL;
     size_t effective_bytes=0;
     enum cb1_cmv40_status decision;
-    bool ok=cb1_cmv40_output(&options,metadata,bytes,false,&effective,&effective_bytes,&decision);
+    bool ok=cb1_cmv40_output(&options,metadata,bytes,false,true,&effective,&effective_bytes,&decision);
     if(ok && effective)
         ok=cb1_player_led_prepare_options(plan,cm4,policy,effective,effective_bytes,paired,r->l2_trims_disabled);
     av_free(effective);
