@@ -206,6 +206,11 @@ static void check_final_scale(struct dvbridge_renderer *r,bool expert)
     pl_tex_destroy(r->gpu,&expected);pl_renderer_destroy(&oracle);
 }
 
+static int chroma_code(const uint8_t *pixel)
+{
+    return 16*pixel[0]+(pixel[2]>>4);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==3 && !strcmp(argv[1],"--case"));
@@ -222,6 +227,7 @@ int main(int argc,char **argv)
     assert(!dvbridge_render_dv_policy_rgb(r));
     const bool native_quad=r->fragment_quad;
     const bool force_noquad=getenv("CB1_TEST_NO_QUAD")!=NULL;
+    if(getenv("CB1_REQUIRE_QUAD"))assert(native_quad && gpu.gl->gpu->glsl.subgroup_size);
     if(force_noquad)r->fragment_quad=false;
     if(getenv("CB1_TEST_CLONE") && !r->fragment_quad){
         fputs("SKIP Standard fused transport requires fragment subgroup quad support\n",stderr);
@@ -390,14 +396,25 @@ int main(int argc,char **argv)
         dvbridge_renderer_set_processing_optimizations(r,true);
         if(residual)assert(!dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,1,geometry,target,flip,NULL));
         glEnable(GL_BLEND);glEnable(GL_DITHER);glColorMask(GL_FALSE,GL_TRUE,GL_FALSE,GL_TRUE);
-        assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,
-            gui.texture?&gui:NULL));
+        bool packed=dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,
+            gui.texture?&gui:NULL);
+        assert(packed==r->fragment_quad);
         GLboolean color_mask[4];glGetBooleanv(GL_COLOR_WRITEMASK,color_mask);
         assert(glIsEnabled(GL_BLEND) && glIsEnabled(GL_DITHER));
         assert(!color_mask[0] && color_mask[1] && !color_mask[2] && color_mask[3]);
         glDisable(GL_BLEND);glDisable(GL_DITHER);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-        if(direct_placement && native_quad && !force_noquad)
-            assert(!r->native_picture && "Pair-aligned 1:1 placement must not materialize a source-grid RGB surface");
+        if(!packed){
+            /* Kodi prepares an RGB frame when the fused carrier is unavailable. */
+            assert(!dvbridge_render_candidate(r));
+            dvbridge_renderer_reset(r);
+            assert(dvbridge_render_rgb(r,&source,metadata,bytes,0,el_pts,geometry));
+            pl_tex rgb=dvbridge_render_texture(r);
+            assert(rgb && rgb->params.w==3840 && rgb->params.h==2160);
+            float pixel[4];reference_read(r->gpu,rgb,geometry.x+geometry.width/2,geometry.y+geometry.height/2,1,1,pixel);
+            assert(isfinite(pixel[0]) && pixel[0]>0);
+        }
+        if(direct_placement)
+            assert(r->native_picture && r->native_picture->params.w==w && r->native_picture->params.h==h);
         fprintf(stderr,"Standard processing target %ux%u, expected %ux%u\n",
             reconstruction_width,reconstruction_height,w,h);
         if(!full2160)assert(reconstruction_width==w && reconstruction_height==h &&
@@ -405,6 +422,10 @@ int main(int argc,char **argv)
         unsigned margins[4];assert(dvbridge_active_area(dvbridge_render_candidate(r),margins));
         assert(margins[0]==geometry.x+l5[0] && margins[1]==3840-geometry.x-geometry.width+l5[1] &&
             margins[2]==geometry.y+l5[2] && margins[3]==2160-geometry.y-geometry.height+l5[3]);
+        if(!packed){
+            assert(dvbridge_render_commit(r));
+            goto cleanup;
+        }
         if(!full2160 && !geometry.x && !geometry.y && r->fragment_quad)
             assert(scaler_passes==2 && "Prepared source needs only the two Lanczos axes, not another copy");
         assert((residual || full2160 || reconstructed_source_domain==(!gui.texture || !gui.input_pq)) &&
@@ -416,8 +437,6 @@ int main(int argc,char **argv)
         glBindFramebuffer(GL_FRAMEBUFFER,fbo);
         glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,actual);
         scalar_control=true;
-        if(direct_placement && native_quad)r->fragment_quad=false;
-        else if(force_noquad && native_quad)r->fragment_quad=true;
         assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,
             gui.texture?&gui:NULL));
         glBindFramebuffer(GL_FRAMEBUFFER,fbo);
@@ -484,21 +503,33 @@ int main(int argc,char **argv)
             }
             struct dvbridge_native_overlay both=gui;
             both.texture=reference_texture(r->gpu,3840,2160,uniform);free(uniform);
-            for(int mode=0;mode<2;mode++){
-                if(mode && !native_quad)break;
-                r->fragment_quad=mode!=0;
-                uint8_t pixel[4];unsigned chroma[3];
-                const struct dvbridge_native_overlay *overlays[]={&gui,NULL,&both};
+            enum { X=400, Y=1060, W=400, H=200 };
+            uint8_t *block=malloc(W*H*4);assert(block);
+            uint8_t uniform_pair[2][8];
+            const struct dvbridge_native_overlay *overlays[]={NULL,&both,&gui};
+            for(int opt=0;opt<=1;opt++){
+                both.optimized=gui.optimized=opt;
                 for(int variant=0;variant<3;variant++){
                     assert(dvbridge_render_packed_overlay(r,&source,metadata,bytes,0,el_pts,geometry,target,flip,overlays[variant]));
                     glBindFramebuffer(GL_FRAMEBUFFER,fbo);
-                    glReadPixels(631,1064,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
-                    chroma[variant]=16*pixel[0]+(pixel[2]>>4);
+                    if(variant<2)
+                        glReadPixels(X,Y,2,1,GL_RGBA,GL_UNSIGNED_BYTE,uniform_pair[variant]);
+                    else
+                        glReadPixels(X,flip?2160-Y-H:Y,W,H,GL_RGBA,GL_UNSIGNED_BYTE,block);
+                    assert(glGetError()==GL_NO_ERROR);
                 }
-                fprintf(stderr,"GUI pair oracle quad=%d alternating=%u none=%u full=%u\n",mode,chroma[0],chroma[1],chroma[2]);
-                assert(abs((int)chroma[2]-(int)chroma[1])>100);
-                assert(abs(2*(int)chroma[0]-(int)chroma[1]-(int)chroma[2])<=2);
+                bool alternate=getenv("CB1_TEST_GUI_EQUAL")!=NULL;
+                for(int c=0;c<2;c++){
+                    int empty=chroma_code(uniform_pair[0]+4*c),full=chroma_code(uniform_pair[1]+4*c);
+                    assert(abs(full-empty)>100);
+                    for(int i=0;i<W*H;i+=2){
+                        int actual_code=chroma_code(block+4*(i+c));
+                        bool filled=alternate && i%4==0;
+                        assert(abs(2*actual_code-full-(filled?full:empty))<=2);
+                    }
+                }
             }
+            free(block);
             source.planes[0].texture=input;
             pl_tex_destroy(r->gpu,&flat_film);pl_tex_destroy(r->gpu,&both.texture);
         }

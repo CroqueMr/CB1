@@ -22,10 +22,10 @@ static void sampler_toggle(struct reference_gpu *g,const struct pl_filter_config
     pl_filter filter=pl_filter_generate(g->log,pl_filter_params(.config=cfg,.lut_entries=256,.row_stride_align=4));assert(filter);
     size_t count=(size_t)filter->row_stride*256;float *weights=calloc(count,sizeof(float));assert(weights);
     memcpy(weights,filter->weights,count*sizeof(float));
-    if(filter->radius==filter->radius_zero)for(int row=0;row<256;row++){
+    for(int row=0;row<256;row++){
         float *p=weights+row*filter->row_stride;const float *w=filter->weights+row*filter->row_stride;
-        int i=0;for(;i<filter->row_size;i+=2){p[i]=w[i]+w[i+1];p[i+1]=w[i+1]/p[i];}
-        for(;i<filter->row_stride;i++)p[i]=i>=4?p[i-4]:0;
+        if(filter->radius==filter->radius_zero)for(int i=0;i<filter->row_size;i+=2){p[i]=w[i]+w[i+1];p[i+1]=w[i+1]/p[i];}
+        for(int i=filter->row_size;i<filter->row_stride;i++)p[i]=i>=4?p[i-4]:0;
     }
     float baseline[8*4*4],pixels[8*4*4];size_t bytes=(size_t)target->params.w*target->params.h*4*sizeof(float);
     for(int step=0;step<4;step++){
@@ -36,10 +36,12 @@ static void sampler_toggle(struct reference_gpu *g,const struct pl_filter_config
         for(int i=0;i<res->num_descriptors;i++)if(res->descriptors[i].desc.type==PL_DESC_SAMPLED_TEX){
             pl_tex tex=res->descriptors[i].binding.object;if(tex->params.h==256)texture=tex;
         }
-        assert(texture && texture->params.format->component_depth[0]==(fp32?32:16));
+        assert(texture);
+        int depth=texture->params.format->component_depth[0];
+        assert(depth==32 || (!fp32 && depth==16));
         float *actual=calloc(count,sizeof(float));assert(actual);reference_read(gpu,texture,0,0,filter->row_stride/4,256,actual);
         int unequal=0;for(size_t i=0;i<count;i++)unequal+=memcmp(&actual[i],&weights[i],sizeof(float))!=0;
-        assert(fp32?unequal==0:unequal>0);free(actual);
+        assert(depth==32?unequal==0:unequal>0);free(actual);
         fprintf(stderr,"SCALER_CACHE axis=%d down=%d step=%d actual=%s unequal=%d/%zu\n",axis,down,step,texture->params.format->name,unequal,count);
         /* Finalization exposes descriptors but freezes that shader. Execute
          * another shader using the exact same retained LUT object. */
@@ -130,7 +132,7 @@ static void renderer_toggle(struct reference_gpu *g)
             if(!glIsTexture(id))continue;glBindTexture(GL_TEXTURE_2D,id);if(glGetError()!=GL_NO_ERROR)continue;
             GLint h,fmt;glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&h);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&fmt);
             if(h!=256||(fmt!=GL_RGBA16F&&fmt!=GL_RGBA32F))continue;
-            assert(fmt==(params.cb1_fp32_scaler_lut?GL_RGBA32F:GL_RGBA16F));count++;
+            assert(fmt==GL_RGBA32F || (!params.cb1_fp32_scaler_lut && fmt==GL_RGBA16F));count++;
         }
         glBindTexture(GL_TEXTURE_2D,saved);assert(count==2);
         reference_read(gpu,target,0,0,2,8,actual);if(!step)memcpy(baseline,actual,sizeof(actual));

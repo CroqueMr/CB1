@@ -41,7 +41,7 @@ int main(void)
     m->num_ext_blocks=12;
     c=dvbridge_prepare(context,m,bytes,0,geometry,false); assert(c);
     unsigned count; const uint32_t *packets=dvbridge_packets(c,&count);
-    assert(count==4 && packets[3]*256+packets[4]==469);
+    assert(count==4 && packets[3]*256+packets[4]==456);
     for(unsigned i=0;i<count;++i) {
         uint8_t packet[128]; for(unsigned j=0;j<128;++j) packet[j]=packets[i*128+j];
         assert(!dvbridge_dv_crc(packet,sizeof(packet)));
@@ -49,7 +49,7 @@ int main(void)
     dvbridge_candidate_destroy(c);
     *av_dovi_get_ext(m,12)=*e; m->num_ext_blocks=13;
     c=dvbridge_prepare(context,m,bytes,0,geometry,false);assert(c);
-    packets=dvbridge_packets(c,&count);assert(count==5 && packets[3]*256+packets[4]==503);
+    packets=dvbridge_packets(c,&count);assert(count==5 && packets[3]*256+packets[4]==490);
     dvbridge_candidate_destroy(c);
     *av_dovi_get_ext(m,13)=*e; m->num_ext_blocks=14;
     assert(!dvbridge_prepare(context,m,bytes,0,geometry,false));

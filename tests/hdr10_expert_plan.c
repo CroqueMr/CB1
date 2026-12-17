@@ -50,6 +50,8 @@ static void check_scene_clip(void)
             assert(plan.creative.analysis[1]==3696 && plan.creative.analysis[2]==2081);
             const float target=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,1000);
             assert(fabs(plan.tone.input_max-fmaxf(target,shifted[i]/4095.f))<1e-6);
+            assert(plan.tone.function==(shifted[i]/4095.f>target?
+                &pl_tone_map_st2094_10:&pl_tone_map_clip));
             assert(cm4.clip_strength==0);
             assert(!(plan.creative.applied_levels&(1u<<3)));
             assert(!!(plan.creative.applied_levels&(1u<<8))==(words[i]!=2048));

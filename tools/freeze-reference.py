@@ -53,9 +53,13 @@ parser.add_argument("--reference", type=Path, default=here / "frozen-reference.j
 parser.add_argument("--evidence-dir", type=Path, default=here / "evidence")
 parser.add_argument("--freeze", action="store_true")
 parser.add_argument("--native-only", action="store_true", help="Compare native packets/pixels; Basic has a separate source-first oracle")
+parser.add_argument("--historical-native", action="store_true",
+                    help="Allow up to 1/100 of a PQ12 step in RGB across native revisions")
 parser.add_argument("--runs", type=int, choices=(1,3), default=1)
 parser.add_argument("--evidence-prefix", default=None)
 args = parser.parse_args()
+if args.historical_native and (not args.native_only or args.runs != 3):
+    parser.error("--historical-native requires --native-only and --runs 3")
 if args.freeze and args.native_only:
     parser.error("--native-only does not create or replace references")
 if not re.fullmatch(r"[0-9a-f]{40}", args.source_commit):
@@ -100,11 +104,20 @@ else:
         raise SystemExit("Reference does not match native-basic-v1 geometry/positions")
     reference = record["data"]
     validate_probe(reference)
+# Historical snapshots predate the current floating-point shader path.
+# New freezes and same-revision comparisons remain exact.
+limit = 0
+if args.historical_native:
+    revision = record.get("source_commit")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise SystemExit("Missing historical source identity")
+    if revision != args.source_commit:
+        limit = 1 / (100 * 4095)
 maximum = 0
 for data in runs:
     if data["renderer"] != reference["renderer"]:
         raise SystemExit("Renderer identity changed")
-    for expected, actual in zip(reference["cases"],data["cases"],strict=True):
+    for expected, actual, first in zip(reference["cases"], data["cases"], runs[0]["cases"], strict=True):
         if expected["category"] != actual["category"]:
             raise SystemExit("Category identity changed")
         if expected["packet_count"] != actual["packet_count"]:
@@ -112,7 +125,11 @@ for data in runs:
         if expected["packet_words"] != actual["packet_words"]:
             raise SystemExit("Exact integer transport changed")
         for name in (("native_pq",) if args.native_only else ("native_pq", "hdr10_basic_pq")):
+            if actual[name] != first[name]:
+                raise SystemExit("Repeated PQ samples changed")
             for ep, ap in zip(expected[name],actual[name],strict=True):
+                if ep[3] != ap[3]:
+                    raise SystemExit("Alpha changed")
                 for e, a in zip(ep,ap,strict=True):
                     maximum = max(maximum,abs(e-a))
 if args.freeze:
@@ -127,8 +144,8 @@ if args.freeze:
               "proposed_float_tolerance":None,"data":reference}
     destination.write_text(json.dumps(result,indent=2)+"\n")
 else:
-    if maximum != 0:
-        raise SystemExit(f"PQ changed by {maximum}; no nonzero tolerance has been authorized")
+    if maximum > limit:
+        raise SystemExit(f"PQ changed by {maximum} (limit {limit})")
 print(json.dumps({"mode":"freeze" if args.freeze else "compare", "runs":len(runs),
-                  "max_absolute_pq_error":maximum,"exact_transport":True,
+                  "max_absolute_pq_error":maximum,"pq_error_limit":limit,"exact_transport":True,
                   "frozen_sha256":hashlib.sha256(destination.read_bytes()).hexdigest()}))

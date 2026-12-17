@@ -1,0 +1,53 @@
+name: Render tests
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools and software drivers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake meson ninja-build python3-glad libdrm-dev libva-dev \
+            libvulkan-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Verify the matched source archives
+        working-directory: ${{ runner.temp }}
+        run: |
+          for dep in ffmpeg libplacebo; do
+            config="$GITHUB_WORKSPACE/config/dependencies.json"
+            curl -fsSL --retry 4 "$(jq -er ".$dep.source_url" "$config")" -o "$dep.tar.gz"
+            echo "$(jq -er ".$dep.archive_sha256" "$config")  $dep.tar.gz" | sha256sum --check
+            mkdir "$dep"
+            tar xf "$dep.tar.gz" -C "$dep" --strip-components=1
+          done
+          python3 "$GITHUB_WORKSPACE/tools/verify.py" --libplacebo-source "$PWD/libplacebo" --ffmpeg-source "$PWD/ffmpeg"
+      - name: Build the CB1 dependencies
+        working-directory: ${{ runner.temp }}
+        run: |
+          meson setup lp-build libplacebo --prefix="$RUNNER_TEMP/prefix" --libdir=lib --wrap-mode=nofallback \
+            -Ddemos=false -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled -Dglslang=disabled \
+            -Dshaderc=disabled -Dlcms=disabled -Dlibdovi=disabled -Dunwind=disabled -Dxxhash=disabled
+          meson install -C lp-build
+          cd ffmpeg
+          ./configure --prefix="$RUNNER_TEMP/prefix" --disable-everything --disable-programs \
+            --disable-doc --disable-network --disable-autodetect --disable-x86asm \
+            --enable-gpl --enable-version3 --enable-shared --disable-static
+          make -j2
+          make install
+      - name: Exercise RGB fallback and fragment quads
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/prefix/lib/pkgconfig
+          LD_LIBRARY_PATH: ${{ runner.temp }}/prefix/lib
+          LP_NUM_THREADS: 2
+        run: |
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCB1_BUILD_TESTS=ON \
+            -DCB1_CURVE_TESTS_ONLY=ON -DCB1_TEST_QUAD=ON
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --no-tests=error

@@ -9,7 +9,7 @@
 #define CB1_COMPOSITE_HEADER_GLSL \
 "#ifdef CB1_NATIVE_OVERLAY\n" \
 "vec3 cb1_gui_pq(vec3 v){" \
-"\n#ifdef CB1_GUI_QUAD\n" \
+"\n#if defined(CB1_GUI_QUAD) && !defined(CB1_SOURCE_OVERLAY)\n" \
 "if(all(equal(v,vec3(0))))return vec3(pow(3424.0/4096.0,2523.0/32.0));\n#endif\n" \
 "vec3 l=vec3(texture(subtitle_degamma,vec2(v.r,.5)).r,texture(subtitle_degamma,vec2(v.g,.5)).r,texture(subtitle_degamma,vec2(v.b,.5)).r);" \
 "l=mat3(.6274,.0691,.0164,.3293,.9195,.0880,.0433,.0114,.8956)*l;" \
@@ -22,17 +22,19 @@
 "q=(vec3(3424.0/4096.0)+vec3(2413.0/128.0)*q)/(vec3(1.0)+vec3(2392.0/128.0)*q);" \
 "return pow(q,vec3(2523.0/32.0));}\n" \
 "vec3 cb1_gui_value(vec4 layer){" \
-"vec3 v=clamp(layer.rgb/layer.a,0.0,1.0);\n" \
-"#ifdef CB1_GUI_QUAD\n" \
-"if(all(equal(v,vec3(0))))return overlay_decode*(vec3(pow(3424.0/4096.0,2523.0/32.0))-overlay_offset)*layer.a;\n#endif\n" \
+"vec3 v=clamp(layer.rgb/(layer.a>0.0?layer.a:1.0),0.0,1.0);\n" \
 "#if defined(CB1_REFERENCE_TRANSPORT) && defined(CB1_OVERLAY_PQ)\n" \
 "vec3 q=v;\n#else\nvec3 q=cb1_gui_pq(v);\n#endif\n" \
-"q=cb1_matrix_pq(q);" \
+"q=cb1_matrix_pq(q);\n" \
+"#ifdef CB1_GUI_QUAD\n" \
+"if(all(equal(v,vec3(0))))q=vec3(pow(3424.0/4096.0,2523.0/32.0));\n#endif\n" \
 "return overlay_decode*(q-overlay_offset)*layer.a;}\n" \
 "vec3 cb1_gui_source(vec4 layer,vec3 base){" \
 "return clamp(cb1_gui_value(layer)+base*(1.0-layer.a),0.0,1.0);}\n" \
 "#endif\n"
 
+/* Keep the pair active through the GUI transform. A transparent fragment
+ * can consume its neighbour's value across a primitive boundary. */
 #define CB1_COMPOSITE_BODY_GLSL \
 "ivec2 p=ivec2(gl_FragCoord.xy);if(flip_y!=0u)p.y=raster_size.y-1-p.y;\n" \
 "#ifdef CB1_SCALED_REFERENCE\n" \
@@ -59,14 +61,14 @@
 "compose=compose && (gui.a>0.0 || alpha>0.0);\n#endif\n" \
 "#ifdef CB1_SOURCE_DOMAIN\n#ifdef CB1_SOURCE_OVERLAY\n" \
 "#ifdef CB1_GUI_QUAD\n" \
-"vec3 gui_value=gui.a>0.0?cb1_gui_value(gui):vec3(0);" \
+"vec3 gui_value=compose?cb1_gui_value(gui):vec3(0);" \
 "if(compose && gui.a>0.0)own=clamp(gui_value+own*(1.0-gui.a),0.0,1.0);" \
 "\n#ifdef CB1_REFERENCE_TRANSPORT\n" \
 "vec3 adjacent_value=subgroupQuadSwapHorizontal(gui_value);" \
 "if(compose && alpha>0.0)peer=clamp(adjacent_value+peer*(1.0-alpha),0.0,1.0);\n" \
 "#else\npeer=subgroupQuadSwapHorizontal(own);\n#endif\n" \
 "#else\n" \
-"if(compose && gui.a>0.0)own=cb1_gui_source(gui,own);\n" \
+"if(compose)own=cb1_gui_source(gui,own);\n" \
 "#ifdef CB1_REFERENCE_TRANSPORT\n" \
 "if(compose && adjacent.a>0.0)peer=cb1_gui_source(adjacent,peer);\n" \
 "#else\npeer=subgroupQuadSwapHorizontal(own);\n#endif\n#endif\n" \
