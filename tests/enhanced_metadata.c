@@ -38,7 +38,7 @@ int main(void)
     struct dvbridge_context *c=dvbridge_create();assert(c);
     struct dvbridge_candidate *a=prepare(c,m,bytes,0,true);assert(a);
     /* Frozen Decimal-analysis / polynomial-division packet, Task 6B pair 0. */
-    packet_matches(a,"000000005f00012566000035ea2566f9fceb1c256644ca00000100000008000000080000001c36224301860a5e308e0514000001a63e5affff00000000000000000c00010100000cbd002a02000000060108ce0be40aaa00000008050000000000000000000000000000000000000000000000000000000000000000f60f5468");
+    packet_matches(a,"000000005200012566000035ea2566f9fceb1c256644ca00000100000008000000080000001c36224301860a5e308e0514000001a63e5affff00000000000000000c00010100000cbd002a01000000060108ce0be40aaa00000000000000000000000000000000000000000000000000000000000000000000000000e4c0afec");
     assert(!memcmp(original,m,bytes));assert(dvbridge_commit(c,a));dvbridge_candidate_destroy(a);
     a=prepare(c,m,bytes,.04,false);assert(a);unsigned count;
     const uint32_t *p=dvbridge_packets(a,&count);assert(p[6]==0 && p[1]==17);

@@ -40,7 +40,8 @@ def check(pair, actual, margins):
     # The C probe already compares every intermediate pixel bit-for-bit with
     # the Standard renderer. This independently verifies its final RGB8 wire.
     transport = copy.deepcopy(pair)
-    transport['expected']['rgb'] = actual['rgb']
+    # The transport takes normalized RGB after the output clamp.
+    transport['expected']['rgb'] = [[max(0, min(1, v)) for v in rgb] for rgb in actual['rgb']]
     check_transport(transport, actual, expected)
 
 

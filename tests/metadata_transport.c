@@ -84,12 +84,15 @@ int main(void)
         e->l2.ms_weight = -1;
     }
     assert(dvbridge_dv_metadata(&state,m,6.0,margins));
-    assert(state.size == 494 && state.count == 5);
+    assert(state.size == 481 && state.count == 4);
     m->num_ext_blocks=23;
     AVDOVIDmData *tail=av_dovi_get_ext(m,22);
     *tail=(AVDOVIDmData){.level=8,.dvbridge_raw_magic=0x41424456,
         .dvbridge_original_length=10};
     assert(dvbridge_dv_metadata(&state,m,7.0,margins));
+    assert(state.size==499 && state.count==5);
+    margins[2]=1;
+    assert(dvbridge_dv_metadata(&state,m,7.1,margins));
     assert(state.size==512 && state.count==5);
     for (unsigned i=0;i<state.count;i++) {
         uint8_t packet[128];

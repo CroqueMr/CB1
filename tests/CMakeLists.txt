@@ -89,6 +89,10 @@ if(CB1_CURVE_TESTS_ONLY)
       "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
   endforeach()
   target_link_options(player_led_pack PRIVATE "-Wl,--wrap=glDispatchCompute")
+  option(CB1_TEST_QUAD "Require the software transport suite including fragment quads" OFF)
+  if(CB1_TEST_QUAD)
+    include(transport.cmake)
+  endif()
   return()
 endif()
 add_executable(trim_contract trim_contract.c)
@@ -428,7 +432,7 @@ add_test(NAME extraction_matches_cumulative_tree COMMAND "${Python3_EXECUTABLE}"
   --cumulative "${CB1_CUMULATIVE_SOURCE}")
 add_test(NAME frozen_reference COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/freeze-reference.py"
   --binary "$<TARGET_FILE:frozen_reference>" --source-commit "${CB1_SOURCE_COMMIT}"
-  --probe-contract native-basic-v1 --reference "${CB1_REFERENCE}" --native-only
+  --probe-contract native-basic-v1 --reference "${CB1_REFERENCE}" --native-only --historical-native
   --evidence-dir "${CMAKE_CURRENT_BINARY_DIR}/reference-evidence" --runs 3)
 get_property(engine_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${engine_tests} PROPERTIES ENVIRONMENT

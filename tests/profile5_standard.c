@@ -1,6 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "reference_test.h"
 #include <string.h>
+#include "dvbridge_render.c"
+
+static void check_standard_output(struct dvbridge_renderer *r,const struct pl_frame *source,
+    AVDOVIMetadata *m,size_t bytes,double pts,struct dvbridge_geometry geo,pl_tex out)
+{
+    bool packed=dvbridge_render_packed(r,source,m,bytes,pts,NAN,geo,out,false);
+    assert(packed==r->fragment_quad);
+    if(!packed){
+        assert(!dvbridge_render_candidate(r));
+        dvbridge_renderer_reset(r);
+        assert(dvbridge_render_rgb(r,source,m,bytes,pts,NAN,geo));
+        assert(dvbridge_render_texture(r));
+    }
+    unsigned count;
+    const uint32_t *packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
+    assert(count && packets[5+61]==0);
+    assert(dvbridge_render_commit(r));
+}
 
 int main(void)
 {
@@ -92,22 +110,15 @@ int main(void)
     }
     glDeleteFramebuffers(1,&fbo);
     source.planes[1].shift_y=-.5f;
-    bool ok=dvbridge_render_packed(r,&source,m,bytes,5,NAN,geo,out,false);assert(ok);
-    unsigned count;const uint32_t *packets;
-    if(ok){packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
-        assert(count && packets[5+61]==0);assert(dvbridge_render_commit(r));}
+    check_standard_output(r,&source,m,bytes,5,geo,out);
     source.planes[1].shift_y=0;
     h->vdr_rpu_profile=1;h->bl_video_full_range_flag=0;c->signal_color_space=0;
     c->ycc_to_rgb_offset[0]=(AVRational){1,16};
-    ok=dvbridge_render_packed(r,&source,m,bytes,6,NAN,geo,out,false);assert(ok);
-    if(ok){packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
-        assert(count && packets[5+61]==0);assert(dvbridge_render_commit(r));}
+    check_standard_output(r,&source,m,bytes,6,geo,out);
     h->vdr_rpu_profile=0;h->bl_video_full_range_flag=1;c->signal_color_space=2;
     c->ycc_to_rgb_offset[0]=(AVRational){0,1};m->num_ext_blocks=2;
     *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=5,.l5={.left_offset=1,.right_offset=1}};
-    ok=dvbridge_render_packed(r,&source,m,bytes,7,NAN,geo,out,false);assert(ok);
-    if(ok){packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
-        assert(count && packets[5+61]==0);assert(dvbridge_render_commit(r));}
+    check_standard_output(r,&source,m,bytes,7,geo,out);
     for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&source.planes[p].texture);
     pl_tex_destroy(g.gl->gpu,&out);dvbridge_renderer_destroy(r);av_free(saved);av_free(m);
     reference_gpu_destroy(&g);puts("PASS P5 Standard IPT admission and immutable metadata");

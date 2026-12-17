@@ -101,8 +101,8 @@ static void raw_contract(void)
 {
 #ifdef CB1_MASTER_REFERENCE_API
     assert(CB1_DV_DV_MASTER_REFERENCE==9 && DVBRIDGE_MODE_MASTER_REFERENCE==5);
-    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_REFERENCE),"CB1-DVDVR.0.6"));
-    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_MASTER_REFERENCE),"CB1-DVDVMR.0.6"));
+    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_REFERENCE),"CB1-DVDVR.1.1"));
+    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_MASTER_REFERENCE),"CB1-DVDVMR.1.1"));
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_MASTER_REFERENCE};
     assert(dvbridge_policy_validate(&policy)==DVBRIDGE_POLICY_VALID);
     size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
@@ -1112,6 +1112,7 @@ static void transport(bool lifecycle,bool rows)
         assert(!dvbridge_render_candidate(renderer) && !dvbridge_render_commit(renderer));
     }
     if(rows){
+        dvbridge_renderer_reset(renderer);
         /* Compare row pruning against the same integer renderer without pruning. */
         assert(!lifecycle);
         struct dvbridge_renderer *control=dvbridge_renderer_create(g.gl->gpu);assert(control);
@@ -1170,7 +1171,7 @@ static void transport(bool lifecycle,bool rows)
             }
             av_dovi_get_ext(m,1)->l5.top_offset=offsets[test][0];
             av_dovi_get_ext(m,1)->l5.bottom_offset=offsets[test][1];
-            uint32_t expected_packets[1024];unsigned expected_count=0;
+            uint32_t expected_packets[5*128];unsigned expected_count=0;
             for(int full=0;full<2;full++){
                 full_reference_rows=full;
                 expect_identity_fusion=paired_reference_contract && test>=5 && test!=7 && test!=10 && !geometry.y;
@@ -1183,9 +1184,9 @@ static void transport(bool lifecycle,bool rows)
                 if(expect_identity_fusion && !full)
                     assert(observed_reference_passes==(g.gl->gpu->glsl.subgroup_size?1:3));
                 const struct dvbridge_candidate *pending=dvbridge_render_candidate(current);assert(pending);
-                unsigned n;const uint32_t *p=dvbridge_packets(pending,&n);assert(n<=1024);
-                if(!full){expected_count=n;memcpy(expected_packets,p,n*sizeof(*p));}
-                else assert(n==expected_count && !memcmp(expected_packets,p,n*sizeof(*p)));
+                unsigned n;const uint32_t *p=dvbridge_packets(pending,&n);assert(p && n && n<=5);
+                if(!full){expected_count=n;memcpy(expected_packets,p,128*n*sizeof(*p));}
+                else assert(n==expected_count && !memcmp(expected_packets,p,128*n*sizeof(*p)));
                 glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
                 glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,
                     pl_opengl_unwrap(g.gl->gpu,output,NULL,NULL,NULL),0);

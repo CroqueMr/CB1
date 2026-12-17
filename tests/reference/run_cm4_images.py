@@ -21,6 +21,7 @@ def main():
     result = subprocess.run([sys.argv[1]], check=True, text=True, capture_output=True)
     print(result.stderr, end='', file=sys.stderr)
     actual = json.loads(result.stdout)
+    # libplacebo 7.387 hyperbolic spline, frozen before the CM4 trim changes.
     expected = json.loads(Path(__file__).with_name('cm4-native-vectors.json').read_text())
     assert actual['algorithm'] == expected['algorithm']
     assert actual['size'] == expected['size'] == [8, 8]
