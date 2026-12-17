@@ -30,6 +30,7 @@ static float expected_adjusted(const struct cb1_hdr10_expert_plan *scene, float 
     reference.function = &pl_tone_map_st2094_10;
     reference.hdr = (struct pl_hdr_metadata){0};
     reference.input_min = reference.input_avg = 0;
+    reference.input_avg_present=false;
     reference.input_max = 1;
     const float x = to_nits(plain);
     const float floor = to_nits(reference.output_min);
