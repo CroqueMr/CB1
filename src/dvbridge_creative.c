@@ -842,7 +842,9 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         if(e->level==9){
             if(l9 && (!player_led || l9->dvbridge_original_length!=e->dvbridge_original_length ||
                memcmp(l9->dvbridge_original_bytes,e->dvbridge_original_bytes,sizeof(e->dvbridge_original_bytes)) ||
-               memcmp(&l9->l9,&e->l9,sizeof(e->l9))))return out->status;
+               l9->l9.source_primary_index!=e->l9.source_primary_index ||
+               memcmp(&l9->l9.source_display_primaries,&e->l9.source_display_primaries,
+                      sizeof(e->l9.source_display_primaries))))return out->status;
             l9=e;
         }
         if(e->level==3 || (e->level>=8 && e->level<=11) || e->level==254)p.cm4=true;
