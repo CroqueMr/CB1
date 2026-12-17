@@ -61,7 +61,7 @@ display peak or an output brightness cap.
 | L5 active area | Transport and mask borders | Preserve active-area geometry | Output geometry; full-raster signalling while overlays are visible |
 | L6 HDR mastering | Transport | Source reference and static HDR descriptors | Retained if present; not relabelled as measured output |
 | L8 CM4 trims | Transport | Applicable pointwise HDR controls; L2 compatibility otherwise | Guide luminance retention and color protection |
-| L9 mastering primaries | Transport | Resolve source mastering gamut | Retained; no output signal-gamut override |
+| L9 mastering primaries | Transport | Resolve indices 0–8 and validated signed xy (255) on the same grid, including white | Retained; no output signal-gamut override |
 | L10 target descriptions | Transport | Resolve eligible HDR trim targets | Resolve source anchors; retained if present |
 
 Raw and parsed CM4 fields must agree. Optional-field presence follows the raw

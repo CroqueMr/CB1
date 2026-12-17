@@ -60,6 +60,58 @@ static void check_scene_clip(void)
     av_free(m);
 }
 
+static void l9_equivalent_primaries(void)
+{
+    /* Indexed and signed xy forms of the nine mastering gamuts, including white. */
+    static const int xy[][8]={
+        {22282, 10485, 8683, 22609, 4915, 1966, 10246, 10780},
+        {20971, 10813, 9830, 19660, 4915, 1966, 10246, 10780},
+        {23199, 9568, 5570, 26115, 4292, 1507, 10246, 10780},
+        {20643, 11141, 10158, 19496, 5079, 2294, 10246, 10780},
+        {20971, 10813, 9502, 19660, 4915, 1966, 10246, 10780},
+        {22282, 10485, 8683, 22609, 4915, 1966, 10289, 11501},
+        {24074, 8693, 0, 32767, 3, -2523, 10540, 11064},
+        {23920, 9175, 4587, 28016, 3277, -1638, 10246, 10780},
+        {25100, 9011, 7373, 26214, 2916, -2851, 10246, 10780},
+    };
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    AVDOVIDmData *l9=av_dovi_get_ext(m,2);
+    for(unsigned route=0;route<2;route++){
+        struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+        struct cb1_hdr10_expert_plan indexed,custom;
+        struct dvbridge_cm4_coefficients cm4;
+        for(unsigned id=0;id<sizeof(xy)/sizeof(xy[0]);id++){
+            *l9=(AVDOVIDmData){.level=9,.l9={.source_primary_index=id},
+                .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={id}};
+            assert(cb1_player_led_prepare(&indexed,&cm4,&policy,m,bytes,false));
+            assert(indexed.creative.mastering_primaries_present);
+            *l9=(AVDOVIDmData){.level=9,.l9={.source_primary_index=255},
+                .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=17,.dvbridge_original_bytes={255}};
+            AVColorPrimariesDesc *p=&l9->l9.source_display_primaries;
+            AVCIExy *points[]={&p->prim.r,&p->prim.g,&p->prim.b,&p->wp};
+            for(unsigned i=0;i<8;i++){
+                uint16_t word=(uint16_t)xy[id][i];
+                l9->dvbridge_original_bytes[1+2*i]=word>>8;
+                l9->dvbridge_original_bytes[2+2*i]=word;
+                AVRational *q=i%2?&points[i/2]->y:&points[i/2]->x;
+                *q=(AVRational){xy[id][i],32767};
+            }
+            assert(cb1_player_led_prepare(&custom,&cm4,&policy,m,bytes,false));
+            assert(pl_raw_primaries_equal(&custom.source.color.hdr.prim,&indexed.source.color.hdr.prim));
+            /* A one-code difference in white alone must remain a custom gamut. */
+            l9->dvbridge_original_bytes[16]^=1;
+            p->wp.y.num^=1;
+            assert(cb1_player_led_prepare(&custom,&cm4,&policy,m,bytes,false));
+            assert(custom.source.color.hdr.prim.white.y!=indexed.source.color.hdr.prim.white.y);
+        }
+    }
+    av_free(m);
+}
+
 static void player_led_effective_controls(void)
 {
     size_t bytes;
@@ -693,6 +745,7 @@ int main(void)
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     check_scene_clip();
+    l9_equivalent_primaries();
     player_led_effective_controls();
     player_led_clip();
     home_reference_interpolation();
