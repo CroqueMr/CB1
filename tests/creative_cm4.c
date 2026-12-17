@@ -258,6 +258,11 @@ static void scalar_contract(bool emit)
     p.cm4_lower.controls.present_fields&=~DVBRIDGE_CM4_HUE;
     assert(dvbridge_creative_cm4_coefficients(&c,&p));
     assert(fabs(c.mid_exponent-(1+exp2(2047.0/2048))/2)<1e-12);
+    assert(c.mid_bias == 2047./8192);
+    p.cm4_lower.controls.mid_contrast=1024;
+    p.cm4_upper.controls.mid_contrast=3072;
+    assert(dvbridge_creative_cm4_coefficients(&c,&p));
+    assert(c.mid_bias==0);
     assert(c.one_anchor==(1u<<9));
     p.cm4_weight=NAN;assert(!dvbridge_creative_cm4_coefficients(&c,&p));p.cm4_weight=.5;
     p.cm4_upper.target.primaries=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_709);

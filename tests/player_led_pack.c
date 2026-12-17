@@ -76,6 +76,38 @@ static unsigned compare(const uint8_t *bytes, const unsigned codes[WIDTH * HEIGH
     return low_bits & 3;
 }
 
+/* Adjacent PQ codes share a 10-bit cell. Vary both luma positions
+ * independently and keep chroma constant along each filtered row. */
+static void check_low_bits(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                           struct dvbridge_policy policy, pl_tex carrier)
+{
+    float pixels[SIZE];
+    unsigned codes[WIDTH * HEIGHT][2];
+    for (unsigned i = 0; i < WIDTH * HEIGHT; i++) {
+        const unsigned row = i / WIDTH, pair = i / 2 % 4;
+        const double y = 1800 + (i % 2 ? 3 - pair : pair);
+        const double u = row / 3584.0, v = (3 - row) / 3584.0;
+        codes[i][0] = 256 + y;
+        codes[i][1] = 2048 + (i % 2 ? 3 - row : row);
+        const double r = y / 3504.0 + 1.4746 * v, b = y / 3504.0 + 1.8814 * u;
+        const double rgb[] = {r, (y / 3504.0 - .2627*r - .0593*b) / .678, b};
+        for (unsigned c = 0; c < 3; c++) {
+            const double p = pow(rgb[c], 32.0 / 2523);
+            pixels[4*i+c] = pow((p - 3424.0/4096) / (2413.0/128 - 2392.0/128*p), 16384.0/2610);
+        }
+        pixels[4*i+3] = 1;
+    }
+    pl_tex source = reference_texture(gpu, WIDTH, HEIGHT, pixels);
+    for (unsigned hdr = 0; hdr < 2; hdr++) {
+        policy.mode = hdr ? DVBRIDGE_MODE_HDR10_EXPERT : DVBRIDGE_MODE_PLAYER_LED;
+        uint8_t bytes[SIZE];
+        assert(dvbridge_pack_player_led_422(renderer, &policy, source, carrier, 12, false));
+        read_carrier(gpu, carrier, bytes);
+        compare(bytes, codes, false);
+    }
+    pl_tex_destroy(gpu, &source);
+}
+
 int main(void)
 {
     const float pixels[SIZE] = {
@@ -114,6 +146,7 @@ int main(void)
 
     policy.tv.gamut = DVBRIDGE_GAMUT_BT2020;
     policy.tv.peak_nits = 10000;
+    check_low_bits(renderer, gpu, policy, carrier);
     const GLint viewport[4] = {1, 2, 5, 7}, scissor[4] = {2, 3, 1, 1};
     GLint restored[4];
     GLboolean mask[4];

@@ -56,7 +56,7 @@ static void failed_fence_process(void)
         struct dvbridge_retirement_owner *o=dvbridge_retirement_owner_create(g.gl->gpu);assert(o);
         struct dvbridge_renderer *r=dvbridge_renderer_create_with_owner(o);assert(r);
         r->reuse_authored_storage=true;
-        r->enhanced_authored=authored;assert(dv_allocate(r,259200));
+        r->enhanced_authored=authored;assert(dv_allocate(r,259200,r->enhanced_authored && r->reuse_authored_storage));
         GLuint storage[3];memcpy(storage,r->dv.buffers,sizeof(storage));
         r->dv.active=true;r->dv.fence_sync=failed_fence;
         assert(!dv_last_use(r) && r->dv.quarantined);
@@ -75,7 +75,7 @@ static void failed_fence_process(void)
 static void state_probe(struct dvbridge_renderer *r)
 {
     assert(ensure_rgb(r));
-    assert(dv_allocate(r,259200));
+    assert(dv_allocate(r,259200,r->enhanced_authored && r->reuse_authored_storage));
     const GLuint analysis_program=r->dv.program;
     struct dvbridge_gl_packer *transport_packer=r->dv.packer;
     r->dv.active=true;
@@ -117,7 +117,7 @@ static void state_probe(struct dvbridge_renderer *r)
     /* Completed pictures retain immutable programs, not frame-owned storage. */
     assert(glIsProgram(analysis_program));
     assert(!r->dv.active && !r->dv.mapped && !r->dv.buffers[2]);
-    assert(dv_allocate(r,259200) && r->dv.program==analysis_program &&
+    assert(dv_allocate(r,259200,r->enhanced_authored && r->reuse_authored_storage) && r->dv.program==analysis_program &&
            r->dv.packer==transport_packer);
     r->dv.active=true;
     assert(dv_last_use(r));

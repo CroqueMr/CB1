@@ -273,7 +273,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     }else if(p->cm4_lower.present && p->cm4_upper.present){
         p->cm4_weight=cb1_trim_weight(p->cm4_output.max_pq,p->cm4_lower.target.max_pq,
                                      p->cm4_upper.target.max_pq);
-    }else if(reference.present && p->cm4_lower.present &&
+    }else if(player_led && p->cm4_lower.present &&
              p->master_pq>p->cm4_lower.target.max_pq){
         p->cm4_weight=cb1_trim_weight(p->cm4_output.max_pq,p->cm4_lower.target.max_pq,
                                      p->master_pq);
@@ -324,7 +324,8 @@ static bool cm4_decode(struct dvbridge_cm4_coefficients *c,const struct dvbridge
     }
     if(raw->present_fields&DVBRIDGE_CM4_MID_CONTRAST){
         if(raw->mid_contrast>4095)return false;
-        c->mid_exponent=exp2(((double)raw->mid_contrast-2048)/2048);c->present|=1u<<6;
+        c->mid_bias=((double)raw->mid_contrast-2048)/4096;
+        c->mid_exponent=exp2(2*c->mid_bias);c->present|=1u<<6;
     }
     if(raw->present_fields&DVBRIDGE_CM4_CLIP_TRIM){
         if(raw->clip_trim>4095)return false;
@@ -381,7 +382,7 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     }
 #define BLEND(field) c.field+=(d.field-c.field)*w
     for(int i=0;i<3;i++)BLEND(sop[i]);
-    BLEND(chroma_base);BLEND(saturation_gain);BLEND(mid_exponent);BLEND(clip_strength);BLEND(detail_mix);
+    BLEND(chroma_base);BLEND(saturation_gain);BLEND(mid_exponent);BLEND(mid_bias);BLEND(clip_strength);BLEND(detail_mix);
     for(int i=0;i<6;i++){BLEND(secondary_gain[i]);BLEND(secondary_rotation[i]);}
 #undef BLEND
     c.one_anchor=c.present^d.present;c.present|=d.present;c.peak_nits=p->policy.tv.peak_nits;

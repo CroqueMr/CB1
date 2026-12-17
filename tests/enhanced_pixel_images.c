@@ -20,7 +20,7 @@ int main(void)
 #else
     struct reference_gpu g=reference_gpu_create();
     struct dvbridge_renderer *r=dvbridge_renderer_create(g.gl->gpu);assert(r);
-    reject_wrap=true;assert(!dve_allocate(r,3,2,false,false));
+    reject_wrap=true;assert(!dve_allocate(r,3,2,false,false,-1));
     assert(!r->enhanced_texture && "Failed texture wrapping must release native storage");reject_wrap=false;
     GLint limits[3];GLint64 storage;
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT,0,&limits[0]);
@@ -62,7 +62,7 @@ int main(void)
             r->enhanced_linear?input[i][j]/10000:dv_ideal_pq(input[i][j]);
         if(guard)pixels[4]=pixels[5]=pixels[6]=r->enhanced_linear?(m+1)/10000:dv_ideal_pq(m+1);
         pl_tex tex=reference_texture(g.gl->gpu,3,2,pixels);
-        assert(dve_allocate(r,3,2,false,false));
+        assert(dve_allocate(r,3,2,false,false,-1));
         r->dv.output.value.identity=(struct dvbridge_identity){3,7,1};
         unsigned area[4]={0,0,guard==2?1:0,0};
         assert(dve_run(r,&plan,tex,area));
@@ -108,7 +108,7 @@ int main(void)
     for(unsigned i=0;i<N;i++)for(unsigned j=0;j<4;j++)
         input[4*i+j]=j==3?1:dv_ideal_pq(((i*(j*19+13)+j*71)%997)+.01);
     pl_tex varied=reference_texture(g.gl->gpu,W,H,input);
-    assert(dve_allocate(r,W,H,false,false));assert(dve_run(r,&plan,varied,(unsigned[4]){0}));glFinish();
+    assert(dve_allocate(r,W,H,false,false,-1));assert(dve_run(r,&plan,varied,(unsigned[4]){0}));glFinish();
     assert(r->dv.mapped[3]==N && r->dv.mapped[10]==1 && !r->dv.mapped[11]);
     reference_read(g.gl->gpu,r->enhanced_rgb,0,0,W,H,actual);
     for(unsigned i=0;i<N;i++){
@@ -140,7 +140,7 @@ int main(void)
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
     glClearColor(.5,.5,.5,1);glClear(GL_COLOR_BUFFER_BIT);
     glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fill);
-    assert(dve_allocate(r,3840,2160,false,false) && dve_run(r,&plan,r->rgb,(unsigned[4]){0}));
+    assert(dve_allocate(r,3840,2160,false,false,-1) && dve_run(r,&plan,r->rgb,(unsigned[4]){0}));
     glFinish();assert(r->dv.mapped[3]==8294400 && r->dv.mapped[10]==1);
     dv_release(r);
     dvbridge_renderer_destroy(r);reference_gpu_destroy(&g);

@@ -51,8 +51,8 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     p->applied_levels&=~(1u<<2);
     /* Field coverage describes supported stages. Report only active
      * controls to the player. Detail is confirmed after the spatial pass. */
-    if(cm4->sop[0]!=1 || cm4->sop[1]!=0 || cm4->sop[2]!=1 || cm4->mid_exponent!=1 ||
-       cm4->clip_strength!=0 || cm4->chroma_base!=1 || cm4->saturation_gain!=1)
+    if(cm4->sop[0]!=1 || cm4->sop[1]!=0 || cm4->sop[2]!=1 || cm4->mid_bias!=0 ||
+       cm4->chroma_base!=1 || cm4->saturation_gain!=1)
         p->applied_levels|=1u<<8;
     p->l2_coverage.applied=0;
     p->l2_coverage.preserved=p->l2_coverage.present;
@@ -102,15 +102,31 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     p.creative.l1_present=analysis;
     if(analysis)p.creative.applied_levels|=1u<<1;
     if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
-        /* Lift changes slope and offset together. Read their sum as white gain.
-         * Shape the existing PQ LUT instead of shifting each linear channel. */
-        const double lift = cm4->sop[1];
-        p.tone_shape[0] = fmax(-1, fmin(1, 2 * (cm4->sop[0] - 1 + lift)));
-        p.tone_shape[1] = 2 * lift;
+        /* Preserve the three independent L8 words. A coupled lift already
+         * contains its slope compensation in the authored metadata. */
+        p.tone_shape[0] = 2 * (cm4->sop[0] - 1);
+        p.tone_shape[1] = 2 * cm4->sop[1];
         p.tone_shape[2] = 2 * (cm4->sop[2] - 1);
         cm4->sop[0] = cm4->sop[2] = 1;
         cm4->sop[1] = 0;
-        p.mid_contrast_bias = cm4->mid_exponent - 1;
+        /* Clip adjusts the scene bound in PQ, before compression. Keep
+         * L1/L3 intact and do not apply the control again in linear RGB. */
+        if (analysis && cm4->clip_strength != 0) {
+            const double lower = p.creative.analysis[2] + 1.0;
+            /* cm4_decode stores (word - 2048) / (4 * 2048). */
+            const double adjusted = maximum + 8192.0 * cm4->clip_strength;
+            const unsigned clipped = lround(fmin(4095, fmax(lower, adjusted)));
+            if (clipped != maximum && nits(clipped > maximum ? clipped : maximum) > policy->tv.peak_nits)
+                p.creative.applied_levels |= 1u << 8;
+            maximum = clipped;
+        }
+        cm4->clip_strength = 0;
+        /* Contrast spans the effective scene, even when it fits below
+         * the display peak. The neutral mapper may use a wider LUT. */
+        p.scene = (struct pl_cb1_cm4){.active=true,
+            .min_pq=analysis ? p.creative.analysis[0] : 0, .max_pq=maximum};
+        p.mid_contrast_bias = cm4->mid_bias;
+        cm4->mid_bias = 0;
         cm4->mid_exponent = 1;
     } else {
         for (unsigned i = 0; i < 3; i++)
@@ -145,7 +161,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
                 p.tone.constants.knee_default=p.tone.constants.knee_minimum;
         }
         if((compressed && (p.shadow_offset || p.creative.analysis[2]!=l1->l1.avg_pq)) ||
-           (maximum!=l1->l1.max_pq && (compressed || nits(l1->l1.max_pq)>peak)))
+           (p.creative.analysis[1]!=l1->l1.max_pq && (compressed || nits(l1->l1.max_pq)>peak)))
             p.creative.applied_levels|=1u<<3;
     }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;
