@@ -123,7 +123,7 @@ static void check_post_trim_gain(pl_gpu gpu,struct dvbridge_renderer *r,const st
     meta->num_ext_blocks=3;
     assert(dvbridge_render_player_led(r,policy,source,meta,bytes,1,NAN,output,&original)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,1,a);
-    assert(original.l8_coverage.applied==0xdf);
+    assert(original.l8_coverage.applied==1);
     assert(dvbridge_render_player_led_curve(r,policy,source,meta,bytes,1,NAN,output,&adjusted,curve)==CB1_MASTER_READY);
     reference_read(gpu,output,0,0,8,1,b);
     assert(adjusted.l8_coverage.applied==original.l8_coverage.applied &&

@@ -350,8 +350,9 @@ static void compatibility_gpu(pl_gpu gpu,bool colour)
         const bool detail=control==6;
         const bool active=control!=0 && control!=9 && control!=10;
         assert(!!(pending->creative.applied_levels&(1u<<8))==active);
-        assert(pending->creative.l8_coverage.applied==(detail?0xff:0xdf));
-        assert(pending->creative.l8_coverage.preserved==(detail?0x300:0x320));
+        const unsigned fields[]={0,1,2,4,8,16,32,64,128,0,0,0xdf};
+        assert(pending->creative.l8_coverage.applied==fields[control]);
+        assert(pending->creative.l8_coverage.preserved==(0x3ffu & ~fields[control]));
         assert(!(pending->creative.applied_levels&(1u<<2)));
         reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,output);
         if(!control)memcpy(baseline,output,sizeof(baseline));

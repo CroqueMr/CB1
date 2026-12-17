@@ -51,14 +51,17 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     p->applied_levels&=~(1u<<2);
     /* Field coverage describes supported stages. Report only active
      * controls to the player. Detail is confirmed after the spatial pass. */
-    if(cm4->sop[0]!=1 || cm4->sop[1]!=0 || cm4->sop[2]!=1 || cm4->mid_bias!=0 ||
-       cm4->chroma_base!=1 || cm4->saturation_gain!=1)
-        p->applied_levels|=1u<<8;
+    unsigned active=0;
+    if(cm4->sop[0]!=1)active|=1u<<0;
+    if(cm4->sop[1]!=0)active|=1u<<1;
+    if(cm4->sop[2]!=1)active|=1u<<2;
+    if(cm4->chroma_base!=1)active|=1u<<3;
+    if(cm4->saturation_gain!=1)active|=1u<<4;
+    if(cm4->mid_bias!=0)active|=1u<<6;
     p->l2_coverage.applied=0;
     p->l2_coverage.preserved=p->l2_coverage.present;
     /* Pointwise HDR controls: slope through saturation, mid contrast and clip. */
-    p->l8_coverage.applied=p->l8_coverage.present&0xdfu;
-    p->l8_coverage.preserved=p->l8_coverage.present&~p->l8_coverage.applied;
+    p->l8_coverage.applied=p->l8_coverage.present&active;
     for(unsigned i=0;i<5;i++)p->codes[i]=2048;
 }
 
@@ -117,9 +120,12 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
             const double adjusted = maximum + 8192.0 * cm4->clip_strength;
             const unsigned clipped = lround(fmin(4095, fmax(lower, adjusted)));
             if (clipped != maximum && nits(clipped > maximum ? clipped : maximum) > policy->tv.peak_nits)
-                p.creative.applied_levels |= 1u << 8;
+                p.creative.l8_coverage.applied |= p.creative.l8_coverage.present & (1u << 7);
             maximum = clipped;
         }
+        p.creative.l8_coverage.preserved = p.creative.l8_coverage.present & ~p.creative.l8_coverage.applied;
+        if (p.creative.l8_coverage.applied)
+            p.creative.applied_levels |= 1u << 8;
         cm4->clip_strength = 0;
         /* Contrast spans the effective scene, even when it fits below
          * the display peak. The neutral mapper may use a wider LUT. */
