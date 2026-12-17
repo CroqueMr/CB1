@@ -62,11 +62,11 @@ static void copy_and_defaults(void)
     void *saved=av_memdup(m,bytes);assert(saved);
     struct cb1_cmv40_options o={.mode=CB1_CMV40_NO_L2};
     enum cb1_cmv40_status status;size_t output_bytes;AVDOVIMetadata *out=NULL;
-    assert(cb1_cmv40_output(&o,m,bytes,true,&out,&output_bytes,&status));
+    assert(cb1_cmv40_output(&o,m,bytes,true,false,&out,&output_bytes,&status));
     assert(status==CB1_CMV40_NOT_SELECTED && out && out->num_ext_blocks==1);
     assert(av_dovi_get_ext(out,0)->level==1);av_free(out);
     o.mode=CB1_CMV40_ALWAYS;
-    assert(cb1_cmv40_output(&o,m,bytes,true,&out,&output_bytes,&status));
+    assert(cb1_cmv40_output(&o,m,bytes,true,false,&out,&output_bytes,&status));
     assert(status==CB1_CMV40_APPEND && out->num_ext_blocks==5);
     const unsigned levels[]={1,3,9,254,11};
     for(unsigned i=0;i<5;i++)assert(av_dovi_get_ext(out,i)->level==levels[i]);
@@ -78,27 +78,55 @@ static void copy_and_defaults(void)
     assert(av_dovi_get_ext(out,3)->dvbridge_original_bytes[1]==2);
     assert(av_dovi_get_ext(out,4)->dvbridge_original_bytes[0]==1);
     AVDOVIMetadata *again=NULL;size_t again_bytes;
-    assert(cb1_cmv40_output(&o,out,output_bytes,false,&again,&again_bytes,&status));
+    assert(cb1_cmv40_output(&o,out,output_bytes,false,false,&again,&again_bytes,&status));
     assert(status==CB1_CMV40_EXISTING && !again); /* Idempotent, no allocation. */
     assert(!memcmp(m,saved,bytes));av_free(saved);av_free(out);
     o.mode=CB1_CMV40_DISABLED;
-    assert(cb1_cmv40_output(&o,m,bytes,false,&out,&output_bytes,&status));
+    assert(cb1_cmv40_output(&o,m,bytes,false,false,&out,&output_bytes,&status));
     assert(status==CB1_CMV40_OFF && !out);
-    assert(!cb1_cmv40_output(&o,m,sizeof(*m)-1,false,&out,&output_bytes,&status));
+    assert(!cb1_cmv40_output(&o,m,sizeof(*m)-1,false,false,&out,&output_bytes,&status));
     m->num_ext_blocks=0;o.mode=CB1_CMV40_ALWAYS;
     size_t offset=m->ext_block_offset,stride=m->ext_block_size;
     m->ext_block_offset=0;
-    assert(!cb1_cmv40_output(&o,m,bytes,false,&out,&output_bytes,&status));
+    assert(!cb1_cmv40_output(&o,m,bytes,false,false,&out,&output_bytes,&status));
     m->ext_block_offset=offset;m->ext_block_size=0;
-    assert(!cb1_cmv40_output(&o,m,bytes,false,&out,&output_bytes,&status));
+    assert(!cb1_cmv40_output(&o,m,bytes,false,false,&out,&output_bytes,&status));
     m->ext_block_size=stride;
     m->ext_block_offset=m->color_offset;
-    assert(!cb1_cmv40_output(&o,m,bytes,false,&out,&output_bytes,&status));
+    assert(!cb1_cmv40_output(&o,m,bytes,false,false,&out,&output_bytes,&status));
     m->ext_block_offset=offset;
     m->num_ext_blocks=AV_DOVI_MAX_EXT_BLOCKS;
     for(int i=0;i<m->num_ext_blocks;i++)*av_dovi_get_ext(m,i)=(AVDOVIDmData){.level=2};
-    assert(!cb1_cmv40_output(&o,m,bytes,false,&out,&output_bytes,&status));
+    assert(!cb1_cmv40_output(&o,m,bytes,false,false,&out,&output_bytes,&status));
     assert(!out);
+    av_free(m);
+}
+
+static void player_led_preserves_source_gamut(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=task3_fixture(&bytes);
+    m->num_ext_blocks=2;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3160,1200}};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=2,.l2={.target_max_pq=2000,
+        .trim_slope=2048,.trim_offset=2048,.trim_power=2048,
+        .trim_chroma_weight=2048,.trim_saturation_gain=2048,.ms_weight=-1}};
+    const struct dvbridge_renderer renderer={.cmv40={.mode=CB1_CMV40_AUTO2,.headroom=20}};
+    const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+    for (unsigned i=0;i<3;i++){
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        av_dovi_get_ext(m,0)->l1.max_pq=i==1 ? 3161 : 3160;
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        uint64_t hash=plan.creative.source_hash;
+        assert(player_led_options(&plan,&cm4,&renderer,&policy,m,bytes,false));
+        assert(plan.creative.cmv40_status==(i==1 ? CB1_CMV40_NOT_SELECTED : CB1_CMV40_APPEND));
+        assert(plan.creative.source_hash==hash);
+        assert(!plan.creative.mastering_primaries_present);
+        assert(pl_raw_primaries_equal(&plan.source.color.hdr.prim,
+                                      pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)));
+    }
     av_free(m);
 }
 
@@ -246,8 +274,10 @@ static void carrier_pixels(void)
     dvbridge_renderer_destroy(r);reference_gpu_destroy(&g);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    player_led_preserves_source_gamut();
+    if(argc==2 && !strcmp(argv[1],"player-led"))return 0;
     decisions();copy_and_defaults();renderer();optional_append_failure();carrier_pixels();
     puts("PASS CM4 five choices, original-L2 decisions, thresholds, defaults, immutable copy and idempotence");
 }
