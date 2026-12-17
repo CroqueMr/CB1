@@ -154,6 +154,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
          * rational therefore tends to the same max(L,B) as native clip. */
         .input_min=black_pq,.input_max=fmaxf(maximum/4095.0f,target_pq),
         .input_avg=analysis?p.creative.analysis[2]/4095.0f:0,
+        .input_avg_present=analysis,
         .output_min=black_pq,
         .output_max=target_pq,.lut_size=nits(maximum)<=peak?4096:1024};
     if(use_cm4_analysis && analysis && l1 && p.creative.l3_present){
@@ -161,10 +162,6 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         if(compressed){
             const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
             p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->l1.min_pq)/4095.0f;
-            /* libplacebo treats input_avg zero as missing. A measured
-             * zero must use the same lower knee as the next PQ code. */
-            if(!p.creative.analysis[2] && l1->l1.avg_pq)
-                p.tone.constants.knee_default=p.tone.constants.knee_minimum;
         }
         if((compressed && (p.shadow_offset || p.creative.analysis[2]!=l1->l1.avg_pq)) ||
            (p.creative.analysis[1]!=l1->l1.max_pq && (compressed || nits(l1->l1.max_pq)>peak)))

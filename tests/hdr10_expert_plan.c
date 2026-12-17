@@ -577,7 +577,18 @@ static void player_led_l3_average_limits(void)
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3849,2290}};
         *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,0);
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
-        assert(!p.creative.analysis[2] && p.tone.constants.knee_default==p.tone.constants.knee_minimum);
+        assert(!p.creative.analysis[2] && p.tone.input_avg_present);
+        assert(p.tone.constants.knee_default==0.4f);
+        const float black=pl_tone_map_sample(.5f,&p.tone);
+        av_dovi_get_ext(m,0)->l1.avg_pq=0;
+        *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2048);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.tone.input_avg_present && !p.tone.input_avg);
+        assert(pl_tone_map_sample(.5f,&p.tone)==black);
+        av_dovi_get_ext(m,0)->l1.avg_pq=1;
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.tone.input_avg_present && p.tone.input_avg>0);
+        assert(pl_tone_map_sample(.5f,&p.tone)==black);
 
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,1229}};
         *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2112);
