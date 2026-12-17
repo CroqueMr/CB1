@@ -76,7 +76,7 @@ static void renderer_reset(struct reference_gpu *g)
     pl_renderer rr=pl_renderer_create(g->log,gpu);assert(rr);
     struct propagation state={0};struct pl_render_params params=pl_render_default_params;
     params.info_callback=renderer_pass;params.info_priv=&state;params.dither_params=NULL;
-    const struct pl_frame *frames[]={&image};uint64_t signature=1;float timestamp=0;
+    const struct pl_frame *frames[]={&image};uint64_t signature=1;const double timestamp=0;
     struct pl_frame_mix mix={.num_frames=1,.frames=frames,.signatures=&signature,.timestamps=&timestamp,.vsync_duration=1};
     for(int route=0;route<2;route++)for(int step=0;step<4;step++){
         state.expected=params.cb1_stable_pq=step%2!=0;state.passes=0;
