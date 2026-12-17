@@ -217,8 +217,8 @@ match wins. The SDR transfer, secondary vectors and reference spatial detail
 are excluded from the HDR display curve.
 
 The player reports an applied trim family only for non-neutral controls that
-reach the selected stages. Field coverage describes the stages available for
-the frame. In particular, L2 Chroma Weight enters the saturation power term
+reach the selected stages. Player-led L8 coverage records active controls after interpolation
+and clipping. A field that was present but neutral stays preserved. In particular, L2 Chroma Weight enters the saturation power term
 and is inactive at neutral saturation. A neutral CM4 decision still excludes
 compatibility L2. During compression, a signed HDR L8 detail trim
 changes local highlight contrast on the finished film, before output coding

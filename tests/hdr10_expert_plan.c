@@ -60,6 +60,48 @@ static void check_scene_clip(void)
     av_free(m);
 }
 
+static void player_led_effective_controls(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    for(unsigned route=0;route<2;route++){
+        struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients cm4;
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2851,2081}};
+        m->num_ext_blocks=3;
+        for(unsigned i=0;i<2;i++){
+            AVDOVIDmData *a=av_dovi_get_ext(m,2);
+            *a=clip_anchor(48,i?2600:1984);
+            a->l8.trim_slope=2112;
+            a->dvbridge_original_bytes[1]=0x84;
+            assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+            assert(plan.creative.applied_levels&(1u<<8));
+            assert(plan.creative.l8_coverage.applied==(i?0x81u:1u));
+        }
+
+        /* The signed biases cancel at the PQ midpoint, unlike their exponents. */
+        policy.tv.peak_nits=774.868977983048;
+        av_dovi_get_ext(m,0)->l1.max_pq=3696;
+        m->num_ext_blocks=4;
+        for(unsigned i=0;i<2;i++){
+            AVDOVIDmData *a=av_dovi_get_ext(m,2+i);
+            *a=clip_anchor(i?48:27,2048);
+            a->l8.trim_slope=2112;
+            a->dvbridge_original_bytes[1]=0x84;
+            a->l8.target_mid_contrast=i?1792:2304;
+            a->dvbridge_original_bytes[10]=a->l8.target_mid_contrast>>4;
+        }
+        assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+        assert(plan.creative.cm4_weight==.5 && plan.mid_contrast_bias==0);
+        assert(plan.creative.l8_coverage.applied==1);
+        assert(plan.creative.l8_coverage.preserved==0xfe);
+    }
+    av_free(m);
+}
+
 static void player_led_clip(void)
 {
     size_t bytes;
@@ -78,7 +120,7 @@ static void player_led_clip(void)
             struct dvbridge_cm4_coefficients cm4;
             assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
             assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
-            assert(plan.creative.l8_coverage.applied&(1u<<7));
+            assert(plan.creative.l8_coverage.applied==(clip==2048?0u:1u<<7));
             assert(!(plan.creative.applied_levels&((1u<<2)|(1u<<3))));
             /* The 600 nit edit fades to neutral at the mastering peak. */
             const double gain=(3696.0-plan.creative.cm4_output.max_pq)/(3696.0-2851);
@@ -272,7 +314,7 @@ static void player_led_plan(void)
     assert(fabs(p.tone.input_avg-1564.f/4095)<1e-7);
     assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && cm4.sop[0]==1);
     assert(p.tone_shape[0]==.5 && !p.creative.l2_coverage.applied);
-    assert(p.creative.l8_coverage.applied==0xdf && p.creative.l8_coverage.preserved==0x320);
+    assert(p.creative.l8_coverage.applied==1 && p.creative.l8_coverage.preserved==0x3fe);
     assert(p.mid_contrast_bias == 0 && cm4.mid_exponent == 1);
     AVDOVIDmData *mid = av_dovi_get_ext(m, 3);
     mid->l8.target_mid_contrast = 4095;
@@ -292,7 +334,7 @@ static void player_led_plan(void)
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
     /* Cross-gamut HDR trims evaluate in their authored basis. */
     assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && p.tone_shape[0]==.5);
-    assert(p.creative.l8_coverage.applied==0xdf && !p.creative.l2_coverage.applied);
+    assert(p.creative.l8_coverage.applied==1 && !p.creative.l2_coverage.applied);
     assert(pl_raw_primaries_equal(&p.creative.cm4_output.primaries,
         pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)));
     *av_dovi_get_ext(m,4)=player_led_l8(1024,2048);
@@ -651,6 +693,7 @@ int main(void)
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     check_scene_clip();
+    player_led_effective_controls();
     player_led_clip();
     home_reference_interpolation();
     home_display_targets();

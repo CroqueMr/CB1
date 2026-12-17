@@ -634,7 +634,7 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
     assert(applied.cmv40_status==CB1_CMV40_EXISTING && !applied.mastering_primaries_present);
     assert(applied.applied_levels&(1u<<3));
     /* MS Weight also executes when the 3650 PQ input is compressed. */
-    assert(applied.l8_coverage.applied==0xff && !applied.l2_coverage.applied);
+    assert(applied.l8_coverage.applied==0x21 && !applied.l2_coverage.applied);
     dvbridge_renderer_set_cmv40(renderer,NULL);
     reference_read(gpu,output,0,0,8,8,original);
     av_dovi_get_ext(m,1)->level=0;
