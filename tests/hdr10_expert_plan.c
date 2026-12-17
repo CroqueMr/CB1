@@ -794,7 +794,8 @@ static void optional_l6_mastering_range(void)
         l6->l6.min_luminance = l6->l6.max_luminance = 0;
         *av_dovi_get_ext(m, 3) = *l6;
         m->num_ext_blocks = 4;
-        assert(!prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(prepare_l6_test_route(&actual, &cm4, &policy, m, bytes));
+        assert(actual.source.color.hdr.max_luma == expected.source.color.hdr.max_luma);
     }
     av_free(m);
 }
