@@ -1970,9 +1970,9 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if (!r)
         return false;
     r->cmv40_status=CB1_CMV40_OFF;
-    if(session || policy || enhanced_reconstruction){
-        if(!policy || policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT)
-            r->l2_trims_disabled=false;
+    if((session || policy || enhanced_reconstruction) &&
+       (!policy || policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT)){
+        r->l2_trims_disabled=false;
         dvbridge_renderer_set_cmv40(r,NULL);
     }
     if (r->dv.active) {
@@ -2526,6 +2526,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
             .container=r->reconstructed_color,.hdr10=signal,.geometry=geometry,.creative=creative,
             .fel_reconstructed=paired&&mapped.dovi.nlq_active,
             .l2_bypassed_by_profile=l2_bypassed_by_profile};
+        r->cmv40_status=creative.cmv40_status;
         r->policy_ready = true;
     }
     if(r->ready && direct)r->direct_output=true;

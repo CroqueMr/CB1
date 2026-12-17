@@ -94,6 +94,35 @@ int main(void)
         .expert_black_nits=.1, .expert_output_bits=16,
     };
     struct dvbridge_identity id = {1, 1, 1};
+    // The actual HDR10 render entry points must retain the CM4 decision,
+    // including the fallback composition path used when direct output fails.
+    const struct dvbridge_geometry cm4_geometry={8,8,0,0,8,8,8,8};
+    for(unsigned direct=0;direct<2;direct++){
+        float baseline[32],current[32];
+        const enum cb1_cmv40_mode modes[]={CB1_CMV40_DISABLED,CB1_CMV40_AUTO2,
+            CB1_CMV40_ALWAYS,CB1_CMV40_DISABLED};
+        for(unsigned i=0;i<4;i++){
+            const struct cb1_cmv40_options options={.mode=modes[i],.tv_peak=1000,.headroom=20};
+            dvbridge_renderer_set_cmv40(r,&options);
+            if(direct)
+                assert(dvbridge_render_hdr10_policy_direct(r,&policy,&id,&frame,meta,bytes,
+                    0,0,cm4_geometry,output,false,false,16));
+            else{
+                assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,meta,bytes,0,0,cm4_geometry));
+                assert(dvbridge_render_hdr10_policy_resolve(r,output,false,false,16));
+            }
+            const struct dvbridge_hdr10_policy_output *receipt=dvbridge_render_policy_output(r);
+            const enum cb1_cmv40_status expected=modes[i]?CB1_CMV40_APPEND:CB1_CMV40_OFF;
+            assert(receipt && receipt->creative.cmv40_status==expected);
+            assert(dvbridge_renderer_cmv40_status(r)==expected);
+            read_row(gpu,output,current);
+            if(!i)memcpy(baseline,current,sizeof baseline);
+            else assert(!memcmp(baseline,current,sizeof baseline));
+            assert(dvbridge_render_policy_commit(r,&id,output));
+            id.picture++;
+        }
+    }
+
     const struct dvbridge_curve_config curve = {
         .revision=1, .source_hdr=true, .output_hdr10=true, .target_nits=1000,
         .sdr_white_nits=203, .num_points=3, .points={{0,0}, {200,80}, {10000,1000}},
