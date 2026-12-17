@@ -432,6 +432,7 @@ struct reference_hook {
     bool called, failed;
     bool expert, detail_applied, base_replaced;
     struct pl_tone_map_params expert_tone;
+    struct pl_cb1_cm4 expert_scene;
     float shadow_offset, mid_contrast_bias, detail, detail_area[4];
     float expert_shape[3];
     const struct pl_cb1_luminance_curve *curve;
@@ -732,8 +733,10 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                 .cb1_tone_map=replace ? NULL : &h->expert_tone};
             if (replace)
                 args.dst.hdr.min_luma = h->creative_plan.policy.expert_black_nits;
-            else
+            else {
+                args.cb1_cm4=h->expert_scene;
                 memcpy(args.cb1_tone_shape,h->expert_shape,sizeof(args.cb1_tone_shape));
+            }
             const float *sample_area=h->detail ? h->detail_area : h->rect;
             pl_shader_cb1_sample_source_peak(p->sh,h->studio_peak,&args.src,args.prelinearized,sample_area);
             pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
@@ -2423,6 +2426,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
         params.cb1_hook_color_space=true;
         reference.expert=true;reference.expert_tone=expert.tone;
+        reference.expert_scene=expert.scene;
         reference.shadow_offset=expert.shadow_offset;
         reference.mid_contrast_bias=expert.mid_contrast_bias;
         if(!(curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))){
@@ -3026,6 +3030,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
             .dynamic_peak=render->curve->dynamic_peak};
         pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
     } else {
+        args.cb1_cm4 = plan->scene;
         memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
         pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &mapper, &args, NULL,
                                                   plan->shadow_offset, plan->mid_contrast_bias);

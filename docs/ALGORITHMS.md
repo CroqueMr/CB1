@@ -173,12 +173,33 @@ Both player-led routes use libplacebo’s relative colorimetric gamut mapping to
 preserve separation of bright saturated patches. Compatible HDR L8 pointwise
 controls supersede L2. A matching HDR gamut takes priority. A manual P3-D65
 or BT.2020 target can use a PQ trim authored for the other wide gamut when no
-exact gamut matches. Lift, Gain and Gamma shape the existing PQ tone LUT.
-CB1 reads the paired slope and offset as white gain and lift. Mid Contrast
-then changes the slope in that PQ LUT around the midpoint of the display's
-linear luminance range, expressed in PQ. The effect tapers towards black
-and peak. Both endpoints and the anchor stay fixed, and the LUT stays
-increasing when Mid Contrast and the primary trims are combined. The remaining
+exact gamut matches. L8 Highlight Clipping moves the effective L1/L3 scene
+maximum by the signed clip word in PQ12 before the tone LUT is generated.
+The bound stays above the effective scene average where possible and never
+exceeds 4095. The player retains the original scene analysis. An invalid
+scene leaves the fallback mapping alone.
+
+L8 Mid Contrast uses the signed derivative change (word - 2048) / 4096.
+Interpolate that value between anchors. In source PQ, measure the signed
+distance d from the effective scene average. Let r be the distance from the
+average to the scene minimum on the dark side or to the adjusted scene
+maximum on the bright side. Inside that interval add
+`bias * d * (1 - abs(d)/r)^2` to the mapped PQ sample before SOP.
+The correction and its derivative vanish at either bound. If a pair of LUT
+samples would reverse order, limit the overall contrast to the largest
+non-reversing strength. The scene interval belongs to the LUT cache key,
+even when two scenes fit the display and use the same identity mapper.
+With no usable interior mean, retain the half-light fallback.
+
+For L8 SOP, let x be normalized output PQ after contrast. Apply the words as
+`v = (slope * x + offset - 2048) / 2048` and
+`y = max(v, 0) ^ (power / 2048)` with zero preserved for nonpositive v.
+For brightening, h = x(1-x)/2 protects black and the display ceiling.
+For dimming, h = x/2 protects shadows without forcing the peak to white.
+The transform is exact up to |y - x| = h. Beyond h, the displacement
+magnitude becomes `h * (2 - h / |y - x|)`. A coupled lift already carries
+its own slope compensation. The shoulders are a CB1 output policy.
+All these operations share one LUT. The remaining
 pointwise controls operate in the authored linear RGB basis. The renderer preserves excursions outside that
 basis and returns to the display basis before output. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. On CM4, a
@@ -186,9 +207,10 @@ signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
 A zero average caused by this offset uses the minimum knee, since the mapping
 library otherwise reads zero as missing. Invalid endpoints retain the L1 fallback.
 
-For an authored 100-nit L8 home reference, CB1 interpolates decoded controls
-between eligible targets in PQ. With that reference and no higher HDR trim,
-the other endpoint is neutral at the mastering peak, if higher. An exact HDR
+CB1 interpolates decoded controls between eligible targets in PQ. Above
+the highest eligible trim the other endpoint is neutral at the mastering
+peak, if higher. Adding an unrelated 100-nit home reference cannot change
+the weight of a lower HDR anchor already selected. An exact HDR
 match wins. The SDR transfer, secondary vectors and reference spatial detail
 are excluded from the HDR display curve.
 

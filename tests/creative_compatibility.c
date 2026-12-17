@@ -52,7 +52,8 @@ static void plan(const struct dvbridge_creative_plan *a,const struct dvbridge_cr
 }
 static void coefficients(const struct dvbridge_cm4_coefficients *a,const struct dvbridge_cm4_coefficients *b)
 {
-    EQ(peak_nits);EQ(sop);EQ(chroma_base);EQ(saturation_gain);EQ(mid_exponent);EQ(clip_strength);EQ(detail_mix);
+    EQ(peak_nits);EQ(sop);EQ(chroma_base);EQ(saturation_gain);EQ(mid_exponent);EQ(mid_bias);
+    EQ(clip_strength);EQ(detail_mix);
     EQ(secondary_gain);EQ(secondary_rotation);EQ(luma);EQ(hue_centres);EQ(rgb_to_lms);EQ(lms_to_rgb);EQ(present);EQ(one_anchor);
 }
 static void source(const struct cb1_dv_enhanced_source *a,const struct cb1_dv_enhanced_source *b)

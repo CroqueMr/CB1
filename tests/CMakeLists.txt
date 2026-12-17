@@ -79,7 +79,8 @@ add_test(NAME expert_chroma COMMAND expert_chroma)
 set_tests_properties(expert_chroma PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
 if(CB1_CURVE_TESTS_ONLY)
-  foreach(name policy presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition)
+  foreach(name policy presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition
+               creative_cm4 player_led_pack)
     add_executable(${name} ${name}.c)
     target_link_libraries(${name} PRIVATE dvbridge_core)
     target_include_directories(${name} PRIVATE "${CMAKE_BINARY_DIR}/src")
@@ -87,6 +88,7 @@ if(CB1_CURVE_TESTS_ONLY)
     set_tests_properties(${name} PROPERTIES ENVIRONMENT
       "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
   endforeach()
+  target_link_options(player_led_pack PRIVATE "-Wl,--wrap=glDispatchCompute")
   return()
 endif()
 add_executable(trim_contract trim_contract.c)

@@ -3,8 +3,8 @@
 The independent `cb1-cm4-v1` scalar/spatial operator is a numerical reference,
 not the complete **LLDV Reference – HDR10 Output** runtime. That runtime uses
 explicit player-led PQ mapping with valid L3 and applicable HDR L8 pointwise
-controls, using L2 compatibility otherwise. L8 spatial and secondary controls
-remain unexecuted. [Current runtime contract](ALGORITHMS.md#dolby-vision-to-lldv-reference--hdr10-output).
+controls, using L2 compatibility otherwise. L8 Tone Detail runs during compression when eligible.
+The six-sector secondary controls are preserved without application. [Current runtime contract](ALGORITHMS.md#dolby-vision-to-lldv-reference--hdr10-output).
 
 Authored-Dolby Vision Adaptive HDR Mapping uses `cb1-dve-pixel-v1` for trim-guided
 expansion and scene-curve output metadata. Compatible L8 anchors take precedence

@@ -452,9 +452,9 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
         gui_pixels[(7*8+4)*4+3]=255;
         gui_pixels[(4*8+3)*4+0]=255;
         gui_pixels[(4*8+3)*4+3]=128;
-        const uint16_t endpoints[]={0,0x3c00};
+        const float endpoints[]={0,1};
         const pl_fmt gui_format=pl_find_named_fmt(gpu,"rgba8");
-        const pl_fmt lut_format=pl_find_named_fmt(gpu,"r16f");
+        const pl_fmt lut_format=pl_find_fmt(gpu,PL_FMT_FLOAT,1,16,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR);
         assert(gui_format && lut_format);
         pl_tex gui_tex=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=gui_format,
             .sampleable=true,.initial_data=gui_pixels));
@@ -633,7 +633,8 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
     assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
     assert(applied.cmv40_status==CB1_CMV40_EXISTING && !applied.mastering_primaries_present);
     assert(applied.applied_levels&(1u<<3));
-    assert(applied.l8_coverage.applied==0xdf && !applied.l2_coverage.applied);
+    /* MS Weight also executes when the 3650 PQ input is compressed. */
+    assert(applied.l8_coverage.applied==0xff && !applied.l2_coverage.applied);
     dvbridge_renderer_set_cmv40(renderer,NULL);
     reference_read(gpu,output,0,0,8,8,original);
     av_dovi_get_ext(m,1)->level=0;
@@ -753,7 +754,8 @@ static void fel_spatial(void)
         for(int c=0;c<3;c++)
             assert(fabsf(values[(y*8+x)*4+c]-player_led_reference_rgb(c,ycodes[y][x],chroma,chroma))<3e-4f);
     }
-    *av_dovi_get_ext(m,1)=player_led_l8(3072,2048);
+    /* A small PQ edit stays within 25% in linear light. */
+    *av_dovi_get_ext(m,1)=player_led_l8(2080,2048);
     m->num_ext_blocks=2;
     float untrimmed=values[0];
     struct dvbridge_creative_plan applied;

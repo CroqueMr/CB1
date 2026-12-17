@@ -158,11 +158,11 @@ static void check_post_trim_gain(pl_gpu gpu,struct dvbridge_renderer *r,const st
 
     uint8_t swatch[8*8*4]={0};
     for(unsigned y=0;y<8;y++)for(unsigned c=0;c<4;c++)swatch[(y*8+4)*4+c]=255;
-    const uint16_t endpoints[]={0,0x3c00};
+    const float endpoints[]={0,1};
     const struct dvbridge_native_overlay gui={
         .texture=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=pl_find_named_fmt(gpu,"rgba8"),
                                                   .sampleable=true,.initial_data=swatch)),
-        .degamma=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,.format=pl_find_named_fmt(gpu,"r16f"),
+        .degamma=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,.format=pl_find_fmt(gpu,PL_FMT_FLOAT,1,16,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR),
                                                   .sampleable=true,.initial_data=endpoints)),
     };
     assert(gui.texture && gui.degamma);
@@ -341,10 +341,10 @@ static void check_advanced_target(pl_gpu gpu,struct dvbridge_renderer *r,
         swatch[(y*8+4)*4+c]=255;
         swatch[(y*8+5)*4+c]=c==3?128:255;
     }
-    const uint16_t endpoints[]={0,0x3c00};
+    const float endpoints[]={0,1};
     pl_tex gui_tex=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=pl_find_named_fmt(gpu,"rgba8"),
         .sampleable=true,.initial_data=swatch));
-    pl_tex degamma=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,.format=pl_find_named_fmt(gpu,"r16f"),
+    pl_tex degamma=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,.format=pl_find_fmt(gpu,PL_FMT_FLOAT,1,16,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR),
         .sampleable=true,.initial_data=endpoints));
     assert(gui_tex && degamma);
     const struct dvbridge_native_overlay gui={.texture=gui_tex,.degamma=degamma};
@@ -860,6 +860,154 @@ static void check_l8_detail_position(struct dvbridge_renderer *renderer, pl_gpu 
     av_free(metadata);
 }
 
+static void check_unbracketed_hdr(const struct dvbridge_policy *base)
+{
+    size_t bytes;
+    AVDOVIMetadata *m = expert_fixture(&bytes, false);
+    av_dovi_get_color(m)->source_max_pq = 3696;
+    *av_dovi_get_ext(m, 1) = player_led_l8(2304, 2048);
+    AVDOVIDmData *home = av_dovi_get_ext(m, 2);
+    *home = player_led_l8(2048, 2048);
+    home->l8.target_display_index = home->dvbridge_original_bytes[0] = 1;
+
+    const unsigned peaks[] = {1000, 1500, 2485, 4000, 6000};
+    for (unsigned route = 0; route < 2; ++route) {
+        struct dvbridge_policy policy = *base;
+        if (route) {
+            policy.mode = DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_version = policy.lldv_edid_generation = 0;
+        }
+        for (unsigned i = 0; i < sizeof(peaks)/sizeof(*peaks); ++i) {
+            policy.tv.peak_nits = peaks[i];
+            struct cb1_hdr10_expert_plan plans[2];
+            for (unsigned ref = 0; ref < 2; ++ref) {
+                m->num_ext_blocks = 2 + ref;
+                struct dvbridge_cm4_coefficients coeff;
+                assert(cb1_player_led_prepare(&plans[ref], &coeff, &policy, m, bytes, false));
+                const struct dvbridge_creative_plan *p = &plans[ref].creative;
+                assert(p->cm4_lower.present && p->cm4_lower.target.display_index == 49);
+                const double span = 3696.0 - p->cm4_lower.target.max_pq;
+                const double weight = fmax(0, fmin(1, (3696.0 - p->cm4_output.max_pq) / span));
+                assert(fabs((1 - p->cm4_weight) - weight) < 1e-6);
+                assert(fabs(plans[ref].tone_shape[0] - weight / 8) < 1e-6);
+            }
+            assert(plans[0].tone_shape[0] == plans[1].tone_shape[0]);
+        }
+    }
+    av_free(m);
+}
+
+
+static void check_l8_scene_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                                    const struct dvbridge_policy *base, const struct pl_frame *source,
+                                    const AVDOVIMetadata *metadata, size_t bytes, pl_tex target)
+{
+    AVDOVIMetadata *m = av_memdup(metadata, bytes);
+    assert(m);
+    m->num_ext_blocks = 2;
+    /* All scenes fit the display. Changes in their bounds must still
+     * invalidate the trim LUT. A Clip offset and a new L1 maximum agree. */
+    const unsigned cases[][4] = {
+        {0, 2816, 2048, 2048}, {0, 2816, 3072, 2048}, {0, 2816, 1024, 2048},
+        {0, 2688, 1024, 2048}, {0, 2816, 1024, 1920}, {768, 2816, 1024, 2048},
+        {0, 2816, 2048, 2048},
+    };
+    for (unsigned hdr = 0; hdr < 2; ++hdr) {
+        struct dvbridge_policy policy = *base;
+        policy.expert_black_nits = 0;
+        if (hdr) {
+            policy.mode = DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_generation = policy.lldv_edid_version = 0;
+        }
+        enum { count = sizeof(cases) / sizeof(*cases) };
+        float pixels[count][32];
+        for (size_t i = 0; i < count; ++i) {
+            const unsigned *c = cases[i];
+            *av_dovi_get_ext(m, 0) = (AVDOVIDmData){.level=1, .l1={c[0],c[1],2048}};
+            AVDOVIDmData *a = av_dovi_get_ext(m, 1);
+            *a = player_led_l8(2048, 2048);
+            a->l8.ms_weight = 2048;
+            a->l8.target_mid_contrast = c[2];
+            a->l8.clip_trim = c[3];
+            a->dvbridge_original_bytes[8] = 8;
+            a->dvbridge_original_bytes[10] = c[2] >> 4;
+            a->dvbridge_original_bytes[11] = (c[2] << 4) | (c[3] >> 8);
+            a->dvbridge_original_bytes[12] = c[3];
+            render_creative_receipt(renderer, &policy, source, m, bytes, target, NULL);
+            reference_read(gpu, hdr ? dvbridge_render_texture(renderer) : target, 0, 0, 8, 1, pixels[i]);
+            for (unsigned x = 1; x <= 6; ++x) {
+                const double peak = policy.tv.peak_nits;
+                const double neutral = 4095 * (hdr ? pixels[0][4*x] : wire_pq(pixels[0][4*x], peak));
+                const double actual = 4095 * (hdr ? pixels[i][4*x] : wire_pq(pixels[i][4*x], peak));
+                const double span = neutral < 2048 ? 2048.0 - c[0] : c[1] + c[3] - 4096.0;
+                const double u = fmax(0, 1 - fabs(neutral - 2048) / span);
+                const double expected = (c[2] - 2048.0) / 4096 * (neutral - 2048) * u * u;
+                assert(fabs(actual - neutral - expected) < 2);
+            }
+        }
+        assert(!memcmp(pixels[3], pixels[4], sizeof(pixels[3])));
+        assert(!memcmp(pixels[0], pixels[count-1], sizeof(pixels[0])));
+    }
+    av_free(m);
+}
+
+static void check_l8_pq_response(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                                 const struct dvbridge_policy *base, const struct pl_frame *source,
+                                 const AVDOVIMetadata *metadata, size_t bytes, pl_tex target)
+{
+    AVDOVIMetadata *m = av_memdup(metadata, bytes);
+    assert(m);
+    *av_dovi_get_ext(m, 0) = (AVDOVIDmData){.level=1, .l1={0,3696,2081}};
+    m->num_ext_blocks = 2;
+    const unsigned words[][3] = {
+        {2048,2048,2048}, {2112,2048,2048}, {1984,2048,2048},
+        {2048,2112,2048}, {1984,2112,2048}, {2048,2048,2112},
+        {2112,1984,1984}, {3072,2048,2048}, {1792,2048,2048},
+        {2048,1792,2048}, {2048,2048,2048}
+    };
+    AVDOVIDmData *a = av_dovi_get_ext(m, 1);
+    for (unsigned hdr = 0; hdr < 2; ++hdr) {
+        struct dvbridge_policy policy = *base;
+        policy.expert_black_nits = 0;
+        if (hdr) {
+            policy.mode = DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_generation = policy.lldv_edid_version = 0;
+        }
+        double baseline = 0, white = 0;
+        for (unsigned i = 0; i < sizeof(words)/sizeof(*words); ++i) {
+            const unsigned *w = words[i];
+            *a = player_led_l8(w[0], w[1]);
+            a->l8.trim_power = w[2];
+            a->dvbridge_original_bytes[4] = w[2] >> 4;
+            a->dvbridge_original_bytes[5] = ((w[2] & 15) << 4) | 8;
+            a->l8.ms_weight = 2048;
+            a->dvbridge_original_bytes[8] = 8;
+            render_creative_receipt(renderer, &policy, source, m, bytes, target, NULL);
+            float row[32];
+            reference_read(gpu, hdr ? dvbridge_render_texture(renderer) : target, 0, 0, 8, 1, row);
+            const double peak = pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, policy.tv.peak_nits);
+            const double q = hdr ? row[12] : wire_pq(row[12], policy.tv.peak_nits);
+            if (!i) baseline = q / peak;
+            const double last = hdr ? row[28] : wire_pq(row[28], policy.tv.peak_nits);
+            if (!i) white = last;
+            if (w[0] == 1792 || w[1] == 1792) {
+                /* A reduction inside the display range must survive at white. */
+                const double intended = white * w[0]/2048.0 + peak * (w[1]/2048.0 - 1);
+                assert(fabs(last - intended) < 2.0/4095);
+            }
+            /* At +50% slope the endpoint guard gives x(3-x²)/2. */
+            const double expected = w[0] == 3072 ? .5 * baseline * (3 - baseline * baseline) :
+                pow(baseline * w[0]/2048.0 + w[1]/2048.0 - 1, w[2]/2048.0);
+            assert(baseline > .2 && baseline < .8);
+            assert(fabs(q - expected * peak) < 2.0/4095);
+            for (unsigned x = 1; x < 8; ++x)
+                assert(isfinite(row[4*x]) && row[4*x] >= row[4*x-4]);
+        }
+    }
+    av_free(m);
+}
+
+
 static void check_l8_lift(struct dvbridge_renderer *renderer, pl_gpu gpu,
                           const struct dvbridge_policy *base, const struct pl_frame *source,
                           const AVDOVIMetadata *metadata, size_t bytes, pl_tex target)
@@ -958,14 +1106,16 @@ static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu
             memset(policy.lldv_primaries, 0, sizeof(policy.lldv_primaries));
         }
         bool below = false, above = false;
-        const unsigned targets[] = {600, 1000, 2600};
+        const unsigned targets[] = {600, 1000, 2600, 1000};
         for (unsigned t = 0; t < sizeof(targets)/sizeof(targets[0]); t++) {
             policy.tv.peak_nits = targets[t];
             const unsigned peak_code = floorf(4095 * pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, targets[t]));
-            *analysis = (AVDOVIDmData){.level=1, .l1={0,peak_code,peak_code/2}};
+            const unsigned average = t == 3 ? 0 : peak_code/2;
+            *analysis = (AVDOVIDmData){.level=1, .l1={0,peak_code,average}};
             uint16_t luma[8*8];
             for (unsigned x = 0; x < 8; x++) {
-                const float pq = pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, targets[t] * x / 7.0f);
+                const float pq = average ? peak_code * x / (4095.f * 7) :
+                    pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, targets[t] * x / 7.0f);
                 const uint16_t code = lroundf(pq * 1023);
                 for (unsigned y = 0; y < 8; y++)
                     luma[8*y+x] = code << 6;
@@ -989,7 +1139,8 @@ static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu
                                0, 0, 8, 1, pixels[i]);
             }
             assert(!memcmp(pixels[0], pixels[3], sizeof(pixels[0])));
-            const float pivot = pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, policy.tv.peak_nits / 2);
+            const float pivot = average ? average / 4095.f :
+                pl_hdr_rescale(PL_HDR_NITS, PL_HDR_PQ, policy.tv.peak_nits / 2);
             const float tolerance = .25f / 1023;
             for (unsigned x = 1; x < 8; x++) {
                 float pq[3];
@@ -1050,6 +1201,9 @@ int main(int argc,char **argv)
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     check_l8_detail_position(renderer,gpu,&policy);
+    check_unbracketed_hdr(&policy);
+    check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);
+    check_l8_pq_response(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_lift(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_mid_contrast(renderer, gpu, &policy, &source, meta, bytes, output);
     const struct dvbridge_curve_config curve={.revision=1,.source_hdr=true,.output_hdr10=true,
@@ -1196,7 +1350,7 @@ int main(int argc,char **argv)
         const size_t pixel=((size_t)(2159-subtitle_y)*3840+subtitle_x)*4;
         const float lut[]={0,1};
         pl_tex degamma=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,
-            .format=pl_find_named_fmt(gpu,"r16f"),.sampleable=true,.initial_data=lut));
+            .format=pl_find_fmt(gpu,PL_FMT_FLOAT,1,16,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR),.sampleable=true,.initial_data=lut));
         assert(degamma);
         for(unsigned pq=0;pq<2;pq++){
             void *pixels=calloc(components,pq?sizeof(float):sizeof(uint8_t));
