@@ -386,7 +386,21 @@ static void check_advanced_target(pl_gpu gpu,struct dvbridge_renderer *r,
         bool inside=x>=2 && x<6 && y>=1 && y<7;
         assert(inside ? masked[(y*8+x)*4+c]>0 : masked[(y*8+x)*4+c]==0);
     }
+    *av_dovi_get_ext(meta,meta->num_ext_blocks)=*av_dovi_get_ext(meta,meta->num_ext_blocks-1);
+    meta->num_ext_blocks++;
+    assert(dvbridge_render_player_led_curve(r,&policy,source,meta,bytes,1,1,output,NULL,&profile)==CB1_MASTER_READY);
+    float recovered[8*8*4];
+    reference_read(gpu,output,0,0,8,8,recovered);
+    assert(!memcmp(recovered,masked,sizeof(recovered)));
+
+    meta->num_ext_blocks--;
+    av_dovi_get_ext(meta,meta->num_ext_blocks-1)->l5=(AVDOVIDmLevel5){.top_offset=4,.bottom_offset=4};
+    assert(dvbridge_render_player_led_curve(r,&policy,source,meta,bytes,1,1,output,NULL,&profile)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,recovered);
     memcpy(meta,saved,bytes);av_free(saved);
+    assert(dvbridge_render_player_led_curve(r,&policy,source,meta,bytes,1,1,output,NULL,&profile)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,masked);
+    assert(!memcmp(recovered,masked,sizeof(recovered)));
 
     // Color-dependent packing oracle on asymmetric input, with a custom EDID.
     check_asymmetric(gpu,r,&policy,meta,bytes,output,carrier,&profile);
