@@ -205,7 +205,8 @@ basis and returns to the display basis before output. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. On CM4, a
 signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
 A zero average caused by this offset uses the minimum knee, since the mapping
-library otherwise reads zero as missing. Invalid endpoints retain the L1 fallback.
+library otherwise reads zero as missing. A player-led L3 maximum above full scale
+saturates at 4095 before the average is bounded. Crossed endpoints retain the L1 fallback.
 
 CB1 interpolates decoded controls between eligible targets in PQ. Above
 the highest eligible trim the other endpoint is neutral at the mastering

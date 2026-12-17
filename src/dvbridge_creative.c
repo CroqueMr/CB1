@@ -805,9 +805,10 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             effective[1]+=((int)l3->l3.max_pq_offset-2048)*(4095.0/2048.0);
             effective[2]+=((int)l3->l3.avg_pq_offset-2048)*(4095.0/2048.0);}
         if(display_curve && effective[0]<0)effective[0]=0;
+        if(player_led && l3 && effective[1]>4095)effective[1]=4095;
         /* An extreme midtone offset can cross either valid scene bound.
          * Keep independently authored endpoints on the player-led curve. */
-        if(player_led && l3 && effective[0]<=effective[1] && effective[1]<=4095)
+        if(player_led && l3 && effective[0]<=effective[1])
             effective[2]=fmax(effective[0],fmin(effective[1],effective[2]));
         bool invalid=effective[0]<0 || effective[0]>effective[2] || effective[2]>effective[1] || effective[1]>4095;
         if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)

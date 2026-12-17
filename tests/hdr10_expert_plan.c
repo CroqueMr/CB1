@@ -338,6 +338,18 @@ static void player_led_l3_average_limits(void)
         struct cb1_hdr10_expert_plan p;
         struct dvbridge_cm4_coefficients c;
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
+        for(unsigned word=2171;word<=2173;word++){
+            *av_dovi_get_ext(m,1)=l3_offsets(2219,word,2048);
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(p.creative.analysis[0]==354 && p.creative.analysis[1]==4095);
+            assert(p.creative.analysis[2]==2290 && p.shadow_offset>0);
+            assert(p.tone.function==&pl_tone_map_st2094_10);
+        }
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,4094,2048}};
+        *av_dovi_get_ext(m,1)=l3_offsets(2048,2049,1049);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.creative.analysis[1]==4095 && p.creative.analysis[2]==50);
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
         for(unsigned i=0;i<2;i++){
             *av_dovi_get_ext(m,1)=l3_offsets(2219,2048,i?2951:903);
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
@@ -408,6 +420,12 @@ static void player_led_preserves_l3_when_minimum_is_below_black(void)
     assert(!video.shadow_offset && !(video.creative.applied_levels & (1u << 3)));
 
     *l3 = l3_offsets(1984, 2304, 2112);
+    assert(cb1_hdr10_expert_prepare(&video, &hdr, m, bytes, false));
+    assert(video.creative.analysis[1] == 4095 && video.creative.analysis[2] == 2209);
+    assert(video.creative.applied_levels & (1u << 3));
+
+    /* Crossed endpoints must still fall back to the original analysis. */
+    *l3 = l3_offsets(4095, 2048, 2112);
     assert(cb1_hdr10_expert_prepare(&video, &hdr, m, bytes, false));
     assert(video.creative.analysis[1] == 3696 && video.creative.analysis[2] == 2081);
     assert(!(video.creative.applied_levels & (1u << 3)));
