@@ -136,6 +136,7 @@ static void check_post_trim_gain(pl_gpu gpu,struct dvbridge_renderer *r,const st
     reference.hdr=(struct pl_hdr_metadata){0};
     reference.function=&pl_tone_map_st2094_10;
     reference.input_min=reference.input_avg=0;
+    reference.input_avg_present=false;
     reference.input_max=1;
     const float knot=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,
         pl_tone_map_sample(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,200),&reference));
