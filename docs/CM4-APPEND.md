@@ -2,8 +2,9 @@
 
 Player > Videos > CB1, Advanced level. Off by default. The connected circuits
 are authored DV Reference and Master Reference, including the IPT output.
-They append metadata after reconstruction. The offline LLDV engine also uses
-the options for its local display mapping.
+They append metadata after reconstruction. Both LLDV outputs use the options
+for their local display mapping. Auto 2 resolves to Always in player-led mode,
+matching AVDVPlus R10; the scene threshold remains available for TV-led.
 
 | Choice | Append condition on original source metadata |
 | --- | --- |
@@ -11,7 +12,7 @@ the options for its local display mapping.
 | CM2.9 without L2 trims | No L2 present |
 | Always | Source is not already CM4 |
 | Auto | No L2, or mastering peak meets the selected trigger |
-| Auto 2 | No L2, or L1 max is within TV peak plus the chosen headroom |
+| Auto 2 | Player-led: Always. TV-led: No L2, or L1 max is within TV peak plus the chosen headroom |
 
 Auto's Source trigger compares TV peak against mastering peak. Fixed triggers
 are 1000, 2000, 4000 and 10000 nits. Auto 2 headroom is 0..50%, default 20%.

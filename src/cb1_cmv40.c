@@ -63,6 +63,14 @@ bool cb1_cmv40_output(const struct cb1_cmv40_options *o,const AVDOVIMetadata *m,
 {
     if(!copy || !copy_bytes || !status)return false;
     *copy=NULL;*copy_bytes=0;
+    /* Match AVDVPlus R10: a player-led stream keeps its CM4 append policy
+     * stable across scene boundaries. TV-led retains the Auto 2 threshold. */
+    struct cb1_cmv40_options effective;
+    if(player_led && o && o->mode==CB1_CMV40_AUTO2){
+        effective=*o;
+        effective.mode=CB1_CMV40_ALWAYS;
+        o=&effective;
+    }
     *status=cb1_cmv40_decide(o,m,bytes);
     if(*status==CB1_CMV40_INVALID)return false;
     unsigned removed=0;
