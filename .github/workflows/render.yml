@@ -10,10 +10,6 @@ jobs:
   transport:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      PKG_CONFIG_PATH: ${{ runner.temp }}/prefix/lib/pkgconfig
-      LD_LIBRARY_PATH: ${{ runner.temp }}/prefix/lib
-      LP_NUM_THREADS: 2
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools and software drivers
@@ -46,6 +42,10 @@ jobs:
           make -j2
           make install
       - name: Exercise RGB fallback and fragment quads
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/prefix/lib/pkgconfig
+          LD_LIBRARY_PATH: ${{ runner.temp }}/prefix/lib
+          LP_NUM_THREADS: 2
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DCB1_BUILD_TESTS=ON \
             -DCB1_CURVE_TESTS_ONLY=ON -DCB1_TEST_QUAD=ON
