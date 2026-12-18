@@ -751,9 +751,12 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             }
             const float *sample_area=h->detail ? h->detail_area : h->rect;
             pl_shader_cb1_sample_source_peak(p->sh,h->studio_peak,&args.src,args.prelinearized,sample_area);
-            pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
-                authored.count || replace ? &authored : NULL, replace ? 0 : h->shadow_offset,
-                replace ? 0 : h->mid_contrast_bias);
+            if (replace)
+                pl_shader_color_map_cb1_curve_peak(p->sh, &h->creative_mapper, &args,
+                    &authored, NULL, sample_area);
+            else
+                pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
+                    authored.count ? &authored : NULL, h->shadow_offset, h->mid_contrast_bias);
             if (h->cm4)
                 h->failed |= !creative_cm4_shader(p->sh, h->cm4, &h->creative_target.hdr.prim,
                                                   &h->creative_plan.cm4_output.primaries, replace);
