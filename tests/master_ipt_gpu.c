@@ -247,7 +247,36 @@ int main(int argc,char **argv)
         assert(glGetError()==GL_NO_ERROR);glBindFramebuffer(GL_FRAMEBUFFER,0);
         assert(dvbridge_render_commit(r));
     }
-    assert(!memcmp(before,after,(size_t)3840*2160*4));free(before);free(after);
+    assert(!memcmp(before,after,(size_t)3840*2160*4));
+    if(!witness){
+        /* The fallback reads an FP32 reconstruction. At 1:1, changing odd
+         * luma rows must leave every carrier bit of even rows intact. */
+        const bool saved_quad=r->fragment_quad;
+        r->fragment_quad=false;
+        uint16_t *y=malloc(3840*2160*sizeof(*y));assert(y);
+        for(int pass=0;pass<2;pass++){
+            for(int j=0;j<2160;j++)for(int x=0;x<3840;x++)
+                y[j*3840+x]=((j&1)?(pass?940:64):64+x%877)<<6;
+            glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(g.gl->gpu,frame.planes[0].texture,NULL,NULL,NULL));
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,3840,2160,GL_RED,GL_UNSIGNED_SHORT,y);
+            dvbridge_renderer_reset(r);render_calls=0;
+            assert(dvbridge_render_master_reference_ipt(r,&frame,m,bytes,1,NAN,geo,target,false,NULL)==CB1_MASTER_READY);
+            assert(render_calls==2);
+            glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+            glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,pass?after:before);
+            assert(glGetError()==GL_NO_ERROR);
+            glBindFramebuffer(GL_FRAMEBUFFER,0);
+            assert(dvbridge_render_commit(r));
+        }
+        for(int j=32;j<2160;j+=2){
+            assert(!memcmp(before+j*3840*4,after+j*3840*4,3840*4));
+            assert(memcmp(before+(j+1)*3840*4,after+(j+1)*3840*4,3840*4));
+        }
+        free(y);r->fragment_quad=saved_quad;
+        pl_tex_clear(g.gl->gpu,frame.planes[0].texture,(float[4]){32768.f/65535,0,0,1});
+        puts("PASS exact 1:1 IPT fallback, invariant adjacent rows");
+    }
+    free(before);free(after);
     /* Compare the fused route with the preserved materialized route on edges. */
     const bool quad=r->fragment_quad;
     if(quad) {
