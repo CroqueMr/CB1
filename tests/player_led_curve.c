@@ -672,6 +672,60 @@ static struct dvbridge_creative_plan render_creative_receipt(struct dvbridge_ren
     return receipt;
 }
 
+static void check_dynamic_black(pl_gpu gpu,struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *base,const AVDOVIMetadata *metadata,size_t bytes)
+{
+    enum { W=256,H=128 };
+    struct pl_frame src=source_frame(gpu,W,H,false);
+    uint16_t y[H][W];
+    for(int row=0;row<H;row++)
+        for(int x=0;x<W;x++)
+            y[row][x]=(x<W/2 ? 64 : 760)<<6;
+    struct pl_tex_params params=src.planes[0].texture->params;
+    pl_tex_destroy(gpu,&src.planes[0].texture);
+    params.initial_data=y;
+    src.planes[0].texture=pl_tex_create(gpu,&params);
+    assert(src.planes[0].texture);
+    src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+    AVDOVIMetadata *meta=av_memdup(metadata,bytes);
+    assert(meta);
+    av_dovi_get_header(meta)->bl_video_full_range_flag=0;
+    av_dovi_get_header(meta)->vdr_rpu_profile=1;
+    av_dovi_get_color(meta)->signal_color_space=0;
+    av_dovi_get_color(meta)->signal_full_range_flag=0;
+    av_dovi_get_color(meta)->ycc_to_rgb_offset[0]=(AVRational){1,16};
+    struct dvbridge_policy policy=*base;
+    policy.expert_black_nits=0;
+    struct dvbridge_curve_config curve={
+        .revision=policy.revision,.source_hdr=true,.output_hdr10=true,.target_nits=1000,
+        .sdr_white_nits=203,.gamut=policy.tv.gamut,.profile_id=1,.profile_revision=1,
+        .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_LIBPLACEBO,.target_peak=1000,
+            .dynamic={.strength=1,.fallback_peak=4000,.adaptation_speed=1}}};
+    pl_tex output=reference_texture(gpu,W,H,NULL);
+    float average[2],scene[2],sample[2][4];
+    for(int studio=0;studio<2;studio++){
+        dvbridge_renderer_reset(renderer);
+        /* Frame two consumes the histogram from frame one. */
+        for(int i=1;i<=2;i++){
+            struct dvbridge_identity id={1,i,1};
+            dvbridge_renderer_begin_studio_peak(renderer,studio ? &id : NULL);
+            assert(dvbridge_render_player_led_curve(renderer,&policy,&src,meta,bytes,i,NAN,
+                output,NULL,&curve)==CB1_MASTER_READY);
+            reference_read(gpu,output,W-8,H/2,1,1,sample[studio]);
+        }
+        float fallback;
+        assert(dvbridge_renderer_studio_dynamic_peak(renderer,&scene[studio],&fallback,&average[studio]));
+        assert(scene[studio]>0 && average[studio]>0);
+    }
+    assert(average[0]==average[1] && scene[0]==scene[1]);
+    for(int i=0;i<3;i++)assert(fabsf(sample[0][i]-sample[1][i])<1e-6f);
+    dvbridge_renderer_begin_studio_peak(renderer,NULL);
+    dvbridge_renderer_reset(renderer);
+    av_free(meta);
+    free_source(gpu,src);
+    pl_tex_destroy(gpu,&output);
+}
+
 static void check_dynamic_limit(pl_gpu gpu,struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *base,const struct pl_frame *source,AVDOVIMetadata *metadata,
     size_t bytes,pl_tex target)
@@ -1301,6 +1355,7 @@ int main(int argc,char **argv)
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     check_detail_position(renderer,gpu,&policy,false);
     check_detail_position(renderer,gpu,&policy,true);
+    check_dynamic_black(gpu,renderer,&policy,meta,bytes);
     check_unbracketed_hdr(&policy);
     check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_pq_response(renderer,gpu,&policy,&source,meta,bytes,output);

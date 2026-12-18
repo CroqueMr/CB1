@@ -3006,6 +3006,10 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const float *scope_area = render->studio_peak &&
         render->studio_peak->params.size == PL_CB1_SCOPE_WORDS * sizeof(uint32_t) ? render->area : NULL;
     pl_shader_cb1_sample_source_peak(p->sh,render->studio_peak,&plan->source.color,true,scope_area);
+    /* Count active black samples before the exact-black fast path, even
+     * when Studio isn't collecting a separate peak. */
+    if(render->curve && render->curve->dynamic_peak)
+        pl_shader_cb1_sample_dynamic_peak(p->sh,render->curve->dynamic_peak,&plan->source.color,true,NULL);
     const bool preserve_black=!plan->tone.output_min;
     const struct pl_cb1_processing *processing = render->curve ? render->curve->processing : NULL;
     float adjusted_black[3]={0};
@@ -3034,8 +3038,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         .state=render->state,.prelinearized=true,.cb1_tone_map=replace ? NULL : &plan->tone};
     if (replace) {
         args.dst.hdr.min_luma = plan->creative.policy.expert_black_nits;
-        const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping,
-            .dynamic_peak=render->curve->dynamic_peak};
+        const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping};
         pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
     } else {
         args.cb1_cm4 = plan->scene;
