@@ -1,6 +1,6 @@
 # Dolby Vision Master Reference
 
-Circuit version **1.1** · Engine **CB1 2.2**
+YCbCr **1.1** · IPT-PQc2 **1.2** · Engine **CB1 2.3**
 
 **Purpose.** Preserve the highest reconstruction precision when sending Dolby Vision to a TV-led display. Use exact integer reconstruction and dedicated FEL filters on supported sources.
 
