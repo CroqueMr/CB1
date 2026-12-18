@@ -102,6 +102,9 @@ struct dvbridge_curve_config {
     struct dvbridge_tv_profile adaptive_display; /* Gamut and panel for the authored plan. */
     /* Stable DTM history identity supplied by the player. Zero uses revision. */
     uint64_t dynamic_revision;
+    /* Visible rectangle in the reconstructed source raster; zero is full.
+     * Player-led renders the native picture before the display fit. */
+    float dynamic_source_crop[4];
 };
 bool dvbridge_curve_validate(const struct dvbridge_curve_config *config);
 /* Render-time scalar guards; GPU cache validates LUT samples at revision changes. */
