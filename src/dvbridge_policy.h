@@ -100,6 +100,8 @@ struct dvbridge_curve_config {
     struct pl_cb1_hdr_mapping hdr_mapping; /* Authored peak is separate from the transport target. */
     bool adjust_dv_metadata; /* Opt in to authored adaptation on eligible Reference routes. */
     struct dvbridge_tv_profile adaptive_display; /* Gamut and panel for the authored plan. */
+    /* Stable DTM history identity supplied by the player. Zero uses revision. */
+    uint64_t dynamic_revision;
 };
 bool dvbridge_curve_validate(const struct dvbridge_curve_config *config);
 /* Render-time scalar guards; GPU cache validates LUT samples at revision changes. */

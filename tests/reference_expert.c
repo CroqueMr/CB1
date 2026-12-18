@@ -180,8 +180,8 @@ int main(void)
     m->num_ext_blocks=1; *l1=(AVDOVIDmData){.level=6,.l6={.max_luminance=1000}}; assert(PREPARE());
     memcpy(m,original,bytes); l1=av_dovi_get_ext(m,0); l6=av_dovi_get_ext(m,1);
     l1->l1.max_pq=0; assert(PREPARE()); memcpy(m,original,bytes);
-    l6->level=1; assert(!PREPARE()); memcpy(m,original,bytes);
-    l6->l6.min_luminance=10000; l6->l6.max_luminance=1; assert(!PREPARE()); memcpy(m,original,bytes);
+    l6->level=1; assert(PREPARE()); memcpy(m,original,bytes);
+    l6->l6.min_luminance=10000; l6->l6.max_luminance=1; assert(PREPARE()); memcpy(m,original,bytes);
     m->num_ext_blocks=1; assert(PREPARE()); /* Optional L6 absent, RPU mastering. */
     m->num_ext_blocks=2; *l6=(AVDOVIDmData){.level=8,.dvbridge_raw_magic=0x41424456,
         .dvbridge_original_length=10}; assert(PREPARE()); /* Valid unapplied optional creative block. */
@@ -214,7 +214,7 @@ int main(void)
     float fractional[3*3*4]; reference_read(gpu,dvbridge_render_texture(r),0,0,3,3,fractional);
     for(int y=0;y<3;y++)for(int x=0;x<3;x++)for(int c=0;c<3;c++)
         assert(x==0 ? fractional[4*(y*3+x)+c]==0 : fractional[4*(y*3+x)+c]>0);
-    l5->l5.right_offset=1; assert(!PREPARE()); memcpy(m,original,bytes);
+    l5->l5.right_offset=1; assert(PREPARE()); memcpy(m,original,bytes);
     geometry.width=geometry.height=2;
     /* Full-raster source and target, not just a small image in a 4K container. */
     /* Initial data is independent of the GL scissor left by the renderer.

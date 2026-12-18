@@ -56,10 +56,10 @@ int main(void)
     struct dvbridge_renderer fractional={0};
     assert(configure_target(&fractional,geometry) && !fractional.target_identity);
     AVDOVIMetadata metadata={0};float aperture[4];
-    assert(reference_area(aperture,&metadata,geometry));
+    assert(reference_area(aperture,&metadata,geometry,false));
     for(unsigned i=0;i<4;i++)assert(fabsf(aperture[i]-geometry.placement[i])<.001f);
     struct dvbridge_geometry invalid=geometry;invalid.placement[1]=NAN;
-    assert(!reference_area(aperture,&metadata,invalid));
+    assert(!reference_area(aperture,&metadata,invalid,false));
 #endif
     struct dvbridge_renderer r={0};
     /* Work surfaces use the decoded raster, never output placement/crop. */

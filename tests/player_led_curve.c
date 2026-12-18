@@ -692,6 +692,7 @@ static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
         .sdr_white_nits=203,.gamut=policy.tv.gamut,.profile_id=1,.profile_revision=1,
         .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_LIBPLACEBO,.target_peak=1000,
             .dynamic={.strength=1,.fallback_peak=4000,.adaptation_speed=1}}};
+    curve.dynamic_revision=1;
     pl_tex output=reference_texture(gpu,W,H,NULL);
     float average[2],scene[2],sample[2][4];
     /* The DV route toggles the observer. On the two HDR10 routes only
@@ -741,6 +742,30 @@ static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
             float fallback;
             assert(dvbridge_renderer_studio_dynamic_peak(renderer,&scene[variant],&fallback,&average[variant]));
             assert(scene[variant]>0 && average[variant]>0);
+            // Recompose the same picture under a new presentation revision.
+            // The authored profile and the sampled source have not changed.
+            if (route==0 || route==1) {
+                unsigned saved_revision=policy.revision;
+                policy.revision=curve.revision=saved_revision+1;
+                struct dvbridge_identity refresh={1,2,policy.revision};
+                if (hdr)
+                    assert(dvbridge_render_hdr10_policy_rgb_curve(renderer,&policy,&refresh,&src,
+                        meta,bytes,2,0,g,&curve));
+                else
+                    assert(dvbridge_render_player_led_curve(renderer,&policy,&src,meta,bytes,2,NAN,
+                        output,NULL,&curve)==CB1_MASTER_READY);
+                pl_tex image=hdr ? dvbridge_render_texture(renderer) : output;
+                float repeated[4],peak,avg;
+                reference_read(gpu,image,W-8,H/2,1,1,repeated);
+                assert(dvbridge_renderer_studio_dynamic_peak(renderer,&peak,&fallback,&avg));
+                assert(peak==scene[variant] && avg==average[variant]);
+                for (int c=0;c<3;c++) assert(repeated[c]==sample[variant][c]);
+                if (hdr) {
+                    assert(dvbridge_render_hdr10_policy_resolve(renderer,output,true,true,10));
+                    assert(dvbridge_render_policy_commit(renderer,&refresh,output));
+                }
+                policy.revision=curve.revision=saved_revision;
+            }
         }
         if(g.ignore_l5){
             assert(average[0]!=average[1]);

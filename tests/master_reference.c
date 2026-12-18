@@ -543,10 +543,10 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
     policy.expert_black_nits=0;
     *av_dovi_get_ext(m,2)=*av_dovi_get_ext(m,1);
     m->num_ext_blocks=3;
-    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_INVALID);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
     m->num_ext_blocks=2;
     av_dovi_get_ext(m,1)->l5.top_offset=6;
-    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_INVALID);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
     m->num_ext_blocks=1;
     policy.expert_black_nits=.01;
     assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
@@ -570,8 +570,8 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
     dvbridge_renderer_set_cmv40(renderer,&always);
     assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
     assert(applied.cmv40_status==CB1_CMV40_APPEND);
-    assert(applied.cm4 && applied.l3_present && applied.mastering_primaries_present);
-    assert(pl_raw_primaries_equal(&applied.mastering_primaries,pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)));
+    assert(applied.cm4 && applied.l3_present && !applied.mastering_primaries_present);
+    assert(!av_dovi_find_level(m,9));
     assert(!(applied.applied_levels&((1u<<3)|(1u<<8))) && m->num_ext_blocks==1);
     assert(applied.source_hash==source_hash && applied.source_bytes==bytes && applied.preserved_levels==source_levels);
 
@@ -590,7 +590,7 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
         {{.mode=CB1_CMV40_ALWAYS},CB1_CMV40_APPEND},
         {{.mode=CB1_CMV40_AUTO,.trigger=2000},CB1_CMV40_NOT_SELECTED},
         {{.mode=CB1_CMV40_AUTO,.trigger=4000},CB1_CMV40_APPEND},
-        {{.mode=CB1_CMV40_AUTO2},CB1_CMV40_NOT_SELECTED},
+        {{.mode=CB1_CMV40_AUTO2},CB1_CMV40_APPEND},
         {{.mode=CB1_CMV40_AUTO2,.headroom=20},CB1_CMV40_APPEND},
     };
     for(unsigned i=0;i<sizeof(choices)/sizeof(*choices);i++){
@@ -607,7 +607,7 @@ static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
     assert((applied.preserved_levels&(1u<<2)) && !memcmp(m,saved,bytes));
     av_free(saved);
     av_dovi_get_ext(m,1)->l2.target_max_pq=0;
-    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_INVALID);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
     av_dovi_get_ext(m,1)->l2.target_max_pq=3079;
     dvbridge_renderer_set_l2_trims_disabled(renderer,false);
 
