@@ -14,6 +14,13 @@ static inline void cb1_trim_decode(double decoded[5],const double words[5])
     for(unsigned i=0;i<5;i++)decoded[i]=words[i]/4096+bias[i];
 }
 
+/* L2 and L8 share the signed Tone Detail scale. The caller resolves
+ * target anchors and excludes the L2 sentinel before decoding. */
+static inline double cb1_trim_detail_mix(double word)
+{
+    return .30*(word-2048)/2048;
+}
+
 static inline double cb1_trim_weight(double position,double low,double high)
 {
     if(high<=low)return position>low?1:0;

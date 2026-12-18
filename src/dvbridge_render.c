@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include "dvbridge_placebo.h"
 #include "cb1_hdr10_expert.h"
+#include "cb1_trim_math.h"
 #include "dvbridge_metadata.h"
 #include "dvbridge_gl_pack.h"
 #include "dvbridge_pack_sources.h"
@@ -588,7 +589,7 @@ static bool player_led_detail_shader(pl_shader sh,const struct pl_hook_params *p
     const struct pl_custom_shader adjust={.input=PL_SHADER_SIG_NONE,.output=PL_SHADER_SIG_COLOR,
         .output_w=w,.output_h=h,.vertex_attribs=&position,.num_vertex_attribs=1,
         .variables=vars,.num_variables=3,.descriptors=&rgb,.num_descriptors=1,
-        .description="Bounded CM4 highlight detail",
+        .description="Bounded player-led highlight detail",
         .header="float detail_max(vec3 v){return max(v.r,max(v.g,v.b));}\n",
         .body=
             "ivec2 lo=max(ivec2(ceil(detail_area.xy-0.5)),ivec2(0));\n"
@@ -612,17 +613,28 @@ static bool player_led_detail_shader(pl_shader sh,const struct pl_hook_params *p
 static float player_led_detail_strength(const struct cb1_hdr10_expert_plan *plan,
     const struct dvbridge_cm4_coefficients *cm4)
 {
-    if(plan->creative.backend!=DVBRIDGE_CREATIVE_CM4 ||
-       plan->tone.function!=&pl_tone_map_st2094_10)return 0;
-    return cm4->detail_mix*(plan->tone.input_max-plan->tone.output_max)/plan->tone.input_max;
+    if(plan->tone.function!=&pl_tone_map_st2094_10)return 0;
+    const struct dvbridge_creative_plan *p=&plan->creative;
+    double mix=cm4->detail_mix;
+    if(p->backend!=DVBRIDGE_CREATIVE_CM4){
+        /* Tone Detail is disabled on the 100-nit reference trim.
+         * Require an authored HDR value at every contributing endpoint. */
+        const struct dvbridge_l2_detail *d=&p->l2_detail;
+        if(!p->l1_present || d->state!=DVBRIDGE_DETAIL_NUMERIC || d->target_pq[0]<=2081)return 0;
+        mix=cb1_trim_detail_mix(d->code);
+    }
+    return mix*(plan->tone.input_max-plan->tone.output_max)/plan->tone.input_max;
 }
 
 static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
 {
     const unsigned field=1u<<5;
-    plan->applied_levels|=1u<<8;
-    plan->l8_coverage.applied|=plan->l8_coverage.present&field;
-    plan->l8_coverage.preserved&=~field;
+    const bool l8=plan->backend==DVBRIDGE_CREATIVE_CM4;
+    struct dvbridge_creative_coverage *coverage=l8?&plan->l8_coverage:&plan->l2_coverage;
+    if(!l8)plan->l2_detail.executed=true;
+    plan->applied_levels|=1u<<(l8?8:2);
+    coverage->applied|=coverage->present&field;
+    coverage->preserved&=~field;
     if(plan->reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED)
         plan->reason=DVBRIDGE_CREATIVE_OK;
 }

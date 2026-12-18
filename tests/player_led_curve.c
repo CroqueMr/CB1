@@ -749,7 +749,86 @@ static void check_l3_receipt(struct dvbridge_renderer *renderer,const struct dvb
     av_free(m);
 }
 
-static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvbridge_policy *base,
+static void check_l2_detail(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex target,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,AVDOVIMetadata *isolated,
+    size_t bytes,const struct dvbridge_curve_config *replacement)
+{
+    AVDOVIDmData *trim=av_dovi_get_ext(isolated,1);
+    struct dvbridge_creative_plan receipt;
+    const int weights[]={2048,512,3072,-1};
+    float rows[4][8*4];
+    for(unsigned i=0;i<4;i++){
+        trim->l2.ms_weight=weights[i];
+        receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+        const bool active=i==1 || i==2;
+        assert(receipt.l2_detail.executed==active);
+        assert(!!(receipt.applied_levels&(1u<<2))==active && !(receipt.applied_levels&(1u<<8)));
+        assert(receipt.l2_coverage.applied==(active?32u:0u));
+        assert(!!(receipt.l2_coverage.preserved&32)!=active);
+        assert(!receipt.l8_coverage.applied);
+        pl_tex image=policy->mode==DVBRIDGE_MODE_PLAYER_LED?target:dvbridge_render_texture(renderer);
+        reference_read(gpu,image,0,0,8,1,rows[i]);
+    }
+    assert(!memcmp(rows[0],rows[3],sizeof(rows[0])));
+    /* The two bright samples form a rising edge. Negative detail softens
+     * it, positive detail increases contrast without overshooting. */
+    for(int c=0;c<3;c++){
+        for(unsigned x=0;x<6;x++)
+            for(unsigned k=1;k<=2;k++)
+                assert(fabsf(rows[0][4*x+c]-rows[k][4*x+c])<2e-6f);
+        const float gap=rows[0][28+c]-rows[0][24+c];
+        assert(rows[1][28+c]-rows[1][24+c]<gap);
+        assert(rows[2][28+c]-rows[2][24+c]>gap);
+        assert(rows[2][28+c]<=rows[0][28+c]+2e-6f);
+    }
+    trim->l2.ms_weight=512;
+    AVDOVIDmData *scene=av_dovi_get_ext(isolated,0);
+    const AVDOVIDmData original=*scene;
+    scene->l1.max_pq=2500;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l2_detail.executed && !receipt.l2_coverage.applied);
+    *scene=(AVDOVIDmData){.level=5};
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l1_present && !receipt.l2_detail.executed);
+    *scene=original;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,replacement);
+    assert(!receipt.l2_detail.executed && !(receipt.applied_levels&(1u<<2)));
+    dvbridge_renderer_set_l2_trims_disabled(renderer,true);
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l2_detail.executed && !receipt.l2_coverage.applied);
+    dvbridge_renderer_set_l2_trims_disabled(renderer,false);
+    AVDOVIDmData *upper=av_dovi_get_ext(isolated,2);
+    *upper=player_led_l8(2048,2048);
+    isolated->num_ext_blocks=3;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l2_detail.executed && !(receipt.applied_levels&(1u<<2)));
+    assert(receipt.l8_coverage.applied==32);
+    /* With otherwise neutral trims both families use the same signed value. */
+    float l8[8*4];
+    pl_tex image=policy->mode==DVBRIDGE_MODE_PLAYER_LED?target:dvbridge_render_texture(renderer);
+    reference_read(gpu,image,0,0,8,1,l8);
+    for(unsigned i=0;i<8*4;i++)assert(fabsf(l8[i]-rows[2][i])<2e-6f);
+    *upper=*trim;
+    trim->l2.target_max_pq=2851;
+    upper->l2.target_max_pq=3388;
+    upper->l2.ms_weight=3072;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(receipt.l2_detail.executed && receipt.l2_detail.num_anchors==2);
+    trim->l2.target_max_pq=2081;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l2_detail.executed && !(receipt.applied_levels&(1u<<2)));
+    trim->l2.target_max_pq=2851;
+    upper->l2.ms_weight=-1;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l2_detail.executed && !(receipt.applied_levels&(1u<<2)));
+    isolated->num_ext_blocks=2;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(!receipt.l2_detail.executed && receipt.l2_detail.state==DVBRIDGE_DETAIL_UNRESOLVED);
+    trim->l2.target_max_pq=3079;
+    trim->l2.ms_weight=-1;
+}
+
+static void check_l2_receipt(pl_gpu gpu,struct dvbridge_renderer *renderer,const struct dvbridge_policy *base,
     const struct pl_frame *source,AVDOVIMetadata *metadata,size_t bytes,pl_tex target)
 {
     const struct dvbridge_curve_config filter={.revision=base->revision,.source_hdr=true,.output_hdr10=true,
@@ -778,6 +857,7 @@ static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvb
         struct dvbridge_creative_plan receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,NULL);
         assert(!(receipt.applied_levels&(1u<<2)) && (receipt.preserved_levels&(1u<<2)));
         trim->l2.trim_chroma_weight=2048;
+        check_l2_detail(gpu,renderer,target,&policy,source,isolated,bytes,&replacement);
         trim->l2.trim_slope=2304;
         receipt=render_creative_receipt(renderer,&policy,source,isolated,bytes,target,&filter);
         assert((receipt.applied_levels&(1u<<2)) && (receipt.l2_coverage.applied&7));
@@ -815,8 +895,8 @@ static void check_l2_receipt(struct dvbridge_renderer *renderer,const struct dvb
     av_free(isolated);
 }
 
-static void check_l8_detail_position(struct dvbridge_renderer *renderer, pl_gpu gpu,
-                                     const struct dvbridge_policy *base)
+static void check_detail_position(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                                  const struct dvbridge_policy *base, bool l2)
 {
     size_t bytes;
     AVDOVIMetadata *metadata=expert_fixture(&bytes,false);
@@ -845,11 +925,16 @@ static void check_l8_detail_position(struct dvbridge_renderer *renderer, pl_gpu 
                     trim->l8.ms_weight=2048;
                     trim->dvbridge_original_bytes[8]=8;
                 }
+                if (l2)
+                    *trim=(AVDOVIDmData){.level=2,.l2={.target_max_pq=3079,.trim_slope=2048,
+                        .trim_power=2048,.trim_offset=2048,.trim_chroma_weight=2048,
+                        .trim_saturation_gain=2048,.ms_weight=detail?3072:2048}};
                 const struct dvbridge_identity id={1,1+4*l5+2*placed+detail,base->revision};
                 assert(dvbridge_render_hdr10_policy_rgb(renderer,&policy,&id,&source,metadata,bytes,1,1,g));
                 const struct dvbridge_creative_plan *plan=&dvbridge_render_policy_output(renderer)->creative;
-                assert((bool)(plan->l8_coverage.applied & (1u<<5)) == (bool)detail);
-                if(detail)assert(plan->applied_levels&(1u<<8));
+                const unsigned applied=l2?plan->l2_coverage.applied:plan->l8_coverage.applied;
+                assert((bool)(applied & (1u<<5)) == (bool)detail);
+                if(detail)assert(plan->applied_levels&(1u<<(l2?2:8)));
                 pl_tex output=dvbridge_render_texture(renderer);
                 reference_read(gpu,output,g.x,g.y+(l5?2:0),64,1,rows[placed][detail]);
                 if (placed) {
@@ -1214,7 +1299,8 @@ int main(int argc,char **argv)
     const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
-    check_l8_detail_position(renderer,gpu,&policy);
+    check_detail_position(renderer,gpu,&policy,false);
+    check_detail_position(renderer,gpu,&policy,true);
     check_unbracketed_hdr(&policy);
     check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_pq_response(renderer,gpu,&policy,&source,meta,bytes,output);
@@ -1332,7 +1418,7 @@ int main(int argc,char **argv)
     check_fel(gpu,renderer,&source,&policy,meta,bytes,output,&profile,carrier);
     check_dynamic_limit(gpu,renderer,&policy,&source,meta,bytes,output);
     check_l3_receipt(renderer,&policy,&source,meta,bytes,output);
-    check_l2_receipt(renderer,&policy,&source,meta,bytes,output);
+    check_l2_receipt(gpu,renderer,&policy,&source,meta,bytes,output);
     if(argc==2 && !strcmp(argv[1],"host")){
         struct pl_frame fhd=source_frame(gpu,3840,2160,false);
         const pl_buf host=pl_buf_create(gpu,pl_buf_params(.size=(size_t)3840*2160*4*sizeof(float),

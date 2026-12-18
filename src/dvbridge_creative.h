@@ -89,7 +89,7 @@ enum dvbridge_detail_state {
     DVBRIDGE_DETAIL_ABSENT, DVBRIDGE_DETAIL_SENTINEL,
     DVBRIDGE_DETAIL_NUMERIC, DVBRIDGE_DETAIL_UNRESOLVED
 };
-/* Expert metadata resolution only: no qualified MS-to-spatial operator.
+/* The resolver records the authored L2 words for both player-led outputs.
  * NUMERIC resolves a code, not a native strength; SENTINEL retains -1.
  * Endpoints are real selected anchors only, never a synthesized master. */
 struct dvbridge_l2_detail {
@@ -98,7 +98,7 @@ struct dvbridge_l2_detail {
     int16_t codes[2];
     uint16_t target_pq[2];
     double upper_weight, code; /* Independent CB1 PQ interpolation, if NUMERIC. */
-    bool executed; /* False while the spatial operator remains unqualified. */
+    bool executed; /* Set by the renderer only after the L2 detail pass succeeds. */
 };
 struct dvbridge_creative_plan {
     enum dvbridge_creative_status status;
