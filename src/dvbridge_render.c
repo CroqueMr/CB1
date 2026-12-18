@@ -2339,10 +2339,10 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         if(!pl_render_image(r->renderer,&image,&native,&reconstruction))return false;
         if(reuse_p5)r->p5_native_pending=true;
         image=native;image.repr=pl_color_repr_rgb;
-        if(mask.profile5_transport){
-            image.repr.alpha=PL_ALPHA_NONE;
-            params.cb1_nearest_identity=true;
-        }else if(native_standard)image.repr.alpha=PL_ALPHA_NONE;
+        if(mask.profile5_transport || native_standard)image.repr.alpha=PL_ALPHA_NONE;
+        /* Preserve the reconstructed codes when libplacebo confirms an
+         * integer-aligned 1:1 read. Real scaling still uses its sampler. */
+        if(mask.profile5_transport || ipt)params.cb1_nearest_identity=true;
         params.cb1_quad_scaler=(native_standard || p5_standard) && r->fragment_quad &&
             r->gpu->glsl.subgroup_size;
         if(!picture_crop(&image.crop,geometry,image.planes[0].texture))return false;

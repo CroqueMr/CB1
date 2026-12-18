@@ -10,10 +10,11 @@ set(quad "${software};GALLIUM_DRIVER=zink;MESA_LOADER_DRIVER_OVERRIDE=zink;VK_IC
 
 foreach(name task3_native metadata_transport enhanced_metadata enhanced_ai_plan
              reference_transfer reference_sampler profile5_standard resolution_contract
-             creative_cm4_images enhanced_dv_images master_reference gui_quad gui_admission)
+             creative_cm4_images enhanced_dv_images master_reference master_ipt_gpu gui_quad gui_admission)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
 endforeach()
+target_link_libraries(master_ipt_gpu PRIVATE ${CMAKE_DL_LIBS})
 target_link_options(master_reference PRIVATE -Wl,--wrap=pl_render_image_cb1_active_rows)
 target_link_options(creative_cm4_images PRIVATE -Wl,--wrap=pl_shader_color_map)
 
@@ -27,6 +28,7 @@ foreach(name task3_native metadata_transport enhanced_metadata enhanced_ai_plan
              reference_transfer reference_sampler profile5_standard)
   transport_test(software ${name} ${name})
 endforeach()
+transport_test(software ipt_identity master_ipt_gpu 0)
 foreach(mode rows paired capabilities spatial transport)
   transport_test(software master_${mode} master_reference --case ${mode} --implementation master)
 endforeach()
