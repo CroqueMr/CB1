@@ -610,11 +610,9 @@ static bool player_led_detail_shader(pl_shader sh,const struct pl_hook_params *p
     return pl_shader_custom(sh,&adjust);
 }
 
-static float player_led_detail_strength(const struct cb1_hdr10_expert_plan *plan,
-    const struct dvbridge_cm4_coefficients *cm4)
+static float player_led_detail_strength(const struct pl_tone_map_params *tone,
+    struct dvbridge_creative_plan *p,const struct dvbridge_cm4_coefficients *cm4)
 {
-    if(plan->tone.function!=&pl_tone_map_st2094_10)return 0;
-    const struct dvbridge_creative_plan *p=&plan->creative;
     double mix=cm4->detail_mix;
     if(p->backend!=DVBRIDGE_CREATIVE_CM4){
         /* Tone Detail is disabled on the 100-nit reference trim.
@@ -623,7 +621,12 @@ static float player_led_detail_strength(const struct cb1_hdr10_expert_plan *plan
         if(!p->l1_present || d->state!=DVBRIDGE_DETAIL_NUMERIC || d->target_pq[0]<=2081)return 0;
         mix=cb1_trim_detail_mix(d->code);
     }
-    return mix*(plan->tone.input_max-plan->tone.output_max)/plan->tone.input_max;
+    if(!mix || tone->function!=&pl_tone_map_st2094_10){
+        if(p->reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED)
+            p->reason=mix ? DVBRIDGE_CREATIVE_DETAIL_NO_COMPRESSION : DVBRIDGE_CREATIVE_OK;
+        return 0;
+    }
+    return mix*(tone->input_max-tone->output_max)/tone->input_max;
 }
 
 static void player_led_detail_receipt(struct dvbridge_creative_plan *plan)
@@ -658,10 +661,15 @@ static void player_led_profile_receipt(struct dvbridge_creative_plan *plan,
         plan->reason = DVBRIDGE_CREATIVE_OK;
 }
 
-static bool player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base_replaced)
+static bool player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base_replaced,
+                                  bool native_detail)
 {
     const unsigned l2=1u<<2;
-    if(!(plan->applied_levels&l2) || !base_replaced)return false;
+    if(!base_replaced || plan->backend==DVBRIDGE_CREATIVE_CM4)return false;
+    /* A detail-only L2 has no applied bit until the spatial pass runs. */
+    if(native_detail && plan->reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED)
+        plan->reason=DVBRIDGE_CREATIVE_OK;
+    if(!(plan->applied_levels&l2))return native_detail;
 
     /* The replacement skips L2 SOP. Only the saturation-gated colour pass remains. */
     plan->l2_coverage.applied &= plan->codes[4]!=2048 ? 0x18u : 0u;
@@ -2433,14 +2441,16 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         !(params.cb1_processing->groups & CB1_PROCESSING_COLOUR)))
         reference.pq_encoder=cb1_processing_pq_encoder(&r->processing,r->gpu);
     params.cb1_hook_color_space=params.cb1_dovi_linear;
+    float native_detail=0;
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
         params.cb1_hook_color_space=true;
         reference.expert=true;reference.expert_tone=expert.tone;
         reference.expert_scene=expert.scene;
         reference.shadow_offset=expert.shadow_offset;
         reference.mid_contrast_bias=expert.mid_contrast_bias;
+        native_detail=player_led_detail_strength(&expert.tone,&creative,&cm4);
         if(!(curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))){
-            reference.detail=player_led_detail_strength(&expert,&cm4);
+            reference.detail=native_detail;
             // The scaled hook sees the video-local texture before placement.
             for(unsigned i=0;i<4;i++)
                 reference.detail_area[i]=policy_area[i]-destination[i%2];
@@ -2534,7 +2544,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         if(reference.detail_applied)player_led_detail_receipt(&creative);
         player_led_profile_receipt(&creative, reference.cm4, reference.base_replaced);
         const bool l2_bypassed_by_profile=policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
-            player_led_l2_receipt(&creative,reference.base_replaced);
+            player_led_l2_receipt(&creative,reference.base_replaced,native_detail!=0);
         r->reconstructed_color = (struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_2020,.transfer=PL_COLOR_TRC_PQ,
             .hdr={.prim=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),.min_luma=PL_COLOR_HDR_BLACK,.max_luma=nominal.hdr.max_luma}};
         r->policy_pending = (struct dvbridge_hdr10_policy_output){.policy=*policy,.nominal_target=nominal,
@@ -3157,8 +3167,9 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const struct pl_hook detail_hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_TEX,
         .priv=&render,.hook=player_led_detail,.signature=player_led_detail_signature};
     const struct pl_hook *hooks[]={&hook,&detail_hook};
+    const float native_detail=player_led_detail_strength(&render.plan.tone,&render.plan.creative,&render.cm4);
     if(!(render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping)))
-        render.detail=player_led_detail_strength(&render.plan,&render.cm4);
+        render.detail=native_detail;
     int active_rows[]={area[1],area[3]};
     if(host && gui){
         // The CPU packer treats rows outside this range as black.
@@ -3218,7 +3229,7 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     if(render.detail_applied)player_led_detail_receipt(&render.plan.creative);
     const bool base_replaced = render.curve && pl_cb1_hdr_mapping_active(render.curve->hdr_mapping);
     player_led_profile_receipt(&render.plan.creative, &render.cm4, base_replaced);
-    player_led_l2_receipt(&render.plan.creative, base_replaced);
+    player_led_l2_receipt(&render.plan.creative, base_replaced, native_detail!=0);
     if(applied)*applied=render.plan.creative;
     if(rendered_rows){
         rendered_rows[0]=active_rows[0];
