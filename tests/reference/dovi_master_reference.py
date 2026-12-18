@@ -95,6 +95,17 @@ def resample_plane(plane, operation):
             value = sum(weight * (pixel(plane, n + offset, y) if horizontal else
                                   pixel(plane, x, n + offset))
                         for offset, weight in zip(offsets, weights))
-            row.append(clip((value + (1 << (bits - 1))) >> bits))
+            value = (value + (1 << (bits - 1))) >> bits
+            if operation == "bl-v":
+                rows = [pixel(plane, x, n + i + phase) for i in range(-4, 4)]
+                left, right = rows[3:5]
+                slopes = [b - a for a, b in zip(rows, rows[1:])]
+                rise = sum(d for d in slopes if d > 0)
+                fall = -sum(d for d in slopes if d < 0)
+                detail = max(abs(slopes[3]), min(abs(slopes[1]), abs(slopes[5])),
+                             min(abs(slopes[0]), abs(slopes[6])))
+                margin = min(rise, fall, detail)
+                value = clip(value, min(left, right) - margin, max(left, right) + margin)
+            row.append(clip(value))
         output.append(row)
     return output
