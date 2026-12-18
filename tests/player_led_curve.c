@@ -846,6 +846,7 @@ static void check_l2_detail(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex
         receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
         const bool active=i==1 || i==2;
         assert(receipt.l2_detail.executed==active);
+        assert(receipt.reason==DVBRIDGE_CREATIVE_OK);
         assert(!!(receipt.applied_levels&(1u<<2))==active && !(receipt.applied_levels&(1u<<8)));
         assert(receipt.l2_coverage.applied==(active?32u:0u));
         assert(!!(receipt.l2_coverage.preserved&32)!=active);
@@ -871,12 +872,25 @@ static void check_l2_detail(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex
     scene->l1.max_pq=2500;
     receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
     assert(!receipt.l2_detail.executed && !receipt.l2_coverage.applied);
+    assert(receipt.reason==DVBRIDGE_CREATIVE_DETAIL_NO_COMPRESSION);
+    if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
+        render_creative_receipt(renderer,policy,source,isolated,bytes,target,replacement);
+        assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
+    }
     *scene=(AVDOVIDmData){.level=5};
     receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
     assert(!receipt.l1_present && !receipt.l2_detail.executed);
     *scene=original;
     receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,replacement);
     assert(!receipt.l2_detail.executed && !(receipt.applied_levels&(1u<<2)));
+    assert(receipt.reason==DVBRIDGE_CREATIVE_OK);
+    if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
+        assert(dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
+        trim->l2.ms_weight=2048;
+        render_creative_receipt(renderer,policy,source,isolated,bytes,target,replacement);
+        assert(!dvbridge_render_policy_output(renderer)->l2_bypassed_by_profile);
+        trim->l2.ms_weight=512;
+    }
     dvbridge_renderer_set_l2_trims_disabled(renderer,true);
     receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
     assert(!receipt.l2_detail.executed && !receipt.l2_coverage.applied);
@@ -892,6 +906,11 @@ static void check_l2_detail(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex
     pl_tex image=policy->mode==DVBRIDGE_MODE_PLAYER_LED?target:dvbridge_render_texture(renderer);
     reference_read(gpu,image,0,0,8,1,l8);
     for(unsigned i=0;i<8*4;i++)assert(fabsf(l8[i]-rows[2][i])<2e-6f);
+    scene->l1.max_pq=2500;
+    receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
+    assert(receipt.reason==DVBRIDGE_CREATIVE_DETAIL_NO_COMPRESSION);
+    assert(!(receipt.l8_coverage.applied&32));
+    *scene=original;
     *upper=*trim;
     trim->l2.target_max_pq=2851;
     upper->l2.target_max_pq=3388;
@@ -908,6 +927,7 @@ static void check_l2_detail(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex
     isolated->num_ext_blocks=2;
     receipt=render_creative_receipt(renderer,policy,source,isolated,bytes,target,NULL);
     assert(!receipt.l2_detail.executed && receipt.l2_detail.state==DVBRIDGE_DETAIL_UNRESOLVED);
+    assert(receipt.reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED);
     trim->l2.target_max_pq=3079;
     trim->l2.ms_weight=-1;
 }
