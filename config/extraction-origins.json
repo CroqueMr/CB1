@@ -127,7 +127,7 @@
     },
     "src/dvbridge_render.c": {
       "source": "tools/dvbridge/dvbridge_render.c",
-      "sha256": "0c8fc17e178eeaba6c53a9712ebff08844b89d61fc8408c9d2c87c98b336f1f8",
+      "sha256": "0bfbf7b6bb1a1e00206a195d9c2883015f0e05622973c2a7cad31badd79af2a5",
       "patches": [
         "patches/kodi/kodi-9990-native-dv.patch",
         "patches/kodi/kodi-9996-output-modes-and-info.patch"

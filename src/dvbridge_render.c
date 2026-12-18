@@ -333,7 +333,7 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
         r->dynamic_fallback_peak = m->dynamic.fallback_peak;
         return;
     }
-    if (r->dynamic_pending && !pl_buf_poll(r->gpu,r->dynamic_peak,0)) {
+    if (next && r->dynamic_pending && !pl_buf_poll(r->gpu,r->dynamic_peak,0)) {
         uint32_t bins[PL_CB1_DYNAMIC_BINS];
         memcpy(bins,r->dynamic_peak->data,sizeof(bins));
         pl_cb1_update_scene_peak_with_speed(&r->dynamic_scene, bins, m->dynamic.adaptation_speed);
@@ -4355,7 +4355,9 @@ static bool curve_source_valid(const struct pl_frame *source, bool hdr)
 static struct pl_cb1_luminance_curve luminance_curve(const struct dvbridge_curve_config *c,
                                                     float source_scale)
 {
-    struct pl_cb1_luminance_curve curve = {.revision=c->revision,.count=c->num_points,
+    struct pl_cb1_luminance_curve curve = {
+        .revision=c->dynamic_revision && pl_cb1_dynamic_mapping(c->hdr_mapping.mode) ?
+            c->dynamic_revision : c->revision,.count=c->num_points,
         .processing=pl_cb1_processing_active(&c->processing) ? &c->processing : NULL,
         .compressor=c->compressor,.hdr_mapping=c->hdr_mapping};
     for (unsigned i = 0; i < c->num_points; i++) {
