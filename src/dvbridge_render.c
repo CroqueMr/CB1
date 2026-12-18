@@ -423,7 +423,7 @@ static bool decode_master_codes(pl_shader sh,const struct pl_dovi_metadata *mapp
 struct reference_hook {
     const struct pl_dovi_metadata *master_codes;
     unsigned master_depth;
-    float rect[4];
+    float rect[4], dynamic_area[4];
     float enhancement[4]; /* peak/203, brightness, chroma, scene mask */
     bool enhanced;
     pl_matrix3x3 to_xyz, to_bt2020;
@@ -761,7 +761,8 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             pl_shader_cb1_sample_source_peak(p->sh,h->studio_peak,&args.src,args.prelinearized,sample_area);
             if (replace)
                 pl_shader_color_map_cb1_curve_peak(p->sh, &h->creative_mapper, &args,
-                    &authored, NULL, sample_area);
+                    &authored, NULL, pl_cb1_dynamic_mapping(authored.hdr_mapping.mode) ?
+                        h->dynamic_area : sample_area);
             else
                 pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
                     authored.count ? &authored : NULL, h->shadow_offset, h->mid_contrast_bias);
@@ -880,6 +881,16 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
         h->failed|=!pl_shader_custom(p->sh,&cap);
     }
     return (struct pl_hook_res){.failed=h->failed,.output=PL_HOOK_SIG_NONE};
+}
+
+/* Both rectangles are expressed in the raster being analyzed. */
+static void intersect_analysis_area(float area[4],const float crop[4])
+{
+    if(!crop || !(crop[2]>crop[0]) || !(crop[3]>crop[1]))return;
+    area[0]=fmaxf(area[0],crop[0]);
+    area[1]=fmaxf(area[1],crop[1]);
+    area[2]=fminf(area[2],crop[2]);
+    area[3]=fminf(area[3],crop[3]);
 }
 
 static bool reference_area(float rect[4], const void *metadata,
@@ -1988,7 +1999,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
                         struct direct_output *direct,bool enhanced_reconstruction,
                         const struct pl_cb1_dovi_reference *master,bool p5_standard,
                         const struct cb1_master_ipt *ipt,bool native_stage,
-                        const struct pl_cb1_luminance_curve *curve)
+                        const struct pl_cb1_luminance_curve *curve,const float analysis_crop[4])
 {
     if (!r)
         return false;
@@ -2489,6 +2500,8 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
             reference.rect[1]=target_height-policy_area[3];
             reference.rect[3]=target_height-policy_area[1];
         }
+        memcpy(reference.dynamic_area,reference.rect,sizeof(reference.rect));
+        intersect_analysis_area(reference.dynamic_area,analysis_crop);
         reference.enhanced=policy->mode==DVBRIDGE_MODE_ENHANCED_DV;
         if (reference.enhanced) {
             /* Decode immutable source hints with the pinned public API, divide
@@ -2585,7 +2598,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
         (geometry.crop[3] && geometry.crop[3]!=geometry.source_height);
     if(!hdr10 || !scaled || master || enhanced_reconstruction || (r && r->dv.active))
         return render_picture(r,source,metadata,bytes,pts,el_pts,geometry,packed,flip,
-            session,policy,overlay,force_refresh,direct,enhanced_reconstruction,master,p5_standard,ipt,false,curve);
+            session,policy,overlay,force_refresh,direct,enhanced_reconstruction,master,p5_standard,ipt,false,curve,NULL);
     if(!r)return false;
     r->ready=r->direct_output=r->policy_ready=false;
     unsigned margins[4]={0};float area[4];
@@ -2602,8 +2615,10 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
         .w=geometry.source_width,.h=geometry.source_height,.format=fmt,
         .sampleable=true,.renderable=true)))return false;
     struct dvbridge_geometry native=source_geometry(geometry);
+    float analysis_crop[4];
+    if(!dvbridge_geometry_source(geometry,analysis_crop))return false;
     if(!render_picture(r,source,metadata,bytes,pts,el_pts,native,NULL,false,
-        session,policy,NULL,force_refresh,NULL,false,NULL,false,NULL,true,curve))return false;
+        session,policy,NULL,force_refresh,NULL,false,NULL,false,NULL,true,curve,analysis_crop))return false;
     struct pl_frame image={.num_planes=1,
         .planes={{.texture=r->native_picture,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=r->reconstructed_color,
@@ -2887,7 +2902,7 @@ struct player_led_render {
     pl_buf studio_peak;
     struct cb1_hdr10_expert_plan plan;
     struct dvbridge_cm4_coefficients cm4;
-    float area[4];
+    float area[4], dynamic_area[4];
     pl_shader_obj *state;
     unsigned depth;
     const struct dvbridge_native_overlay *gui;
@@ -3022,7 +3037,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     /* Count active black samples before the exact-black fast path, even
      * when Studio isn't collecting a separate peak. */
     if(render->curve && render->curve->dynamic_peak)
-        pl_shader_cb1_sample_dynamic_peak(p->sh,render->curve->dynamic_peak,&plan->source.color,true,NULL);
+        pl_shader_cb1_sample_dynamic_peak(p->sh,render->curve->dynamic_peak,&plan->source.color,true,render->dynamic_area);
     const bool preserve_black=!plan->tone.output_min;
     const struct pl_cb1_processing *processing = render->curve ? render->curve->processing : NULL;
     float adjusted_black[3]={0};
@@ -3159,6 +3174,9 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
        !reference_area(render.area,metadata,geometry,true))
         return CB1_MASTER_INVALID;
     const float *area=render.area;
+    memcpy(render.dynamic_area,area,sizeof(render.dynamic_area));
+    if(config)
+        intersect_analysis_area(render.dynamic_area,config->dynamic_source_crop);
     render.masked=area[0]!=0 || area[1]!=0 || area[2]!=w || area[3]!=h;
     render.depth=av_dovi_get_header(metadata)->vdr_bit_depth;
     const struct pl_hook hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,

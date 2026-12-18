@@ -697,8 +697,9 @@ static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
     float average[2],scene[2],sample[2][4];
     /* The DV route toggles the observer. On the two HDR10 routes only
      * the masked pixels change. The last case disables L5 as a control. */
-    for(int route=0;route<4;route++){
-        const bool hdr=route!=0;
+    for(int route=0;route<6;route++){
+        const bool hdr=route!=0 && route!=5;
+        policy=*base;policy.expert_black_nits=0;
         struct dvbridge_geometry g={W,H,0,0,W,H,W,H};
         g.ignore_l5=route==3;
         if(hdr){
@@ -708,12 +709,18 @@ static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
             *av_dovi_get_ext(meta,1)=(AVDOVIDmData){.level=5,.l5={.top_offset=16,.bottom_offset=32}};
             meta->num_ext_blocks=2;
         }
+        memset(curve.dynamic_source_crop,0,sizeof(curve.dynamic_source_crop));
+        if (route>=4) {
+            meta->num_ext_blocks=1;
+            g.crop[1]=16;g.crop[2]=W;g.crop[3]=H-32;
+            if(!hdr)memcpy(curve.dynamic_source_crop,g.crop,sizeof(g.crop));
+        }
         for(int variant=0;variant<2;variant++){
             dvbridge_renderer_reset(renderer);
             uint16_t y[H][W];
             for(int row=0;row<H;row++)
                 for(int x=0;x<W;x++){
-                    const bool margin=hdr && (row<16 || row>=H-32);
+                    const bool margin=(hdr || route==5) && (row<16 || row>=H-32);
                     y[row][x]=(margin ? (variant ? 940 : 64) : (x<W/2 ? 64 : 760))<<6;
                 }
             struct pl_tex_params params=src.planes[0].texture->params;
