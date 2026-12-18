@@ -283,7 +283,7 @@ static int half_chroma(const int q[6])
     return fmax(lo,fmin(hi,round(sum/368.0)));
 }
 
-static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr)
+static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr,bool paired)
 {
 #ifdef CB1_MASTER_REFERENCE_API
     struct reference_gpu g=reference_gpu_create();
@@ -295,7 +295,7 @@ static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr
     struct dvbridge_color mapped;assert(dvbridge_map_color(&mapped,m,bytes,false));
     struct pl_cb1_dovi_reference raw;
     assert(cb1_master_reference_map(&raw,m,bytes,false)==CB1_MASTER_READY);
-    if(top && !mmr)raw.contract=2;
+    if(paired)raw.contract=2;
     if(storage==8){
         raw.bl_depth=8;
         for(int c=0;c<3;c++)raw.comp[c].pivots[1]=255;
@@ -344,9 +344,9 @@ static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr
         int expected=storage==8?((32*y+x)>>2)*16:4*(32*y+x);
         if(mmr==1 && !c)expected=((32*y+x)*(32*y+x)+128)>>8;
         if(c){
-            int taps[6];
-            for(int i=0;i<6;i++){
-                int row=y/2+i-3+(top?1:y%2);
+            int taps[8];
+            for(int i=0;i<8;i++){
+                int row=y/2+i-4+(top?1:y%2);
                 int raw=chroma_code(c,x/2,row);
                 taps[i]=storage==8?(raw>>2)*16:raw*4;
                 if(mmr==1 && c==1){
@@ -355,11 +355,23 @@ static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr
                 }
             }
             if(top){
-                expected=(y&1)?half_chroma(taps):taps[2];
+                expected=(y&1)?half_chroma(taps+1):taps[3];
             }else{
                 int sum=128;
-                for(int i=0;i<6;i++)sum+=weights[y%2][i]*taps[i];
+                for(int i=0;i<6;i++)sum+=weights[y%2][i]*taps[i+1];
                 expected=sum>>8;
+                int rise=0,fall=0;
+                for(int i=1;i<8;i++){
+                    int delta=taps[i]-taps[i-1];
+                    if(delta>0)rise+=delta;
+                    else fall-=delta;
+                }
+                int detail=abs(taps[3]-taps[4]);
+                for(int i=0;i<2;i++)
+                    detail=fmax(detail,fmin(abs(taps[i]-taps[i+1]),abs(taps[7-i]-taps[6-i])));
+                int margin=fmin(detail,fmin(rise,fall));
+                int lo=fmin(taps[3],taps[4]),hi=fmax(taps[3],taps[4]);
+                expected=fmax(lo-margin,fmin(hi+margin,expected));
             }
             expected=expected<0?0:expected>4095?4095:expected;
         }
@@ -748,9 +760,9 @@ static void fel_spatial(void)
         {1984,1984,1984,1984,1984,2048,2112,2112},
         {1984,1984,1984,1984,2000,2112,2112,2112},
         {1984,1984,1984,1984,2096,2112,2112,2112}};
-    const int ccodes[8][4]={{1986,1999,2081,2097},{1980,2003,2077,2092},
-        {1975,2013,2067,2078},{2008,2029,2051,2055},{2074,2051,2029,2025},
-        {2112,2067,2013,2002},{2114,2077,2003,1988},{2111,2081,1999,1983}};
+    const int ccodes[8][4]={{1984,2000,2080,2096},{1984,2003,2077,2092},
+        {1984,2013,2067,2078},{2008,2029,2051,2055},{2074,2051,2029,2025},
+        {2112,2067,2013,2002},{2112,2077,2003,1988},{2112,2080,2000,1984}};
     float values[8*8*4];reference_read(g.gl->gpu,output,0,0,8,8,values);
     for(int y=0;y<8;y++)for(int x=0;x<8;x++)for(int c=0;c<3;c++){
         int expected=c?ccodes[y][x/2]:ycodes[y][x];
@@ -908,15 +920,17 @@ static void fel_spatial(void)
 
 static void spatial(void)
 {
-    spatial_case(16,6,false,false,false);
-    spatial_case(16,0,false,true,false);
-    spatial_case(8,0,false,true,false);
-    spatial_case(16,6,true,true,false);
-    spatial_case(8,0,true,true,false);
-    spatial_case(16,6,true,true,1);
-    spatial_case(16,6,true,true,2);
-    spatial_case(16,6,false,true,true);
-    spatial_case(16,6,false,true,2);
+    spatial_case(16,6,false,false,false,false);
+    spatial_case(16,6,false,true,false,true);
+    spatial_case(8,0,false,true,false,true);
+    spatial_case(16,0,false,true,false,false);
+    spatial_case(8,0,false,true,false,false);
+    spatial_case(16,6,true,true,false,true);
+    spatial_case(8,0,true,true,false,true);
+    spatial_case(16,6,true,true,1,false);
+    spatial_case(16,6,true,true,2,false);
+    spatial_case(16,6,false,true,true,false);
+    spatial_case(16,6,false,true,2,false);
     fel_spatial();
 }
 

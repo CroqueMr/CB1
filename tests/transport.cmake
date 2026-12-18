@@ -33,6 +33,8 @@ foreach(mode rows paired capabilities spatial transport)
   transport_test(software master_${mode} master_reference --case ${mode} --implementation master)
 endforeach()
 set(oracle "${CMAKE_CURRENT_SOURCE_DIR}/reference")
+transport_test(software master_oracle "${Python3_EXECUTABLE}" -m unittest discover
+              -s "${oracle}" -p test_dovi_master_reference.py)
 transport_test(software enhanced_ai_reference "${Python3_EXECUTABLE}" "${oracle}/run_enhanced_pixel.py"
               "$<TARGET_FILE:enhanced_ai_plan>" --ai)
 transport_test(software cm4_oracle_reference "${Python3_EXECUTABLE}" "${oracle}/run_cm4_images.py"

@@ -110,7 +110,46 @@ class IntegerReference(unittest.TestCase):
 
     def test_vertical_impulse(self):
         values = reference.resample_plane([[0], [256], [0], [0]], "bl-v")
-        self.assertEqual([row[0] for row in values], [0, 65, 222, 222, 65, 0, 0, 4])
+        self.assertEqual([row[0] for row in values], [0, 65, 222, 222, 65, 0, 0, 0])
+
+    def test_left_preserves_two_tone_detail(self):
+        # 1/8 and 1/4 cycles per chroma row. The inner six codes of the
+        # second signal are monotone but the full wave has a real trough.
+        for samples, expected in (
+                ([1906, 1664, 1800, 1803, 1797, 2216, 2689, 2509], 1770),
+                ([1891, 1652, 1798, 1813, 1813, 2228, 2691, 2499], 1786)):
+            values = reference.resample_plane([[v] for v in samples], "bl-v")
+            self.assertEqual(values[8][0], expected)
+            reverse = reference.resample_plane([[v] for v in samples[::-1]], "bl-v")
+            self.assertEqual(reverse[7][0], expected)
+
+    def test_left_small_perturbations(self):
+        def center(samples):
+            rows = reference.resample_plane([[v] for v in samples], "bl-v")
+            return rows[7][0], rows[8][0]
+
+        for pattern in range(256):
+            samples = [1600 + 896 * ((pattern >> i) & 1) for i in range(8)]
+            baseline = center(samples)
+            if sum(a != b for a, b in zip(samples, samples[1:])) <= 2:
+                self.assertTrue(all(1600 <= x <= 2496 for x in baseline))
+            for i in range(8):
+                for step in (-1, 1):
+                    changed = samples.copy()
+                    changed[i] += step
+                    limit = 2 if i in (3, 4) else 1
+                    for a, b in zip(baseline, center(changed)):
+                        self.assertLessEqual(abs(a - b), limit, (pattern, i, step))
+
+    def test_left_step_and_quarter_phase(self):
+        def vertical(values):
+            return [r[0] for r in reference.resample_plane([[v] for v in values], "bl-v")]
+
+        step = [1024] * 8 + [3072] * 8
+        self.assertEqual(vertical(step), [1024] * 15 + [1464, 2632] + [3072] * 15)
+        self.assertEqual(vertical(step[::-1]), vertical(step)[::-1])
+        ramp = [512 + 64 * n for n in range(16)]
+        self.assertEqual(vertical(ramp)[6:-6], [512 + 32 * n - 16 for n in range(6, 26)])
 
 
 if __name__ == "__main__":
