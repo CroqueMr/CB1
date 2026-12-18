@@ -267,6 +267,22 @@ static void arithmetic(void)
 static int chroma_code(int c,int x,int y)
 { x=x<0?0:x>15?15:x;y=y<0?0:y>15?15:y;return ((c==1?43:19)*x+(c==1?107:87)*y)%1024; }
 
+// Scalar reference for the missing TOP_LEFT row. The range can grow
+// only at a crest or trough supported on both sides of the interval.
+static int half_chroma(const int q[6])
+{
+    int lo=q[2]<q[3]?q[2]:q[3],hi=q[2]+q[3]-lo;
+    int detail=abs(q[2]-q[3]);
+    if(abs(q[1]-q[0])>detail)detail=abs(q[1]-q[0]);
+    if(abs(q[5]-q[4])>detail)detail=abs(q[5]-q[4]);
+    if(q[1]<q[2] && q[4]<q[3])
+        hi+=fmin(detail,fmin(q[2]-q[1],q[3]-q[4]));
+    if(q[1]>q[2] && q[4]>q[3])
+        lo-=fmin(detail,fmin(q[1]-q[2],q[4]-q[3]));
+    const int sum=9*q[0]-50*q[1]+225*q[2]+225*q[3]-50*q[4]+9*q[5];
+    return fmax(lo,fmin(hi,round(sum/368.0)));
+}
+
 static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr)
 {
 #ifdef CB1_MASTER_REFERENCE_API
@@ -279,6 +295,7 @@ static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr
     struct dvbridge_color mapped;assert(dvbridge_map_color(&mapped,m,bytes,false));
     struct pl_cb1_dovi_reference raw;
     assert(cb1_master_reference_map(&raw,m,bytes,false)==CB1_MASTER_READY);
+    if(top && !mmr)raw.contract=2;
     if(storage==8){
         raw.bl_depth=8;
         for(int c=0;c<3;c++)raw.comp[c].pivots[1]=255;
@@ -322,24 +339,28 @@ static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr
     assert(pl_render_image(renderer,&source,&target,&params));
     float values[32*32*4];reference_read(g.gl->gpu,output,0,0,32,32,values);
     const int weights[2][6]={{2,-12,65,222,-25,4},{4,-25,222,65,-12,2}};
-    const int half[8]={22,94,-524,2456,2456,-524,94,22};
     for(int y=0;y<32;y++)for(int x=0;x<32;x++)for(int c=0;c<3;c++){
         unsigned got=(unsigned)floorf(values[(y*32+x)*4+c]*4095+.5f);
         int expected=storage==8?((32*y+x)>>2)*16:4*(32*y+x);
         if(mmr==1 && !c)expected=((32*y+x)*(32*y+x)+128)>>8;
         if(c){
-            expected=0;
-            int count=top?(y%2?8:1):6,bits=top?(y%2?12:0):8;
-            for(int i=0;i<count;i++){
-                int row=y/2+(top?(count==1?0:i-3):i-3+y%2);
-                int raw=chroma_code(c,x/2,row),code=storage==8?(raw>>2)*16:raw*4;
+            int taps[6];
+            for(int i=0;i<6;i++){
+                int row=y/2+i-3+(top?1:y%2);
+                int raw=chroma_code(c,x/2,row);
+                taps[i]=storage==8?(raw>>2)*16:raw*4;
                 if(mmr==1 && c==1){
                     int clipped=row<0?0:row>15?15:row;
-                    code=4*(64*clipped+2*(x/2)+16);
+                    taps[i]=4*(64*clipped+2*(x/2)+16);
                 }
-                expected+=(top?(count==1?1:half[i]):weights[y%2][i])*code;
             }
-            expected=(expected+(bits?1<<(bits-1):0))>>bits;
+            if(top){
+                expected=(y&1)?half_chroma(taps):taps[2];
+            }else{
+                int sum=128;
+                for(int i=0;i<6;i++)sum+=weights[y%2][i]*taps[i];
+                expected=sum>>8;
+            }
             expected=expected<0?0:expected>4095?4095:expected;
         }
         if(got!=expected)fprintf(stderr,"spatial (%d,%d,%d): %u expected %u\n",x,y,c,got,expected);
@@ -791,9 +812,9 @@ static void fel_spatial(void)
     /* Matching top-left grids retain Annex B reconstruction and their output phase. */
     frames[0].planes[1].shift_y=frames[1].planes[1].shift_y=-.5f;
     assert(pl_render_image(renderer,&frames[0],&target,&params));
-    const int topcodes[8][4]={{1984,2000,2080,2096},{1973,2007,2073,2087},
+    const int topcodes[8][4]={{1984,2000,2080,2096},{1984,2006,2074,2088},
         {1984,2020,2060,2068},{2041,2040,2040,2040},{2100,2060,2020,2012},
-        {2118,2073,2007,1993},{2112,2080,2000,1984},{2110,2081,1999,1983}};
+        {2112,2074,2006,1992},{2112,2080,2000,1984},{2112,2080,2000,1984}};
     reference_read(g.gl->gpu,output,0,0,8,8,values);
     for(int y=0;y<8;y++)for(int x=0;x<8;x++)for(int c=0;c<3;c++)
         assert(roundf(values[(y*8+x)*4+c]*4095)==(c?topcodes[y][x/2]:ycodes[y][x]));
@@ -891,6 +912,9 @@ static void spatial(void)
     spatial_case(16,0,false,true,false);
     spatial_case(8,0,false,true,false);
     spatial_case(16,6,true,true,false);
+    spatial_case(8,0,true,true,false);
+    spatial_case(16,6,true,true,1);
+    spatial_case(16,6,true,true,2);
     spatial_case(16,6,false,true,true);
     spatial_case(16,6,false,true,2);
     fel_spatial();
@@ -1006,6 +1030,35 @@ static void transport(bool lifecycle,bool rows)
     }
     free(pixels);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);
     assert(dvbridge_render_commit(renderer));assert(!dvbridge_render_candidate(renderer));
+    if(!lifecycle && !rows && !studio_peak_test){
+        /* Middle period of a top-left P010 step and a curved crest. The
+         * half-phase vector distinguishes the two kernels and rounding. */
+        static const int input[]={256,256,256,256,256,768,768,768,768,768,512,725,782,688,406,262};
+        static const int half[]={1024,1024,1024,1024,2048,3072,3072,3072,3072,2471,2325,3148,3056,2204,1222,1024};
+        uint16_t uv[48][2];
+        for(int i=0;i<48;i++){
+            uv[i][0]=input[i%16]<<6;
+            uv[i][1]=(1024-input[i%16])<<6;
+        }
+        source.planes[1].shift_y=enhancement.planes[1].shift_y=-.5f;
+        glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(g.gl->gpu,source.planes[1].texture,NULL,NULL,NULL));
+        glTexSubImage2D(GL_TEXTURE_2D,0,240,496,1,48,GL_RG,GL_UNSIGNED_SHORT,uv);
+        assert(glGetError()==GL_NO_ERROR);
+        assert(dvbridge_render_master_reference(renderer,&source,m,bytes,2,2,geometry,output,false,NULL)==CB1_MASTER_READY);
+        glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,pl_opengl_unwrap(g.gl->gpu,output,NULL,NULL,NULL),0);
+        uint8_t block[32][2][4];
+        glReadPixels(480,1024,2,32,GL_RGBA,GL_UNSIGNED_BYTE,block);
+        assert(glGetError()==GL_NO_ERROR);
+        for(int i=0;i<32;i++)for(int c=0;c<2;c++){
+            const uint8_t *px=block[i][c];
+            int value=(i&1)?half[i/2]:4*input[i/2];
+            assert(((px[0]<<4)|(px[2]>>4))==(c?4096-value:value));
+            assert(((px[1]<<4)|(px[2]&15))==2048);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);
+        assert(dvbridge_render_commit(renderer));
+    }
     if(studio_peak_test){
         // A nonzero residual changes actual reconstructed light, not RPU L1.
         pl_tex_clear(g.gl->gpu,enhancement.planes[0].texture,(float[4]){40960.f/65535,0,0,1});
