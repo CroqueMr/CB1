@@ -222,16 +222,16 @@ The player reports an applied trim family only for non-neutral controls that
 reach the selected stages. Player-led L8 coverage records active controls after interpolation
 and clipping. A field that was present but neutral stays preserved. In particular, L2 Chroma Weight enters the saturation power term
 and is inactive at neutral saturation. A neutral CM4 decision still excludes
-compatibility L2. During compression, a signed HDR L8 detail trim
+compatibility L2. During compression, a signed HDR L8 or eligible [L2 detail trim](CREATIVE-MAPPING.md#l2-detail-resolution)
 changes local highlight contrast on the finished film, before output coding
 and overlays. Its common RGB gain is limited by the nearest four pixels'
 per-channel range and the target peak. Exact zero, uniform areas and untrimmed
 frames keep the original response. An explicit replacement of the principal
-tone curve leaves the native L3 floor and L8 tone controls inactive, including
+tone curve leaves the native L3 floor and L2/L8 tone controls inactive, including
 Tone Detail, Mid Contrast and Highlight Clipping. L8 Chroma Weight and
 Saturation Gain can still affect the mapped colours. These are CB1
 rendering policies; their pixel response has not been qualified against Dolby
-CM4. Secondary SDR trims and L2 spatial detail are not rendered by these routes.
+CM4. These routes preserve secondary SDR trims without applying them.
 
 ### Output
 

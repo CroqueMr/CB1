@@ -42,8 +42,11 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     *cm4=(struct dvbridge_cm4_coefficients){0};
     if(!dvbridge_creative_cm4_coefficients(cm4,p)){
         /* Chroma Weight is inside the L2 saturation exponent. */
-        if(p->codes[0]==2048 && p->codes[1]==2048 && p->codes[2]==2048 && p->codes[4]==2048)
+        if(p->codes[0]==2048 && p->codes[1]==2048 && p->codes[2]==2048 && p->codes[4]==2048){
             p->applied_levels&=~(1u<<2);
+            p->l2_coverage.applied=0;
+            p->l2_coverage.preserved=p->l2_coverage.present;
+        }
         return;
     }
     p->status=DVBRIDGE_CREATIVE_READY;

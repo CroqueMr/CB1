@@ -16,7 +16,7 @@ native PQ curve; it does not execute the full L8 operator described below.
 | L2 target | Select exact, lower/upper, or master-neutral anchor | Interpolate in normalized PQ, not nits |
 | L2 slope, offset, power | Decode `code/4096 + 0.5`, `code/4096 - 0.5`, `code/4096 + 0.5` | Neutral code 2048 |
 | L2 chroma, saturation | Decode `code/4096 - 0.5` | Neutral code 2048 |
-| L2 `ms_weight` | Resolve selected LLDV Reference – HDR10 Output metadata; preserve without execution | Signed sentinel `-1` distinct; no qualified spatial implementation |
+| L2 `ms_weight` | Apply bounded highlight detail during player-led compression | Preserve `-1`, ambiguous anchors and the SDR trim |
 | L8 | Resolve typed primary/optional fields and compare parsed/raw values | Independent CM4 scalar/spatial reference; original block length preserved |
 | L10 | Resolve and validate custom target bounds/primaries against raw bytes | No guessed unknown IDs or preset overrides |
 | L9 | Use Display P3, BT.709, BT.2020 or validated custom mastering primaries | Distinct from BT.2020 transport primaries |
@@ -44,12 +44,21 @@ retained but unresolved; no neutral MS anchor is invented at the master.
 Only contributing selected anchors affect the unqualified-detail
 reason. No epsilon is added to the existing L2 target selection.
 
-L2 coverage describes the selected plan: bit 5 records detail
-present/preserved, while bits 0-4 retain their existing punctual-control
-application. `executed=false` and bit 5 never applied accurately report the
-missing qualified spatial operator, including a resolved code of 2048.
-When L8 supersedes compatibility L2, the renderer still preserves all L2
-fields; it does not execute both families. Source metadata stays immutable.
+Both player-led outputs share the existing CB1 L8 detail operator. The
+[Dolby grading guide, pp. 13–14](https://professional.dolby.com/siteassets/pdfs/dolby_vision_best-practices_colorgrading_v4.pdf#page=13)
+describes the signed Tone Detail control for both families. At a matched
+HDR target, all 4096 numeric codes gave the same internal control for L2
+and L8 in a dovi5 STB probe, `(code - 2048) / 2048`. Varying this control
+alone left the captured output tables and registers unchanged. The probe
+establishes the control scale only. CB1 retains its own bounded pixel
+response and its existing L8 gain.
+
+L2 needs usable L1 scene data, ST 2094-10 compression and only HDR
+anchors above the 100-nit reference (PQ 2081). A neutral 2048, a
+replacement base mapping or a disabled L2 leaves the detail pass off.
+Resolved CM4 always takes precedence, even when its detail is neutral.
+Only a successful spatial pass sets `l2_detail.executed` and bit 5 of
+`l2_coverage.applied`. Source metadata stays immutable.
 
 The research syntax check is pinned to quietvoid/dovi_tool
 [`614c816b6446dcd1dbaf433403d499a6026fbb5a`, L2](https://github.com/quietvoid/dovi_tool/blob/614c816b6446dcd1dbaf433403d499a6026fbb5a/dolby_vision/src/rpu/extension_metadata/blocks/level2.rs)

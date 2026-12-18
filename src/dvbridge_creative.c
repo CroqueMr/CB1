@@ -415,7 +415,7 @@ static bool cm4_decode(struct dvbridge_cm4_coefficients *c,const struct dvbridge
         cb1_trim_decode(decoded,words);memcpy(c->sop,decoded,sizeof(c->sop));
         c->chroma_base=exp2(((double)raw->primary[3]-2048)/4096);
         c->saturation_gain=exp2(((double)raw->primary[4]-2048)/4096);
-        c->detail_mix=.30*((double)raw->primary[5]-2048)/2048;c->present=63;
+        c->detail_mix=cb1_trim_detail_mix(raw->primary[5]);c->present=63;
     }
     if(raw->present_fields&DVBRIDGE_CM4_MID_CONTRAST){
         if(raw->mid_contrast>4095)return false;
