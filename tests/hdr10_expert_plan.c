@@ -60,6 +60,43 @@ static void check_scene_clip(void)
     av_free(m);
 }
 
+static void check_mid_contrast_inputs(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2600,1800}};
+    m->num_ext_blocks=4;
+    for(unsigned route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        for(unsigned mid=0;mid<2;mid++){
+            AVDOVIDmData *a=av_dovi_get_ext(m,2);
+            *a=clip_anchor(48,2304);
+            a->l8.target_mid_contrast=mid?3072:2048;
+            a->dvbridge_original_bytes[10]=a->l8.target_mid_contrast>>4;
+            /* Change only one L3 component at a time, including a neutral control. */
+            for(int field=-1;field<3;field++){
+                const unsigned lo=field==0?2100:2048;
+                const unsigned hi=field==1?2080:2048;
+                const unsigned avg=field==2?2176:2048;
+                *av_dovi_get_ext(m,3)=(AVDOVIDmData){.level=3,.l3={lo,hi,avg},
+                    .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+                    .dvbridge_original_bytes={lo>>4,(lo&15)<<4|(hi>>8),hi,avg>>4,(avg&15)<<4}};
+                struct cb1_hdr10_expert_plan plan;
+                struct dvbridge_cm4_coefficients cm4;
+                assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
+                assert(plan.tone.function==&pl_tone_map_clip);
+                assert(plan.scene.max_pq==plan.creative.analysis[1]+256);
+                assert(!!(plan.creative.applied_levels&(1u<<3))==(mid && field>=0));
+                assert(!!(plan.creative.l8_coverage.applied&(1u<<7))==mid);
+                assert(!!(plan.creative.l8_coverage.preserved&(1u<<7))!=mid);
+            }
+        }
+    }
+    av_free(m);
+}
+
 static void l9_equivalent_primaries(void)
 {
     /* Indexed and signed xy forms of the nine mastering gamuts, including white. */
@@ -929,6 +966,7 @@ int main(void)
     player_led_preserves_l3_when_minimum_is_below_black();
     player_led_plan();
     check_scene_clip();
+    check_mid_contrast_inputs();
     player_led_clip_sign();
     l9_equivalent_primaries();
     player_led_effective_controls();

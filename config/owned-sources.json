@@ -80,7 +80,7 @@
   "src/cb1_hdr10plus_dovi.h": "33ef7c06d7bff741d44ad3ed6f1c640490bf10b5916686d747fd20f77410bef2",
   "src/cb1_cmv40.c": "3c84506190a31e347bf0bfe2d65ad612fa14ce1b210c82c63d77f3dc4561295d",
   "src/cb1_cmv40.h": "ee87416a618e68f8e25006690e60ed2921d2238a661a6e58d9de01c6c721acd1",
-  "src/cb1_hdr10_expert.c": "b6e1b7bdccbaa44a0b0cd41a8490059253f23ab970c177e7b3eaa5ff346264a0",
+  "src/cb1_hdr10_expert.c": "a05161c9bd8d8aa3de3c53c50ff37c3e69844d340cec796c0f82f4713594c2ea",
   "src/cb1_hdr10_expert.h": "f7af234a9fc0fcb4a0c187b84264893a4dc2d7fc6db2efb873256e7873878bb4",
   "src/cb1_sdr_expansion.h": "100550c314f519237ecb0339ac6d7a7e26e674e2a4fd79439c6c6558341d81ea",
   "src/cb1_sdr_expansion.c": "f65bc0d001f4ce7ddbadaf8395923eb93d92563d359f8eb4f46d807f7a188ed7",
