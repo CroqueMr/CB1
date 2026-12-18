@@ -745,6 +745,14 @@ static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
                 reference_read(gpu,image,W-8,H/2,1,1,sample[variant]);
                 if(hdr && route!=2)assert(dvbridge_render_hdr10_policy_resolve(renderer,output,true,true,10));
                 if(hdr)assert(dvbridge_render_policy_commit(renderer,&id,output));
+                if(i==1){
+                    // Reading the image need not complete the separate histogram dispatch.
+                    GLsync done=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+                    assert(done);
+                    GLenum status=glClientWaitSync(done,GL_SYNC_FLUSH_COMMANDS_BIT,5000000000ULL);
+                    glDeleteSync(done);
+                    assert(status==GL_ALREADY_SIGNALED || status==GL_CONDITION_SATISFIED);
+                }
             }
             float fallback;
             assert(dvbridge_renderer_studio_dynamic_peak(renderer,&scene[variant],&fallback,&average[variant]));

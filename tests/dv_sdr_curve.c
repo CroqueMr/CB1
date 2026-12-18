@@ -7,6 +7,30 @@ static void image_row(pl_gpu gpu, pl_tex target, float row[32])
     reference_read(gpu,target,0,0,8,1,row);
 }
 
+// Read the renderer's quantized output without a second framebuffer conversion.
+static void check_video_codes(const float *direct, const float *staged, unsigned bits, bool limited)
+{
+    const unsigned maximum=(1u<<bits)-1;
+    const unsigned black=limited ? 16u<<(bits-8) : 0;
+    const unsigned white=limited ? 235u<<(bits-8) : maximum;
+    for (unsigned c=0;c<3;c++) {
+        float low=0, high=0;
+        for (unsigned i=0;i<64;i++) {
+            const float a=direct[4*i+c]*maximum, b=staged[4*i+c]*maximum;
+            assert(isfinite(a) && isfinite(b));
+            // Only allow float representation error around the same integer code.
+            const float code=roundf(a);
+            assert(fabsf(a-code)<.001f && fabsf(b-code)<.001f);
+            assert(code>=black && code<=white);
+            if (i%8==0) low+=code;
+            if (i%8==7) high+=code;
+        }
+        // Dither can move individual pixels inward. Each column must still
+        // reproduce the exact endpoint when averaged over the eight rows.
+        assert(lroundf(low/8)==black && lroundf(high/8)==white);
+    }
+}
+
 int main(void)
 {
     struct reference_gpu gl = reference_gpu_create();
@@ -57,7 +81,9 @@ int main(void)
     for (unsigned i=1; i<8; ++i) {
         for (unsigned c=0;c<3;c++) {
             const float value=b[4*i+c];
-            assert(isfinite(value) && value>=0 && value<=1);
+            // The unquantized PQ round trip can overshoot white by two 16-bit steps.
+            const float upper=i==7 ? 1.0f+2.0f/65535.0f : 1.0f;
+            assert(isfinite(value) && value>=0 && value<=upper);
         }
     }
     ++id.picture;
@@ -67,6 +93,24 @@ int main(void)
     for (unsigned i=0; i<32; ++i)
         assert(i%4==3 || fabsf(resolved[i]-b[i])<.001f);
     assert(dvbridge_render_policy_commit(r,&id,output));
+
+    for (unsigned bits=8;bits<=12;bits+=2) {
+        for (int limited=0;limited<=1;limited++) {
+            float direct[8*8*4], staged[8*8*4];
+            ++id.picture;
+            assert(dvbridge_render_sdr_policy_direct_curve(r,&policy,&id,&frame,meta,bytes,
+                0,0,geometry,output,false,limited,bits,&curve));
+            reference_read(gpu,output,0,0,8,8,direct);
+            assert(dvbridge_render_policy_commit(r,&id,output));
+
+            ++id.picture;
+            assert(dvbridge_render_sdr_policy_rgb(r,&policy,&id,&frame,meta,bytes,0,0,geometry));
+            assert(dvbridge_render_sdr_policy_resolve_curve(r,output,false,limited,bits,&curve));
+            reference_read(gpu,output,0,0,8,8,staged);
+            check_video_codes(direct,staged,bits,limited);
+            assert(dvbridge_render_policy_commit(r,&id,output));
+        }
+    }
 
     struct dvbridge_curve_config wrong=curve;
     wrong.target_nits=100;
