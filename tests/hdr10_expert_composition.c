@@ -23,6 +23,129 @@ static double pq(double nits)
     double x=pow(nits/10000,2610.0/16384);
     return pow((3424.0/4096+(2413.0/128)*x)/(1+(2392.0/128)*x),2523.0/32);
 }
+
+static void check_neutral_ramp(pl_gpu gpu, const struct pl_frame *base,
+                               AVDOVIMetadata *m, size_t bytes, struct dvbridge_policy policy)
+{
+    /* The guard band keeps the chroma filter away from the neutral ramp. */
+    enum { RAMP = 877, START = 896, BLOCK = 32, W = START + 7*BLOCK, H = 8 };
+    static const uint16_t patches[][3] = {
+        {512,511,512}, {512,513,512}, {512,512,511}, {512,512,513},
+        /* 75% BT.2020 red, green and blue in narrow range. */
+        {237,418,848}, {509,270,203}, {103,848,485},
+    };
+    uint16_t y[W*H], uv[W*H/2];
+    for (unsigned i=0; i<W*H; ++i) {
+        const unsigned x = i%W;
+        unsigned luma = x < RAMP ? 64+x : 512, chroma = 512;
+        if (x >= START) {
+            const uint16_t *patch = patches[(x-START)/BLOCK];
+            luma = patch[0];
+            chroma = patch[1+(x%2)];
+        }
+        y[i] = luma << 6;
+        if (i<W*H/2)
+            uv[i] = chroma << 6;
+    }
+    struct pl_frame frame = *base;
+    frame.crop.x1 = W;
+    frame.planes[0].texture=pl_tex_create(gpu, pl_tex_params(.w=W,.h=H,
+        .format=base->planes[0].texture->params.format,.sampleable=true,.initial_data=y));
+    frame.planes[1].texture=pl_tex_create(gpu, pl_tex_params(.w=W/2,.h=H/2,
+        .format=base->planes[1].texture->params.format,.sampleable=true,.initial_data=uv));
+    const bool paired = !av_dovi_get_header(m)->disable_residual_flag;
+    struct pl_frame el = frame;
+    if (paired) {
+        for (unsigned i=0; i<W*H; ++i)
+            y[i] = 512 << 6;
+        el.planes[0].texture=pl_tex_create(gpu, pl_tex_params(.w=W,.h=H,
+            .format=base->planes[0].texture->params.format,.sampleable=true,.initial_data=y));
+        el.planes[1].texture=pl_tex_create(gpu, pl_tex_params(.w=W/2,.h=H/2,
+            .format=base->planes[1].texture->params.format,.sampleable=true,.initial_data=y));
+        assert(el.planes[0].texture && el.planes[1].texture);
+        frame.enhancement_layer = &el;
+    }
+    struct dvbridge_renderer *r = dvbridge_renderer_create(gpu);
+    assert(r && frame.planes[0].texture && frame.planes[1].texture);
+    policy.expert_output_limited=false;
+    const bool player_led = policy.mode == DVBRIDGE_MODE_PLAYER_LED;
+    pl_tex linear = NULL;
+    if (player_led) {
+        pl_fmt rgba = pl_find_fmt(gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE);
+        linear = pl_tex_create(gpu,pl_tex_params(.w=W,.h=H,.format=rgba,.sampleable=true,.renderable=true));
+        assert(linear);
+        assert(dvbridge_render_player_led(r,&policy,&frame,m,bytes,0,paired ? 0 : NAN,linear,NULL)==CB1_MASTER_READY);
+    }
+    for (unsigned bits=10; bits<=12; bits+=2) {
+        const bool packed = player_led || bits==12;
+        const struct dvbridge_identity id={7,bits,1};
+        const struct dvbridge_geometry g={W,H,0,0,W,H,W,H};
+        pl_fmt fmt = packed ? pl_find_fmt(gpu,PL_FMT_UNORM,4,8,8,PL_FMT_CAP_RENDERABLE) :
+            pl_find_fmt(gpu,PL_FMT_FLOAT,4,32,32,PL_FMT_CAP_RENDERABLE);
+        pl_tex dst=pl_tex_create(gpu, pl_tex_params(.w=W,.h=H,.format=fmt,.renderable=true));
+        assert(dst);
+        policy.expert_output_bits=bits;
+        if (player_led) {
+            assert(dvbridge_pack_player_led_422(r,&policy,linear,dst,bits,false));
+        } else {
+            assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,g));
+            if (bits==12)
+                assert(dvbridge_render_hdr10_policy_pack422(r,dst));
+            else
+                assert(dvbridge_render_hdr10_policy_resolve(r,dst,false,false,bits));
+        }
+        GLuint fbo=0;
+        pl_opengl_unwrap(gpu,dst,NULL,NULL,&fbo);
+        assert(fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        if (packed) {
+            uint8_t row[W*4];
+            glReadPixels(0,0,W,1,GL_RGBA,GL_UNSIGNED_BYTE,row);
+            for (unsigned x=0; x<RAMP; ++x)
+                assert(16*row[4*x] + (row[4*x+2]>>4) == 2048);
+            assert(row[1] < row[4*(RAMP-1)+1]);
+            for (unsigned band=0; band<4; ++band) {
+                unsigned x = START + band*BLOCK + BLOCK/2 + band/2;
+                int c = 16*row[4*x] + (row[4*x+2]>>4);
+                assert(band%2 ? c > 2048 : c < 2048);
+            }
+            for (unsigned i=0; i<3; ++i) {
+                unsigned x = START + (4+i)*BLOCK + BLOCK/2;
+                assert((row[4*x] > 128) == (i==2));
+                assert((row[4*x+4] > 128) == (i==0));
+            }
+        } else {
+            float row[W*4];
+            glReadPixels(0,0,W,1,GL_RGBA,GL_FLOAT,row);
+            for (unsigned x=0; x<RAMP; ++x)
+                assert(row[4*x]==row[4*x+1] && row[4*x]==row[4*x+2]);
+            assert(row[0] < row[4*(RAMP-1)]);
+            for (unsigned band=0; band<4; ++band) {
+                unsigned x = START + band*BLOCK + BLOCK/2;
+                float delta = row[4*x+(band<2 ? 2 : 0)] - row[4*x+1];
+                assert(band%2 ? delta > 0 : delta < 0);
+            }
+            for (unsigned i=0; i<3; ++i) {
+                const float *rgb = row + 4*(START + (4+i)*BLOCK + BLOCK/2);
+                assert(rgb[i] > rgb[(i+1)%3] && rgb[i] > rgb[(i+2)%3]);
+            }
+        }
+        assert(glGetError()==GL_NO_ERROR);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        if (!player_led)
+            assert(dvbridge_render_policy_commit(r,&id,dst));
+        pl_tex_destroy(gpu,&dst);
+    }
+    pl_tex_destroy(gpu,&linear);
+    dvbridge_renderer_destroy(r);
+    if (paired) {
+        pl_tex_destroy(gpu,&el.planes[1].texture);
+        pl_tex_destroy(gpu,&el.planes[0].texture);
+    }
+    pl_tex_destroy(gpu,&frame.planes[1].texture);
+    pl_tex_destroy(gpu,&frame.planes[0].texture);
+}
+
 static void limited_dolby_gray(pl_gpu gpu)
 {
     struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
@@ -60,6 +183,26 @@ static void limited_dolby_gray(pl_gpu gpu)
         .crop={0,0,8,8}};
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_output_bits=10};
+    const AVDOVIColorMetadata original = *c;
+    c->signal_bit_depth=12;
+    c->signal_full_range_flag=1;
+    check_neutral_ramp(gpu,&frame,m,bytes,policy);
+    const struct dvbridge_policy ll={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
+        .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
+    check_neutral_ramp(gpu,&frame,m,bytes,ll);
+    AVDOVIMetadata *paired = av_memdup(m,bytes);
+    assert(paired);
+    av_dovi_get_header(paired)->disable_residual_flag=0;
+    for (unsigned j=0; j<3; ++j) {
+        av_dovi_get_mapping(paired)->nlq[j].nlq_offset=512;
+        av_dovi_get_mapping(paired)->nlq[j].vdr_in_max=2048;
+        av_dovi_get_mapping(paired)->nlq[j].linear_deadzone_slope=4;
+    }
+    check_neutral_ramp(gpu,&frame,paired,bytes,policy);
+    check_neutral_ramp(gpu,&frame,paired,bytes,ll);
+    av_free(paired);
+    *c = original;
     for(unsigned variant=0;variant<4;variant++){
         const bool limited=variant&1;
         frame.repr.bits=(variant&2)?(struct pl_bit_encoding){0,10,0}:

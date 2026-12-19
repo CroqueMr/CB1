@@ -53,9 +53,45 @@ static void read_carrier(pl_gpu gpu, pl_tex carrier, uint8_t *bytes)
     pl_opengl_unwrap(gpu, carrier, NULL, NULL, &fbo);
     assert(fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
+    glReadPixels(0, 0, carrier->params.w, carrier->params.h, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
     assert(glGetError() == GL_NO_ERROR);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+/* Check all legal grey codes, including the two low bits of the packed
+ * transport. A one-code error must not disappear in a float tolerance. */
+static void check_neutral_codes(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                                struct dvbridge_policy policy, pl_fmt rgba8, unsigned bits)
+{
+    const unsigned span = 219u << (bits - 8), width = span + 2;
+    float pixels[3506 * 4], out[3506 * 4];
+    uint8_t bytes[3506 * 4];
+    for (unsigned i = 0; i < width; ++i) {
+        const double p = pow(fmin(1.0, (double)i / span), 32.0 / 2523);
+        const double v = fmax(0.0, (p - 3424.0/4096) / (2413.0/128 - 2392.0/128*p));
+        pixels[4*i] = pixels[4*i+1] = pixels[4*i+2] = pow(v, 16384.0/2610);
+        pixels[4*i+3] = 1;
+    }
+    policy.mode = DVBRIDGE_MODE_PLAYER_LED;
+    pl_tex source = reference_texture(gpu, width, 1, pixels);
+    pl_tex rgb = reference_texture(gpu, width, 1, NULL);
+    pl_tex packed = pl_tex_create(gpu, pl_tex_params(.w=width,.h=1,.format=rgba8,.renderable=true));
+    assert(source && rgb && packed);
+    assert(dvbridge_resolve_player_led_rgb10(renderer, &policy, source, rgb, false));
+    reference_read(gpu, rgb, 0, 0, width, 1, out);
+    assert(dvbridge_pack_player_led_422(renderer, &policy, source, packed, bits, false));
+    read_carrier(gpu, packed, bytes);
+    for (unsigned i = 0; i <= span; ++i) {
+        const uint8_t *p = bytes + 4*i;
+        const unsigned y = 16*p[1] + (p[2]&15), c = 16*p[0] + (p[2]>>4);
+        assert(y == 256 + (i << (12-bits)));
+        assert(c == 2048);
+        for (unsigned j = 0; j < 3; ++j)
+            assert(lround(out[4*i+j]*span) == i);
+    }
+    pl_tex_destroy(gpu, &packed);
+    pl_tex_destroy(gpu, &rgb);
+    pl_tex_destroy(gpu, &source);
 }
 
 static unsigned compare(const uint8_t *bytes, const unsigned codes[WIDTH * HEIGHT][2], bool flip)
@@ -147,6 +183,8 @@ int main(void)
     policy.tv.gamut = DVBRIDGE_GAMUT_BT2020;
     policy.tv.peak_nits = 10000;
     check_low_bits(renderer, gpu, policy, carrier);
+    check_neutral_codes(renderer, gpu, policy, rgba8, 10);
+    check_neutral_codes(renderer, gpu, policy, rgba8, 12);
     const GLint viewport[4] = {1, 2, 5, 7}, scissor[4] = {2, 3, 1, 1};
     GLint restored[4];
     GLboolean mask[4];
