@@ -2070,6 +2070,11 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         map_display_codes(&mapped,source,metadata);
     else
         mapped.dovi.cb1_native_bounds=true;
+    if (policy && policy->mode == DVBRIDGE_MODE_HDR10_EXPERT) {
+        /* Reconstructed FEL and decoder planes use different code origins. */
+        expert.source.dovi.cb1_canonical_rgb = dvbridge_dv_source_matches_output(metadata);
+        mapped.dovi.cb1_canonical_rgb = expert.source.dovi.cb1_canonical_rgb;
+    }
     unsigned margins[4]={0};
     float policy_area[4];
     if (policy) {
@@ -3173,6 +3178,7 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     if(!player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired) ||
        !reference_area(render.area,metadata,geometry,true))
         return CB1_MASTER_INVALID;
+    render.plan.source.dovi.cb1_canonical_rgb = dvbridge_dv_source_matches_output(metadata);
     const float *area=render.area;
     memcpy(render.dynamic_area,area,sizeof(render.dynamic_area));
     if(config)
