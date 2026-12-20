@@ -123,6 +123,7 @@ static pl_tex request_rgb(struct dvbridge_renderer *r)
     const struct dvbridge_dv_policy_output *out=dvbridge_render_dv_policy_output(r);assert(out);
     void *metadata=av_memdup(out->output_metadata,out->bytes);assert(metadata);
     unsigned before=final_draws;
+    assert(out->intermediate);
     bool native=out->intermediate->params.w!=3840 || out->intermediate->params.h!=2160;
     pl_tex rgb=dvbridge_render_dv_policy_rgb(r);assert(rgb);
     assert(rgb->params.w==3840 && rgb->params.h==2160);
@@ -132,27 +133,41 @@ static pl_tex request_rgb(struct dvbridge_renderer *r)
     av_free(metadata);return rgb;
 }
 
-static void compare_lazy_transport(struct dvbridge_renderer *r,pl_tex target,unsigned fbo,bool flip)
+static unsigned char *read_transport(unsigned fbo)
+{
+    unsigned char *pixels=malloc(3840u*2160u*4);assert(pixels);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(glGetError()==GL_NO_ERROR);
+    return pixels;
+}
+
+static void compare_transport(const unsigned char *first,unsigned fbo,const char *path)
 {
     const size_t bytes=3840u*2160u*4;
-    unsigned char *direct=malloc(bytes),*compat=malloc(bytes);assert(direct && compat);
-    glBindFramebuffer(GL_FRAMEBUFFER,fbo);glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,direct);
-    request_rgb(r);
-    assert(dvbridge_render_dv_policy_resolve(r,target,fbo,flip));
-    glBindFramebuffer(GL_FRAMEBUFFER,fbo);glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,compat);
+    unsigned char *second=read_transport(fbo);
     size_t differences=0;unsigned maximum=0;
     for(size_t i=0;i<bytes;i++){
-        unsigned delta=abs((int)direct[i]-(int)compat[i]);
+        unsigned delta=abs((int)first[i]-(int)second[i]);
         differences+=delta!=0;maximum=maximum>delta?maximum:delta;
     }
-    fprintf(stderr,"Lazy RGB transport: %zu differing bytes, max %u\n",differences,maximum);
+    fprintf(stderr,"%s: %zu differing bytes, max %u\n",path,differences,maximum);
     assert(!differences);
+    free(second);
+}
+
+static void compare_lazy_transport(struct dvbridge_renderer *r,pl_tex target,unsigned fbo,bool flip)
+{
+    unsigned char *direct=read_transport(fbo);
+    request_rgb(r);
+    assert(dvbridge_render_dv_policy_resolve(r,target,fbo,flip));
+    compare_transport(direct,fbo,"Lazy RGB transport");
+    free(direct);
     pl_tex rgb=dvbridge_render_dv_policy_rgb(r);
     pl_tex_clear(r->gpu,rgb,(float[4]){.125,.25,.5,1});
     assert(dvbridge_render_dv_policy_rgb(r)==rgb);
     float pixel[4];reference_read(r->gpu,rgb,17,19,1,1,pixel);
     assert(pixel[0]==.125f && pixel[1]==.25f && pixel[2]==.5f);
-    free(direct);free(compat);
 }
 
 static void check_rejected_target(struct dvbridge_renderer *r,const struct dvbridge_policy *policy,
@@ -335,7 +350,8 @@ int main(int argc,char **argv)
         fprintf(stderr,"Adaptive scratch allocations: %u\n",scratch_allocations);
         assert(scratch_allocations==2 && "Allocate each scratch buffer once at its required size");
         assert(!dvbridge_render_dv_policy_rgb(r));
-        assert(r->enhanced_rgb->params.w==(int)w && r->enhanced_rgb->params.h==(int)h);
+        if(!full2160)
+            assert(r->enhanced_rgb && r->enhanced_rgb->params.w==(int)w && r->enhanced_rgb->params.h==(int)h);
         if(getenv("CB1_TEST_RECOVERY")){
             assert(r->enhanced_linear && r->dv.fence);
             /* Retire completed analysis before deriving a source-bound record. */
@@ -349,23 +365,51 @@ int main(int argc,char **argv)
             goto cleanup;
         }
         finish(r);
-        assert(dvbridge_render_dv_policy_output(r)->intermediate->params.w==(int)w &&
+        const struct dvbridge_dv_policy_output *out=dvbridge_render_dv_policy_output(r);assert(out);
+        unsigned char *reference=NULL;
+        if(full2160){
+            /* A late overlay request materializes RGB even when native packing omitted it. */
+            assert(r->dv.prepacked && r->enhanced_skip_aux && !out->intermediate);
+            assert(!dvbridge_render_dv_policy_rgb(r));
+            assert(dvbridge_render_dv_policy_update_overlay(r,NULL,true));
+            assert(dvbridge_render_dv_policy_update_overlay(r,NULL,false));
+            assert(!r->dv.prepacked && out->intermediate);
+        }
+        assert(out->intermediate && out->intermediate->params.w==(int)w && out->intermediate->params.h==(int)h &&
             "Packed preparation must defer final enlargement until resolve");
         assert(!rgb_materializations);
         assert(!r->dv.packed_target && "Final transport is validated before writing");
         request_rgb(r);
         check_ceiling(r);
+        if(full2160){
+            assert(dvbridge_render_dv_policy_resolve(r,target,fbo,flip));
+            reference=read_transport(fbo);
+            /* A missed write on the direct path must not reuse the reference. */
+            glClearBufferfv(GL_COLOR,0,(float[4]){0,0,0,0});
+        }
         cancel_composition(r);
         assert(dvbridge_render_dv_policy_prepare_packed(r,&policy,&id,&source,metadata,bytes,
             0,0,geometry,target,flip,NULL)==DVBRIDGE_DV_PENDING);
-        finish(r);assert(dvbridge_render_dv_policy_resolve(r,target,fbo,flip));
-        if(getenv("CB1_TEST_CLONE") && r->fragment_quad && !geometry.x && !geometry.y){
-            fprintf(stderr,"Final scaler GPU passes: %u\n",scaler_passes);
-            assert(scaler_passes==2 && "Authored RGB needs only the two Lanczos passes, not a native copy");
+        finish(r);
+        if(full2160){
+            out=dvbridge_render_dv_policy_output(r);
+            assert(out && !out->intermediate && r->dv.prepacked && r->dv.enhanced_plan.status==CB1_DVE_READY);
+            assert(!r->dv.packed_target && !dvbridge_render_dv_policy_rgb(r));
         }
-        compare_lazy_transport(r,target,fbo,flip);
-        fprintf(stderr,"Adaptive final precision %d, anti-ringing %g\n",final_precision,final_antiringing);
-        assert(final_precision==32 && final_antiringing==0);
+        assert(dvbridge_render_dv_policy_resolve(r,target,fbo,flip));
+        if(full2160){
+            assert(!final_draws && !rgb_materializations);
+            compare_transport(reference,fbo,"Native Adaptive transport");
+            free(reference);
+        }else{
+            if(getenv("CB1_TEST_CLONE") && r->fragment_quad && !geometry.x && !geometry.y){
+                fprintf(stderr,"Final scaler GPU passes: %u\n",scaler_passes);
+                assert(scaler_passes==2 && "Authored RGB needs only the two Lanczos passes, not a native copy");
+            }
+            compare_lazy_transport(r,target,fbo,flip);
+            fprintf(stderr,"Adaptive final precision %d, anti-ringing %g\n",final_precision,final_antiringing);
+            assert(final_precision==32 && final_antiringing==0);
+        }
         check_rejected_target(r,&policy,&id,&source,metadata,bytes,geometry);
     }else if(!strcmp(name,"ai")){
         policy.mode=DVBRIDGE_MODE_ENHANCED_DV;policy.tv.peak_nits=2300;
