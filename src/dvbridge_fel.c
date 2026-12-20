@@ -687,6 +687,20 @@ fail:
     return false;
 }
 
+static bool reject_packed(struct dvbridge_fel *f, const AVPacket *packet,
+                          const char *reason, int error)
+{
+    f->failed = true;
+    av_log(f->decoder, AV_LOG_ERROR,
+           "FEL decode: packed rejection reason=%s pts=%lld error=%d "
+           "bl_max=%lld el_max=%lld pending=%u packets=%u frames=%u sync=%d uncertain=%d\n",
+           reason, (long long)packet->pts, error,
+           (long long)(f->base_order.seen ? f->base_order.maximum : AV_NOPTS_VALUE),
+           (long long)(f->enhancement_order.seen ? f->enhancement_order.maximum : AV_NOPTS_VALUE),
+           f->num_times, f->num_packets, f->num_frames, f->synchronizing, f->epoch_uncertain);
+    return false;
+}
+
 bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
 {
     int64_t base_identity;
@@ -694,30 +708,31 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
         packet->size <= 0 || packet->pts == AV_NOPTS_VALUE)
         return false;
     const int64_t previous_base_maximum = f->base_order.maximum;
-    if (!picture_identity(&f->base_order, packet, &base_identity) ||
-        !remember_base(f, base_identity, packet->pts, true))
-        goto fail;
+    if (!picture_identity(&f->base_order, packet, &base_identity))
+        return reject_packed(f, packet, "bl-identity", 0);
+    if (!remember_base(f, base_identity, packet->pts, true))
+        return reject_packed(f, packet, "bl-map", 0);
     if (f->packed_identity_lost)
         return true;
     const bool mel = f->synchronizing &&
         dvbridge_packet_no_residual(&f->mel_parser, f->split->par_in, packet);
     AVPacket *copy = av_packet_clone(packet);
     if (!copy)
-        goto fail;
+        return reject_packed(f, packet, "clone", AVERROR(ENOMEM));
     int result = av_bsf_send_packet(f->split, copy);
     av_packet_free(&copy);
     if (result < 0)
-        goto fail;
+        return reject_packed(f, packet, "split-send", result);
     bool received_enhancement = false;
     while (true) {
         copy = av_packet_alloc();
         if (!copy)
-            goto fail;
+            return reject_packed(f, packet, "alloc", AVERROR(ENOMEM));
         result = av_bsf_receive_packet(f->split, copy);
         if (result < 0) {
             av_packet_free(&copy);
             if (result != AVERROR(EAGAIN))
-                goto fail;
+                return reject_packed(f, packet, "split-receive", result);
             if (!received_enhancement) {
                 f->epoch_uncertain = true;
                 f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
@@ -728,19 +743,20 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
                     av_log(f->decoder, AV_LOG_ERROR,
                            "FEL decode: no usable enhancement anchor after %u preroll packets (EL received: %s)\n",
                            f->preroll_packets, f->enhancement_order.seen ? "yes" : "no");
-                    goto fail;
+                    f->failed = true;
+                    return false;
                 }
             }
             return true;
         }
         if (received_enhancement) {
             av_packet_free(&copy);
-            goto fail;
+            return reject_packed(f, packet, "duplicate-el", 0);
         }
         if ((f->num_packets >= QUEUE_MAX || (size_t)copy->size > PACKET_BYTES_MAX - f->packet_bytes) &&
             !pump(f)) {
             av_packet_free(&copy);
-            goto fail;
+            return reject_packed(f, packet, "pump", 0);
         }
         if (f->packed_identity_lost) {
             av_packet_free(&copy);
@@ -750,14 +766,14 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
         if (f->num_packets >= QUEUE_MAX || copy->size <= 0 ||
             (size_t)copy->size > PACKET_BYTES_MAX - f->packet_bytes) {
             av_packet_free(&copy);
-            goto fail;
+            return reject_packed(f, packet, "el-queue", 0);
         }
         if (!picture_identity(&f->enhancement_order, copy, &f->packets[f->num_packets].order)) {
             av_packet_free(&copy);
             // An unanchored MEL picture has no residual to reconstruct. Do
             // not certify an EL identity from this failure or skip a FEL AU.
             if (!f->synchronizing || !mel)
-                goto fail;
+                return reject_packed(f, packet, "el-identity", 0);
             f->epoch_uncertain = true;
             f->base_order.prefix_proven = f->enhancement_order.prefix_proven = false;
             continue;
@@ -841,9 +857,6 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
         f->packet_bytes += copy->size;
         f->packets[f->num_packets++].packet = copy;
     }
-fail:
-    f->failed = true;
-    return false;
 }
 
 bool dvbridge_fel_drain(struct dvbridge_fel *f, const char **reason)
