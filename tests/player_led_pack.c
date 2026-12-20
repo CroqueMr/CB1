@@ -215,6 +215,27 @@ int main(void)
     read_carrier(gpu, carrier, bytes);
     reference_codes(pixels, bt2020, 10000, 12, codes);
     assert(compare(bytes, codes, false) == 3);
+    /* An explicit BT.2020 display and the built-in BT.2020 basis are identical. */
+    struct dvbridge_policy exact = policy;
+    exact.mode = DVBRIDGE_MODE_PLAYER_LED;
+    exact.lldv_edid_version = 2;
+    exact.lldv_edid_generation = 1;
+    const double bt2020_xy[] = {.708,.292,.170,.797,.131,.046};
+    memcpy(exact.lldv_primaries, bt2020_xy, sizeof(bt2020_xy));
+    pl_tex rgb_target = reference_texture(gpu, WIDTH, HEIGHT, NULL);
+    float resolved[SIZE];
+    assert(dvbridge_resolve_player_led_rgb10(renderer, &exact, source, rgb_target, false));
+    reference_read(gpu, rgb_target, 0, 0, WIDTH, HEIGHT, resolved);
+    for (int i = 0; i < SIZE; ++i)
+        if (i % 4 != 3 && pixels[i] == 0)
+            assert(lroundf(resolved[i] * 1023) == 0);
+    pl_tex_destroy(gpu, &rgb_target);
+    for (unsigned bits = 10; bits <= 12; bits += 2) {
+        uint8_t reported[SIZE];
+        assert(dvbridge_pack_player_led_422(renderer, &exact, source, carrier, bits, false));
+        read_carrier(gpu, carrier, reported);
+        assert(!memcmp(reported, bits == 10 ? baseline : bytes, SIZE));
+    }
     bool rounded_not_truncated = false;
     for (int i = 0; i < WIDTH * HEIGHT; i++)
         for (int c = 0; c < 2; c++)

@@ -482,6 +482,12 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     const bool convert=working && !pl_raw_primaries_equal(working,authored);
     if(convert && !player_led_convert(sh,working,authored,"player_led_to_trim"))
         return false;
+    const bool weight=c->player_led && c->chroma_base!=1;
+    float to_display[3][3];
+    if(weight && convert){
+        const pl_matrix3x3 m=pl_get_color_mapping_matrix(authored,working,PL_INTENT_RELATIVE_COLORIMETRIC);
+        for(int i=0;i<3;i++)for(int j=0;j<3;j++)to_display[j][i]=m.m[i][j];
+    }
     struct pl_shader_var vars[]={
         {.var=pl_var_vec4("cm4_sop"),.data=sop,.dynamic=true},
         {.var=pl_var_vec4("cm4_shape"),.data=shape,.dynamic=true},
@@ -496,10 +502,12 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
         {.var=pl_var_vec3("cm4_gains_b"),.data=gains+3,.dynamic=true},
         {.var=pl_var_vec3("cm4_turns_a"),.data=turns,.dynamic=true},
         {.var=pl_var_vec3("cm4_turns_b"),.data=turns+3,.dynamic=true},
-        {.var=pl_var_int("cm4_secondary_active"),.data=&secondary_active,.dynamic=true}};
+        {.var=pl_var_int("cm4_secondary_active"),.data=&secondary_active,.dynamic=true},
+        {.var=pl_var_mat3("cm4_to_display"),.data=to_display,.dynamic=true}};
     const struct pl_custom_shader trim={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .variables=vars,.num_variables=14,.description="Independent CB1 CM4 linear-nits controls",
-        .prelude=convert?"#define CB1_CROSS_GAMUT_TRIM\n":NULL,
+        .variables=vars,.num_variables=weight && convert?15:14,.description="Independent CB1 CM4 linear-nits controls",
+        .prelude=weight?(convert?"#define CB1_CROSS_GAMUT_TRIM\n#define CB1_L8_CW\n":"#define CB1_L8_CW\n"):
+                         (convert?"#define CB1_CROSS_GAMUT_TRIM\n":NULL),
         /* Relative ST.2084 evaluation retains small chromatic differences. */
         .header="#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 320)\n#define CB1_CM4_FMA fma\n#else\n#define CB1_CM4_FMA(a,b,c) ((a)*(b)+(c))\n#endif\n"
             "vec3 cb1_cm4_log1p(vec3 x){vec3 v=x*(vec3(1.0)-x*(vec3(0.5)-x*(vec3(1.0/3.0)-x*(vec3(0.25)-x*(vec3(0.2)-x*(vec3(1.0/6.0)-x*(vec3(1.0/7.0)-x/8.0)))))));"
@@ -516,14 +524,19 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "vec3 delta=g*cb1_cm4_expm1((2523.0/32.0)*cb1_cm4_log1p((vec3(u.g)-u)/(1.0-u.g)));"
             "q=vec3(g)+delta;return vec3(g+0.4*delta.r+0.2*delta.b,4.455*delta.r+0.396*delta.b,0.8056*delta.r-1.1628*delta.b);}\n"
             /* Apply the colour delta around the input, not a large neutral RGB sum. */
-            "vec3 cb1_cm4_rgb(vec3 rgb,vec2 change,vec3 n,vec3 q,vec3 w){"
+            "vec3 cb1_cm4_rgb(vec3 rgb,vec2 change,float di,vec3 n,vec3 q,vec3 w){"
             "vec3 d=vec3(dot(change,vec2(0.0975689,0.205226)),dot(change,vec2(-0.113876,0.133217)),dot(change,vec2(0.0326151,-0.676887)));"
-            "d+=vec3(dot(q,vec3(-4.849e-7,-6.7e-9,4.916e-7)),dot(q,vec3(2.0352e-6,-2.4116e-6,3.764e-7)),dot(q,vec3(1.033e-7,1.135e-7,-2.168e-7)));"
-            "d=clamp(d,vec3(1e-30)-q,vec3(1.0)-q);"
+            "vec3 base=rgb;\n"
+            "#ifdef CB1_L8_CW\n"
+            "if(cm4_shape.w!=0.0)\n"
+            "#endif\n"
+            "{base+=cm4_basis_residual*rgb;"
+            "d+=vec3(dot(q,vec3(-4.849e-7,-6.7e-9,4.916e-7)),dot(q,vec3(2.0352e-6,-2.4116e-6,3.764e-7)),dot(q,vec3(1.033e-7,1.135e-7,-2.168e-7)));}"
+            "d=clamp(d+vec3(di),vec3(1e-30)-q,vec3(1.0)-q);"
             "vec3 dw=-(vec3(1.0)-w)*cb1_cm4_expm1((32.0/2523.0)*cb1_cm4_log1p(d/q));"
             "float a=21.0/128.0,b=2392.0/128.0;"
             "vec3 delta=n*cb1_cm4_expm1((16384.0/2610.0)*(cb1_cm4_log1p(-dw/max(vec3(a)-w,vec3(1e-30)))-cb1_cm4_log1p(b*dw/(vec3(a)+b*w))));"
-            "return CB1_CM4_FMA(cm4_lms_rgb[2],vec3(delta.b),CB1_CM4_FMA(cm4_lms_rgb[1],vec3(delta.g),CB1_CM4_FMA(cm4_lms_rgb[0],vec3(delta.r),rgb+cm4_basis_residual*rgb)));}\n",
+            "return CB1_CM4_FMA(cm4_lms_rgb[2],vec3(delta.b),CB1_CM4_FMA(cm4_lms_rgb[1],vec3(delta.g),CB1_CM4_FMA(cm4_lms_rgb[0],vec3(delta.r),base)));}\n",
         .body="{vec3 rgb=color.rgb*203.0;float peak=cm4_sop.w;\n"
             "#ifdef CB1_CROSS_GAMUT_TRIM\n"
             /* Keep components outside the authored gamut across the grade. */
@@ -541,7 +554,26 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float v=peak*clamp(x+cm4_shape.y*x*t*t*(3.0-2.0*t),0.0,1.0);rgb=gray?vec3(v):rgb*(v/Y);}}}\n"
             "if(cm4_flags.w!=0.0 && max(rgb.r,max(rgb.g,rgb.b))-min(rgb.r,min(rgb.g,rgb.b))>1e-12){\n"
             "vec3 lms,q,u;vec3 ipt=cb1_cm4_ipt(rgb,lms,q,u);vec2 authored=ipt.yz;\n"
-            "if(length(ipt.yz)>=1e-7){float z=clamp(ipt.x/cb1_cm4_pq(vec3(peak)).x,0.0,1.0);"
+            "float radius=length(authored);if(radius>=1e-7){\n"
+            "#ifdef CB1_L8_CW\n"
+            /* Same pre-quantization L8 response as player_led_chroma. */
+            "float t=max(-0.125,cm4_shape.z*radius);"
+            "float sg=exp2(cm4_shape.w);"
+            "if(t>0.0){vec3 display=rgb,boosted=rgb;"
+            "if(sg>1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u);\n"
+            "#ifdef CB1_CROSS_GAMUT_TRIM\n"
+            "display=cm4_to_display*(rgb+residual);"
+            "boosted=cm4_to_display*(boosted+residual);\n"
+            "#endif\n"
+            "display=max(display,boosted);"
+            "float top=max(display.r,max(display.g,display.b));"
+            "vec2 v=cb1_cm4_pq(vec3(top,peak,peak)).xy;"
+            "float room=max(0.0,(v.y-v.x)/(4.0*v.x));"
+            "if(t>0.5*room)t=room*(1.0-room/(4.0*t));}"
+            "if(t!=0.0 || cm4_shape.w!=0.0){"
+            "rgb=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u);}\n"
+            "#else\n"
+            "float z=clamp(ipt.x/cb1_cm4_pq(vec3(peak)).x,0.0,1.0);"
             "float primary_log=log(2.0)*(cm4_shape.w+cm4_shape.z*(2.0*z-1.0));float g=0.0,turn=0.0;"
             "if(cm4_secondary_active!=0){float h=atan(ipt.z,ipt.y);\n"
             "float centres[6]=float[6](cm4_centres_a.x,cm4_centres_a.y,cm4_centres_a.z,cm4_centres_b.x,cm4_centres_b.y,cm4_centres_b.z);\n"
@@ -552,7 +584,9 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float gm=cb1_cm4_expm1(vec3(primary_log+g)).x,scale=gm+1.0;"
             "float sn=scale*sin(turn),half_sin=sin(turn*0.5),cc=CB1_CM4_FMA(scale,-2.0*half_sin*half_sin,gm);"
             "vec2 change=vec2(CB1_CM4_FMA(cc,authored.x,-sn*authored.y),CB1_CM4_FMA(cc,authored.y,sn*authored.x));\n"
-            "rgb=cb1_cm4_rgb(rgb,change,lms,q,u);}}\n"
+            "rgb=cb1_cm4_rgb(rgb,change,0.0,lms,q,u);\n"
+            "#endif\n"
+            "}}\n"
             "#ifdef CB1_CROSS_GAMUT_TRIM\n"
             "rgb+=residual;\n"
             "#endif\n"
@@ -2915,9 +2949,18 @@ struct player_led_render {
     bool masked, rendered, detail_applied;
 };
 
+/* An RGB to XYZ round trip can lift zero channels before PQ encoding. */
+static pl_matrix3x3 player_led_matrix(const struct pl_raw_primaries *from,
+                                     const struct pl_raw_primaries *to)
+{
+    return pl_raw_primaries_equal(from,to) ? pl_matrix3x3_identity :
+        pl_get_color_mapping_matrix(from,to,PL_INTENT_RELATIVE_COLORIMETRIC);
+}
+
 static bool player_led_convert(pl_shader shader,const struct pl_raw_primaries *from,
                                const struct pl_raw_primaries *to, const char *uniform)
 {
+    if(pl_raw_primaries_equal(from,to))return true;
     const pl_matrix3x3 m=pl_get_color_mapping_matrix(from,to,PL_INTENT_RELATIVE_COLORIMETRIC);
     float columns[3][3];
     for(int i=0;i<3;i++)for(int j=0;j<3;j++)columns[j][i]=m.m[i][j];
@@ -2936,9 +2979,8 @@ static bool player_led_gui(pl_shader shader, const struct player_led_render *r)
     const struct dvbridge_policy *policy = &r->plan.creative.policy;
     const struct pl_raw_primaries gamut = cb1_display_primaries(policy);
     const bool pq = r->gui->input_pq;
-    const pl_matrix3x3 matrix = pl_get_color_mapping_matrix(
-        pl_raw_primaries_get(pq ? PL_COLOR_PRIM_BT_2020 : PL_COLOR_PRIM_BT_709),
-        &gamut, PL_INTENT_RELATIVE_COLORIMETRIC);
+    const pl_matrix3x3 matrix = player_led_matrix(
+        pl_raw_primaries_get(pq ? PL_COLOR_PRIM_BT_2020 : PL_COLOR_PRIM_BT_709), &gamut);
     float columns[3][3];
     for (int row=0; row<3; row++)
         for (int column=0; column<3; column++)
@@ -3621,9 +3663,7 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
     const struct pl_raw_primaries prim = policy ? cb1_display_primaries(policy) :
         *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
     /* An exact identity keeps zero channels at zero before the PQ curve. */
-    pl_matrix3x3 matrix = !policy || (!policy->lldv_edid_version && policy->tv.gamut == DVBRIDGE_GAMUT_BT2020) ?
-        pl_matrix3x3_identity : pl_get_color_mapping_matrix(&prim,
-            pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020), PL_INTENT_RELATIVE_COLORIMETRIC);
+    const pl_matrix3x3 matrix = player_led_matrix(&prim, pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
     float columns[3][3];
     for (int row = 0; row < 3; row++)
         for (int col = 0; col < 3; col++)
@@ -3750,8 +3790,7 @@ bool dvbridge_resolve_player_led_rgb10(struct dvbridge_renderer *r,
         pl_dispatch_mark_cb1_stable_pq(r->player_led_dispatch, true);
     }
     const struct pl_raw_primaries primaries = cb1_display_primaries(policy);
-    const pl_matrix3x3 matrix = pl_get_color_mapping_matrix(&primaries,
-        pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020), PL_INTENT_RELATIVE_COLORIMETRIC);
+    const pl_matrix3x3 matrix = player_led_matrix(&primaries, pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
     float columns[3][3];
     for (int row = 0; row < 3; ++row)
         for (int col = 0; col < 3; ++col)

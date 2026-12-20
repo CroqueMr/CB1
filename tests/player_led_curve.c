@@ -2,6 +2,7 @@
 #include "reference_test.h"
 #include "hdr10_expert_fixture.h"
 #include "cb1_hdr10_expert.h"
+#include <libplacebo/shaders/sampling.h>
 
 static struct pl_frame source_frame(pl_gpu gpu,int w,int h,bool asymmetric)
 {
@@ -239,6 +240,171 @@ static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
         if(x%2)separated+=abs(got_c-((row[4*(x-1)]<<4)|(row[4*(x-1)+2]>>4)))>40;
     }
     assert(separated); // Swapping U/V now necessarily disagrees with the oracle.
+}
+
+/* BT.2020 reference values in nits, generated independently in binary64 from
+ * IPT (I = 20/50/80% of PQ(1000), P = .02/.10, T = 0). Columns are neutral,
+ * CW -1/16 and CW +1/16. The same radius must keep its direction across I. */
+static void check_l8_chroma_weight(pl_gpu gpu)
+{
+    static const double vectors[][3][3]={
+        {{1.254280107,0.8871755935,1.026195153}, {1.235855683,0.8742217725,1.011170402}, {1.272915928,0.9002744262,1.04139003}},
+        {{2.242440408,0.4221447253,1.097610066}, {2.080445973,0.3925348699,1.018964196}, {2.414201807,0.4532947622,1.180832477}},
+        {{28.31347518,23.09848302,25.076674}, {27.71376742,22.6153149,24.54931339}, {28.92472889,23.59076569,25.61407074}},
+        {{42.31185489,16.39184708,26.09193907}, {37.92254678,14.78150213,23.44322231}, {47.1535308,18.15246844,29.00354221}},
+        {{276.6517858,232.9708939,249.5457125}, {268.7961451,226.4521455,242.519844}, {284.7277849,239.6688995,256.7664223}},
+        {{393.8519196,176.6311911,258.0510534}, {339.7547923,153.8382944,223.5424602}, {456.2324633,202.5926846,297.6382558}},
+    };
+    enum { count=sizeof(vectors)/sizeof(vectors[0]) };
+    float pixels[count][4],out[count][4];
+    for(int i=0;i<count;i++){
+        for(int k=0;k<3;k++)pixels[i][k]=vectors[i][0][k]/203.;
+        pixels[i][3]=1;
+    }
+    pl_tex src=reference_texture(gpu,count,1,pixels[0]),dst=reference_texture(gpu,count,1,NULL);
+    pl_dispatch dp=pl_dispatch_create(NULL,gpu);
+    assert(dp);
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    for(int route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        for(int n=0;n<3;n++){
+            struct cb1_hdr10_expert_plan plan;
+            struct dvbridge_cm4_coefficients coeff;
+            *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,(unsigned[]){2048,1792,2304}[n],2048);
+            assert(cb1_player_led_prepare(&plan,&coeff,&policy,m,bytes,false));
+            pl_shader sh=pl_dispatch_begin(dp);
+            assert(pl_shader_sample_nearest(sh,pl_sample_src(.tex=src)));
+            assert(dvbridge_creative_cm4_shader(sh,&coeff));
+            assert(pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=dst)));
+            reference_read(gpu,dst,0,0,count,1,out[0]);
+            for(int i=0;i<count;i++){
+                double cpu[3];
+                assert(dvbridge_creative_cm4_apply(&coeff,vectors[i][0],cpu));
+                for(int k=0;k<3;k++){
+                    double want=vectors[i][n][k];
+                    assert(fabs(cpu[k]/want-1)<.0001);
+                    assert(fabs(203.*out[i][k]/want-1)<.0001);
+                }
+            }
+        }
+    }
+    av_free(m);
+    pl_dispatch_destroy(&dp);
+    pl_tex_destroy(gpu,&src);
+    pl_tex_destroy(gpu,&dst);
+}
+
+/* A channel on the gamut boundary must not switch off the other two.
+ * Check the same display clamp as cb1_hdr10_expert_trim on six RGB/CMY ramps. */
+static void check_l8_chroma_ramps(pl_gpu gpu)
+{
+    enum { steps=72, width=6*steps };
+    const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={2600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    const double peak=policy.tv.peak_nits;
+    float pixels[width][4],out[width][4];
+    for(int i=0;i<width;i++){
+        const double nits=peak*pow(.0001/peak,1.-(i%steps)/(steps-1.));
+        for(int k=0;k<3;k++)pixels[i][k]=((1+i/steps)&(1<<k))?nits/203:0;
+        pixels[i][3]=1;
+    }
+    pl_tex src=reference_texture(gpu,width,1,pixels[0]),dst=reference_texture(gpu,width,1,NULL);
+    pl_dispatch dp=pl_dispatch_create(NULL,gpu);
+    assert(dp);
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    av_dovi_get_ext(m,0)->l1.max_pq=3849;
+    for(int n=0;n<3;n++){
+        const unsigned cw=n?4095:0,sg=n==2?4095:2048;
+        *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,cw,sg);
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients c;
+        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        assert(c.player_led && c.chroma_base!=1 && (c.saturation_gain>1)==(n==2));
+        pl_shader sh=pl_dispatch_begin(dp);
+        assert(pl_shader_sample_nearest(sh,pl_sample_src(.tex=src)));
+        assert(dvbridge_creative_cm4_shader(sh,&c));
+        assert(pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=dst)));
+        reference_read(gpu,dst,0,0,width,1,out[0]);
+        double last=0;
+        for(int i=0;i<width;i++){
+            double x[3],cpu[3],y=0;
+            for(int k=0;k<3;k++)x[k]=203.*pixels[i][k];
+            assert(dvbridge_creative_cm4_apply(&c,x,cpu));
+            for(int k=0;k<3;k++){
+                const double v=203.*out[i][k];
+                assert(isfinite(v));
+                y+=c.luma[k]*fmax(0,fmin(v,peak));
+                const double a=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,fmax(0,fmin(v,peak)));
+                const double b=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,fmax(0,fmin(cpu[k],peak)));
+                assert(fabs(a-b)*3504<1);
+            }
+            if(i%steps)assert(y>=last);
+            last=y;
+        }
+    }
+    av_free(m);
+    pl_dispatch_destroy(&dp);
+    pl_tex_destroy(gpu,&src);
+    pl_tex_destroy(gpu,&dst);
+}
+
+/* Opposite trims cancel at the PQ midpoint, including after final quantization. */
+static void check_l8_colour_midpoint(pl_gpu gpu,struct dvbridge_renderer *r,
+    const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,
+    pl_tex output,pl_tex carrier)
+{
+    struct pl_frame source=source_frame(gpu,8,8,true);
+    struct dvbridge_policy policy=*base;
+    policy.tv.peak_nits=774.868977983048; /* PQ 2965, halfway between 2851 and 3079. */
+    AVDOVIMetadata *m=av_memdup(meta,bytes);
+    assert(m);
+    m->num_ext_blocks=3;
+    uint8_t packed[3][2][32];
+    for(unsigned field=0;field<2;field++){
+        for(unsigned pass=0;pass<3;pass++){
+            const unsigned lo=pass==0?2048:pass==1?3072:1024;
+            const unsigned hi=pass==0?2048:3072;
+            *av_dovi_get_ext(m,1)=player_led_colour_anchor(28,field?2048:lo,field?lo:2048);
+            *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,field?2048:hi,field?hi:2048);
+            struct dvbridge_creative_plan applied;
+            assert(dvbridge_render_player_led(r,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+            assert(applied.cm4_weight==.5);
+            float rgb[32];
+            reference_read(gpu,output,0,0,8,1,rgb);
+            for(unsigned depth=0;depth<2;depth++){
+                const unsigned bits=10+2*depth;
+                assert(dvbridge_pack_player_led_422(r,&policy,output,carrier,bits,false));
+                read_pack(gpu,carrier,packed[pass][depth]);
+                check_pack_oracle(rgb,packed[pass][depth],bits,&policy);
+            }
+        }
+        for(unsigned depth=0;depth<2;depth++){
+            assert(memcmp(packed[0][depth],packed[1][depth],32));
+            assert(!memcmp(packed[0][depth],packed[2][depth],32));
+        }
+    }
+    /* The only HDR trim is authored for BT.2020. Keep it when the target
+     * is P3 and account for the display peak in the display basis. */
+    policy=(struct dvbridge_policy){.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+    m->num_ext_blocks=2;
+    for(int pass=0;pass<2;pass++){
+        *av_dovi_get_ext(m,1)=player_led_colour_anchor(49,pass?4095:2048,2304);
+        struct dvbridge_creative_plan applied;
+        assert(dvbridge_render_player_led(r,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+        assert(applied.cm4_lower.target.display_index==49 && applied.l8_coverage.applied==(pass?24:16));
+        assert(dvbridge_pack_player_led_422(r,&policy,output,carrier,12,false));
+        read_pack(gpu,carrier,packed[pass][0]);
+    }
+    assert(memcmp(packed[0][0],packed[1][0],32));
+    av_free(m);
+    free_source(gpu,source);
 }
 
 static void check_asymmetric(pl_gpu gpu,struct dvbridge_renderer *r,const struct dvbridge_policy *policy,
@@ -1443,6 +1609,9 @@ int main(int argc,char **argv)
     const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
+    check_l8_chroma_weight(gpu);
+    check_l8_chroma_ramps(gpu);
+    check_l8_colour_midpoint(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_detail_position(renderer,gpu,&policy,false);
     check_detail_position(renderer,gpu,&policy,true);
     check_dynamic_samples(gpu,renderer,&policy,meta,bytes);

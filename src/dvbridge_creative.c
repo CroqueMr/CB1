@@ -175,6 +175,17 @@ static bool cm4_same_controls(const struct dvbridge_cm4_controls *a,const struct
         !memcmp(a->hue,b->hue,sizeof(a->hue));
 }
 
+/* Different target IDs can describe the same HDR grade with distinct SDR vectors. */
+static bool cm4_same_hdr_controls(const struct dvbridge_cm4_controls *a,
+                                  const struct dvbridge_cm4_controls *b)
+{
+    return !memcmp(a->primary,b->primary,sizeof(a->primary)) &&
+        ((a->present_fields&DVBRIDGE_CM4_MID_CONTRAST)?a->mid_contrast:2048)==
+        ((b->present_fields&DVBRIDGE_CM4_MID_CONTRAST)?b->mid_contrast:2048) &&
+        ((a->present_fields&DVBRIDGE_CM4_CLIP_TRIM)?a->clip_trim:2048)==
+        ((b->present_fields&DVBRIDGE_CM4_CLIP_TRIM)?b->clip_trim:2048);
+}
+
 static const struct pl_raw_primaries *l9_primaries(unsigned index)
 {
     static const enum pl_color_primaries prim[]={
@@ -330,7 +341,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
                 const struct dvbridge_cm4_anchor *b=&eligible[j];
                 if(i==j || ranks[i]!=ranks[j] || a->target.max_pq!=b->target.max_pq)continue;
                 if(!cm4_same_target(&a->target,&b->target) ||
-                   !cm4_same_controls(&a->controls,&b->controls)){
+                   !cm4_same_hdr_controls(&a->controls,&b->controls)){
                     ambiguous=true;
                     break;
                 }
@@ -356,6 +367,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     /* Interpolate creative controls from the home reference. Its transfer
      * and primaries never replace the PQ display or an authored HDR grade. */
     if(reference.present && !p->cm4_lower.present &&
+       (!p->cm4_upper.present || reference.target.max_pq<p->cm4_upper.target.max_pq) &&
        (p->cm4_upper.present || ((player_led || !unknown) && !rejected_gamut)))
         p->cm4_lower=reference;
     bool unknown_blocks_selection=unknown && (p->policy.mode!=DVBRIDGE_MODE_HDR10_EXPERT ||
@@ -444,6 +456,17 @@ static bool cm4_hdr_target(const struct dvbridge_cm4_target *target,
         (target->transfer==PL_COLOR_TRC_UNKNOWN || target->transfer==PL_COLOR_TRC_PQ);
 }
 
+/* The trim is signed around 2048. Blend in that domain so opposite
+ * adjustments cancel before converting the result to a gain. */
+static double cm4_colour_gain(const struct dvbridge_cm4_anchor *a,
+                              const struct dvbridge_cm4_anchor *b,unsigned field,double w)
+{
+    const double lo=(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)?a->controls.primary[field]:2048;
+    const double hi=b->present && (b->controls.present_fields&DVBRIDGE_CM4_PRIMARY)?
+        b->controls.primary[field]:2048;
+    return exp2((lo+(hi-lo)*w-2048)/4096);
+}
+
 bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     const struct dvbridge_creative_plan *p)
 {
@@ -477,9 +500,16 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     }
 #define BLEND(field) c.field+=(d.field-c.field)*w
     for(int i=0;i<3;i++)BLEND(sop[i]);
-    BLEND(chroma_base);BLEND(saturation_gain);BLEND(mid_exponent);BLEND(mid_bias);BLEND(clip_strength);BLEND(detail_mix);
+    if(p->player_led && w>0){
+        c.chroma_base=cm4_colour_gain(a,&p->cm4_upper,3,w);
+        c.saturation_gain=cm4_colour_gain(a,&p->cm4_upper,4,w);
+    }else{
+        BLEND(chroma_base);BLEND(saturation_gain);
+    }
+    BLEND(mid_exponent);BLEND(mid_bias);BLEND(clip_strength);BLEND(detail_mix);
     for(int i=0;i<6;i++){BLEND(secondary_gain[i]);BLEND(secondary_rotation[i]);}
 #undef BLEND
+    c.player_led=p->player_led;
     c.one_anchor=c.present^d.present;c.present|=d.present;c.peak_nits=p->policy.tv.peak_nits;
     pl_matrix3x3 forward=pl_ipt_rgb2lms(prim),inverse=pl_ipt_lms2rgb(prim),xyz=pl_get_rgb2xyz_matrix(prim);
     double sum=(double)xyz.m[1][0]+xyz.m[1][1]+xyz.m[1][2];
@@ -503,6 +533,44 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     }
     *out=c;return true;
 }
+/* L8 Chroma Weight acts on the chromatic radius. The signed trim
+ * changes intensity and chroma together, independently of Saturation Gain. */
+static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
+                              const double ipt[3],double radius,double rgb[3])
+{
+    /* On a ray S/I = constant, d[I(1+4uS)]/dI vanishes at uS=-1/8.
+     * Beyond that point stronger negative trims would reverse the ramp. */
+    double t=fmax(-1./8,log2(c->chroma_base)*radius);
+    if(t>0){
+        /* Join the linear response tangentially to the remaining PQ headroom.
+         * A zero secondary channel must not cancel the whole trim. */
+        double hi=fmax(rgb[0],fmax(rgb[1],rgb[2]));
+        if(c->saturation_gain>1){
+            const double sg=c->saturation_gain;
+            double base[3];
+            cm4_from_ipt(c,(double[]){ipt[0],sg*ipt[1],sg*ipt[2]},base);
+            hi=fmax(hi,fmax(base[0],fmax(base[1],base[2])));
+        }
+        const double top=pq(fmax(0,hi));
+        const double room=fmax(0,(pq(c->peak_nits)-top)/(4*top));
+        if(t>room/2)t=room*(1-room/(4*t));
+    }
+    const double gain=c->saturation_gain*(1+3*t);
+    if(c->saturation_gain!=1){
+        cm4_from_ipt(c,(double[]){ipt[0]*(1+4*t),gain*ipt[1],gain*ipt[2]},rgb);
+    }else if(t!=0){
+        /* Add only the change in LMS. A rounded inverse at zero weight
+         * would introduce a visible code step on a dark channel at the peak. */
+        double lms[3],delta[3];
+        matrix_rgb(c->rgb_to_lms,rgb,lms);
+        matrix_rgb(cm4_ipt_inverse,(double[]){4*t*ipt[0],3*t*ipt[1],3*t*ipt[2]},delta);
+        for(int i=0;i<3;i++)
+            delta[i]=cm4_eotf(pq(fmax(0,lms[i]))/4095+delta[i])-lms[i];
+        matrix_rgb(c->lms_to_rgb,delta,delta);
+        for(int i=0;i<3;i++)rgb[i]+=delta[i];
+    }
+}
+
 bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *c,const double input[3],double out[3])
 {
     double rgb[3],y=0,peak=c->peak_nits;bool gray;
@@ -527,7 +595,10 @@ bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *c,const
     for(int i=0;i<6;i++)colour|=c->secondary_gain[i]!=1 || c->secondary_rotation[i]!=0;
     if(colour && fmax(fmax(rgb[0],rgb[1]),rgb[2])-fmin(fmin(rgb[0],rgb[1]),rgb[2])>1e-12){
         double ipt[3];cm4_to_ipt(c,rgb,ipt);
-        if(hypot(ipt[1],ipt[2])>=1e-7){
+        const double radius=hypot(ipt[1],ipt[2]);
+        if(radius>=1e-7 && c->player_led && c->chroma_base!=1){
+            player_led_chroma(c,ipt,radius,rgb);
+        }else if(radius>=1e-7){
             double z=bound(ipt[0]/(pq(peak)/4095));
             double gain=c->saturation_gain*pow(c->chroma_base,2*z-1);
             ipt[1]*=gain;ipt[2]*=gain;
@@ -825,6 +896,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     const AVDOVIDmData *l3=NULL,*l9=NULL,*lower=NULL,*upper=NULL;
     bool l3_conflict=false;
     const bool player_led=display_curve && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT;
+    p.player_led=player_led;
     const int target_code=player_led ? lround(p.target_pq) : -1;
     const AVDOVIDmData *exact=NULL;
     double low[5],high[5];bool spatial=false;

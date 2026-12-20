@@ -112,13 +112,16 @@ LLDV Reference – HDR10 Output reconstructs BL and matched applicable EL once,
 then maps resolved L1/L3 scene guidance through its explicit player-led PQ curve.
 Both player-led transports share one display curve. Resolved CM4 controls
 replace compatibility L2. The 100-nit home reference (L8 ID 1) supplies
-creative coefficients below the first compatible HDR trim. Its transfer,
+creative coefficients below the first compatible HDR trim only when
+that trim is above the home reference. Its transfer,
 primaries, secondary vectors and Tone Detail do not become HDR controls.
 With this reference present, CB1 interpolates decoded controls by PQ
 distance to the next eligible trim, or towards neutral at the mastering
 peak above the last trim. This is a CB1 interpolation model. The first
 V6 flash alternates Clip on this reference alone, without L3. A missing
 reference does not invent a neutral lower anchor for HDR-only grades.
+Distinct IDs for the same HDR target may differ in SDR-only vectors.
+Conflicting HDR adjustments still disqualify an ambiguous target.
 The [Dolby authoring guide](https://professionalsupport.dolby.com/s/article/Dolby-Vision-Content-Creation-Best-Practices-Guide?language=en_US)
 describes the home trim workflow, not an exact decoder formula.
 HDR Tone Detail is handled separately from the pointwise controls. Final BT.2020/PQ encoding and Kodi

@@ -53,6 +53,20 @@ static inline AVDOVIDmData player_led_l8(unsigned slope,unsigned offset)
     return block;
 }
 
+static inline AVDOVIDmData player_led_colour_anchor(unsigned id,unsigned cw,unsigned sg)
+{
+    AVDOVIDmData e=player_led_l8(2048,2048);
+    e.l8.target_display_index=e.dvbridge_original_bytes[0]=id;
+    e.l8.trim_chroma_weight=cw;
+    e.l8.trim_saturation_gain=sg;
+    e.l8.ms_weight=2048;
+    e.dvbridge_original_bytes[5]=cw>>8;
+    e.dvbridge_original_bytes[6]=cw;
+    e.dvbridge_original_bytes[7]=sg>>4;
+    e.dvbridge_original_bytes[8]=((sg&15)<<4)|8;
+    return e;
+}
+
 
 /* Analytic test oracle in absolute nits, independent of the GPU LUT grid. */
 static inline double quick_nits_reference(const struct pl_cb1_quick_tone *q, double nits)
