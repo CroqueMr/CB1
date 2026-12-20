@@ -51,10 +51,13 @@ transport_test(quad spatial master_reference --case spatial --implementation mas
 transport_test(quad paired master_reference --case paired --implementation master)
 foreach(path software quad)
   transport_test(${path} 1080 resolution_contract --case standard)
+  transport_test(${path} adaptive_2160 resolution_contract --case adaptive)
   transport_test(${path} gui_2160 resolution_contract --case standard)
   transport_test(${path} placed_fel resolution_contract --case standard)
 endforeach()
 set_property(TEST software_1080 quad_1080 APPEND PROPERTY ENVIRONMENT CB1_TEST_FULL1080=1)
+set_property(TEST software_adaptive_2160 quad_adaptive_2160 APPEND PROPERTY ENVIRONMENT CB1_TEST_FULL2160=1)
+set_property(TEST quad_adaptive_2160 APPEND PROPERTY ENVIRONMENT CB1_TEST_FLIP=1)
 set_property(TEST software_gui_2160 quad_gui_2160 APPEND PROPERTY ENVIRONMENT
   CB1_TEST_FULL2160=1 CB1_TEST_OVERLAY_PQ=1 CB1_TEST_PAIR_GUI=1 CB1_TEST_PAIR_SDR=1 CB1_TEST_GUI_EQUAL=1)
 set_property(TEST software_placed_fel quad_placed_fel APPEND PROPERTY ENVIRONMENT

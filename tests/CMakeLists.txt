@@ -220,6 +220,8 @@ foreach(mode adaptive ai)
   add_test(NAME resolution_${mode}_ceiling COMMAND "${CMAKE_COMMAND}" -E env
     CB1_TEST_CEILING=1 "$<TARGET_FILE:resolution_contract>" --case ${mode})
 endforeach()
+add_test(NAME resolution_adaptive_2160 COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_FULL2160=1 "$<TARGET_FILE:resolution_contract>" --case adaptive)
 add_test(NAME resolution_adaptive_flipped COMMAND "${CMAKE_COMMAND}" -E env
   CB1_TEST_CROPPED=1 CB1_TEST_FLIP=1 "$<TARGET_FILE:resolution_contract>" --case adaptive)
 add_test(NAME resolution_adaptive_recovery_retirement COMMAND "${CMAKE_COMMAND}" -E env
