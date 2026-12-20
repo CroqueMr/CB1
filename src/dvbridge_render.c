@@ -16,6 +16,7 @@
 #include "cb1_hdr10_ingress.h"
 #include "cb1_dv_enhanced.h"
 #include "cb1_transport_glsl.h"
+#include "cb1_l8_precision_glsl.h"
 #include "cb1_master_ipt.h"
 #include "cb1_master_ipt_shader.h"
 #include "cb1_composite_glsl.h"
@@ -40,6 +41,7 @@
 #endif
 #include <EGL/egl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -449,6 +451,47 @@ struct reference_hook {
 static bool player_led_convert(pl_shader shader,const struct pl_raw_primaries *from,
                                const struct pl_raw_primaries *to,const char *uniform);
 
+/* Local ST 2084 polynomials for the compensated L8 calculation. The 32
+ * forward intervals cover [2^-18, 2^14] nits, and the 16 inverse intervals
+ * divide PQ [0,1] uniformly. The coefficients do not depend on the display. */
+static double l8_pq(double nits)
+{
+    const double v=pow(nits/10000.,2610./16384);
+    return pow((107.+2413.*v)/(128.+2392.*v),2523./32);
+}
+
+static pthread_once_t l8_pq_once=PTHREAD_ONCE_INIT;
+static float l8_pq_table[48][16];
+
+static void l8_pq_init(void)
+{
+    for(int k=0;k<48;++k){
+        /* Newton interpolation at Chebyshev nodes on [-1/2,1/2]. */
+        double x[12],f[12],p[12]={0};
+        for(int i=0;i<12;++i){
+            x[i]=.5*cos((2*i+1)*M_PI/24.);
+            if(k<32){
+                f[i]=l8_pq(ldexp(x[i]+1.5,k-18));
+            }else{
+                const double v=pow((k-32+.5+x[i])/16.,32./2523);
+                f[i]=10000.*pow(fmax(0.,(128.*v-107.)/(2413.-2392.*v)),16384./2610);
+            }
+        }
+        for(int j=1;j<12;++j)
+            for(int i=11;i>=j;--i)f[i]=(f[i]-f[i-1])/(x[i]-x[i-j]);
+        for(int j=11;j>=0;--j){
+            for(int i=11;i>0;--i)p[i]=p[i-1]-x[j]*p[i];
+            p[0]=f[j]-x[j]*p[0];
+        }
+        /* Store the rounding error of the four leading coefficients. */
+        for(int i=0;i<4;i++){
+            l8_pq_table[k][2*i]=p[i];
+            l8_pq_table[k][2*i+1]=p[i]-l8_pq_table[k][2*i];
+        }
+        for(int i=4;i<12;i++)l8_pq_table[k][4+i]=p[i];
+    }
+}
+
 static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c,
     const struct pl_raw_primaries *working,const struct pl_raw_primaries *authored,
     bool colour_only)
@@ -456,7 +499,8 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     if(!sh || !c || !isfinite(c->peak_nits) || c->peak_nits<=0 || c->peak_nits>10000 ||
        !(c->chroma_base>0) || !(c->saturation_gain>0) || !(c->mid_exponent>0))return false;
     float sop[4]={c->sop[0],c->sop[1],c->sop[2],c->peak_nits};
-    float shape[4]={c->mid_exponent,c->clip_strength,log2(c->chroma_base),log2(c->saturation_gain)};
+    const double cw=log2(c->chroma_base);
+    float shape[4]={c->mid_exponent,c->clip_strength,cw,log2(c->saturation_gain)};
     int secondary_active=0;
     float luma[3],forward[9],inverse[9],residual[9],centres[6],gains[6],turns[6];
     float flags[4]={!colour_only && (c->sop[0]!=1 || c->sop[1]!=0 || c->sop[2]!=1),
@@ -482,7 +526,14 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     const bool convert=working && !pl_raw_primaries_equal(working,authored);
     if(convert && !player_led_convert(sh,working,authored,"player_led_to_trim"))
         return false;
-    const bool weight=c->player_led && c->chroma_base!=1;
+    /* Saturation alone can cancel a channel just as strongly as Chroma Weight. */
+    const bool weight=c->player_led && (c->chroma_base!=1 ||
+        (!secondary_active && c->saturation_gain!=1));
+    const double pq=weight?l8_pq(c->peak_nits):0;
+    const float pq_hi=pq,sg=c->saturation_gain;
+    float peak_pq[2]={pq_hi,pq-pq_hi};
+    float tail[3]={cw-shape[2],sg,c->saturation_gain-sg};
+    if(weight)pthread_once(&l8_pq_once,l8_pq_init);
     float to_display[3][3];
     if(weight && convert){
         const pl_matrix3x3 m=pl_get_color_mapping_matrix(authored,working,PL_INTENT_RELATIVE_COLORIMETRIC);
@@ -503,11 +554,17 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
         {.var=pl_var_vec3("cm4_turns_a"),.data=turns,.dynamic=true},
         {.var=pl_var_vec3("cm4_turns_b"),.data=turns+3,.dynamic=true},
         {.var=pl_var_int("cm4_secondary_active"),.data=&secondary_active,.dynamic=true},
+        {.var=pl_var_vec3("cm4_tail"),.data=tail,.dynamic=true},
+        {.var=pl_var_vec2("cm4_peak_pq"),.data=peak_pq,.dynamic=true},
+        {.var={.name="cm4_pq_table",.type=PL_VAR_FLOAT,.dim_v=4,.dim_m=1,
+            .dim_a=sizeof(l8_pq_table)/(4*sizeof(float))},.data=l8_pq_table},
         {.var=pl_var_mat3("cm4_to_display"),.data=to_display,.dynamic=true}};
+    char prelude[128];
+    snprintf(prelude,sizeof(prelude),"%s%s%s",convert?"#define CB1_CROSS_GAMUT_TRIM\n":"",
+        weight?"#define CB1_L8_CW\n":"",weight && c->saturation_gain==1?"#define CB1_L8_UNIT_SG\n":"");
     const struct pl_custom_shader trim={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .variables=vars,.num_variables=weight && convert?15:14,.description="Independent CB1 CM4 linear-nits controls",
-        .prelude=weight?(convert?"#define CB1_CROSS_GAMUT_TRIM\n#define CB1_L8_CW\n":"#define CB1_L8_CW\n"):
-                         (convert?"#define CB1_CROSS_GAMUT_TRIM\n":NULL),
+        .variables=vars,.num_variables=weight?(convert?18:17):14,.description="Independent CB1 CM4 linear-nits controls",
+        .prelude=prelude,
         /* Relative ST.2084 evaluation retains small chromatic differences. */
         .header="#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 320)\n#define CB1_CM4_FMA fma\n#else\n#define CB1_CM4_FMA(a,b,c) ((a)*(b)+(c))\n#endif\n"
             "vec3 cb1_cm4_log1p(vec3 x){vec3 v=x*(vec3(1.0)-x*(vec3(0.5)-x*(vec3(1.0/3.0)-x*(vec3(0.25)-x*(vec3(0.2)-x*(vec3(1.0/6.0)-x*(vec3(1.0/7.0)-x/8.0)))))));"
@@ -519,19 +576,24 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "vec3 cb1_cm4_pq_u(vec3 n){vec3 v=pow(max(n,0.0)/10000.0,vec3(2610.0/16384.0));"
             "return (21.0/128.0)*(vec3(1.0)-v)/CB1_CM4_FMA(vec3(2392.0/128.0),v,vec3(1.0));}\n"
             "vec3 cb1_cm4_pq(vec3 n){vec3 u=cb1_cm4_pq_u(n);return exp((2523.0/32.0)*cb1_cm4_log1p(-u));}\n"
+            CB1_L8_PRECISION_GLSL
             "vec3 cb1_cm4_ipt(vec3 rgb,out vec3 lms,out vec3 q,out vec3 u){lms=CB1_CM4_FMA(cm4_rgb_lms[2],vec3(rgb.b),CB1_CM4_FMA(cm4_rgb_lms[1],vec3(rgb.g),cm4_rgb_lms[0]*rgb.r));u=cb1_cm4_pq_u(lms);"
             "float g=exp((2523.0/32.0)*cb1_cm4_log1p(vec3(-u.g)).x);"
             "vec3 delta=g*cb1_cm4_expm1((2523.0/32.0)*cb1_cm4_log1p((vec3(u.g)-u)/(1.0-u.g)));"
             "q=vec3(g)+delta;return vec3(g+0.4*delta.r+0.2*delta.b,4.455*delta.r+0.396*delta.b,0.8056*delta.r-1.1628*delta.b);}\n"
             /* Apply the colour delta around the input, not a large neutral RGB sum. */
             "vec3 cb1_cm4_rgb(vec3 rgb,vec2 change,float di,vec3 n,vec3 q,vec3 w){"
-            "vec3 d=vec3(dot(change,vec2(0.0975689,0.205226)),dot(change,vec2(-0.113876,0.133217)),dot(change,vec2(0.0326151,-0.676887)));"
+            "vec3 d=vec3(dot(change,vec2(0.0975689,0.205226)),dot(change,vec2(-0.113876,0.133217)),dot(change,vec2(0.0326151,-0.676887)));\n"
+            /* Keep the small basis residual ordered across shader variants. */
+            "#if defined(CB1_L8_COMPENSATED) && !defined(CB1_L8_UNIT_SG)\n"
+            "precise vec3 base=rgb;\n"
+            "#else\n"
             "vec3 base=rgb;\n"
-            "#ifdef CB1_L8_CW\n"
-            "if(cm4_shape.w!=0.0)\n"
             "#endif\n"
+            "#ifndef CB1_L8_UNIT_SG\n"
             "{base+=cm4_basis_residual*rgb;"
-            "d+=vec3(dot(q,vec3(-4.849e-7,-6.7e-9,4.916e-7)),dot(q,vec3(2.0352e-6,-2.4116e-6,3.764e-7)),dot(q,vec3(1.033e-7,1.135e-7,-2.168e-7)));}"
+            "d+=vec3(dot(q,vec3(-4.849e-7,-6.7e-9,4.916e-7)),dot(q,vec3(2.0352e-6,-2.4116e-6,3.764e-7)),dot(q,vec3(1.033e-7,1.135e-7,-2.168e-7)));}\n"
+            "#endif\n"
             "d=clamp(d+vec3(di),vec3(1e-30)-q,vec3(1.0)-q);"
             "vec3 dw=-(vec3(1.0)-w)*cb1_cm4_expm1((32.0/2523.0)*cb1_cm4_log1p(d/q));"
             "float a=21.0/128.0,b=2392.0/128.0;"
@@ -557,8 +619,13 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float radius=length(authored);if(radius>=1e-7){\n"
             "#ifdef CB1_L8_CW\n"
             /* Same pre-quantization L8 response as player_led_chroma. */
-            "float t=max(-0.125,cm4_shape.z*radius);"
-            "float sg=exp2(cm4_shape.w);"
+            "float t=max(-0.125,cm4_shape.z*radius);\n"
+            "#ifdef CB1_L8_UNIT_SG\n"
+            "const float sg=1.0;\n"
+            "#else\n"
+            "float sg=cm4_tail.y;\n"
+            "#endif\n"
+            "float room=0.0;"
             "if(t>0.0){vec3 display=rgb,boosted=rgb;"
             "if(sg>1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u);\n"
             "#ifdef CB1_CROSS_GAMUT_TRIM\n"
@@ -567,11 +634,24 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "#endif\n"
             "display=max(display,boosted);"
             "float top=max(display.r,max(display.g,display.b));"
-            "vec2 v=cb1_cm4_pq(vec3(top,peak,peak)).xy;"
-            "float room=max(0.0,(v.y-v.x)/(4.0*v.x));"
+            "vec2 v=vec2(cb1_cm4_pq(vec3(top)).x,cm4_peak_pq.x);"
+            "room=top>=peak?0.0:max(0.0,(v.y-v.x)/(4.0*v.x));"
             "if(t>0.5*room)t=room*(1.0-room/(4.0*t));}"
             "if(t!=0.0 || cm4_shape.w!=0.0){"
-            "rgb=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u);}\n"
+            "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u);\n"
+            "#ifdef CB1_L8_COMPENSATED\n"
+            /* If cancellation costs over 13 mantissa bits, repeat the transform
+             * with compensated arithmetic. Never floor or bias the channel. */
+            "float mag=max(max(result.r,result.g),max(result.b,max(rgb.r,max(rgb.g,rgb.b))));"
+            "if(any(lessThan(abs(result),vec3(mag/8192.0)))){\n"
+            "#ifdef CB1_CROSS_GAMUT_TRIM\n"
+            "result=l8refine(color.rgb,rgb,residual,room);\n"
+            "#else\n"
+            "result=l8refine(color.rgb,rgb,vec3(0),room);\n"
+            "#endif\n"
+            "}\n"
+            "#endif\n"
+            "rgb=result;}\n"
             "#else\n"
             "float z=clamp(ipt.x/cb1_cm4_pq(vec3(peak)).x,0.0,1.0);"
             "float primary_log=log(2.0)*(cm4_shape.w+cm4_shape.z*(2.0*z-1.0));float g=0.0,turn=0.0;"
