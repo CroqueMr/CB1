@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "dvbridge_fel.h"
 #include <assert.h>
+#include <stdio.h>
 static int receives;
 static int terminal_mode, terminal_eof;
 static int receive_then_fail(AVCodecContext *ctx,AVFrame *frame)
@@ -31,6 +32,49 @@ int __wrap_av_parser_parse2(AVCodecParserContext *parser,AVCodecContext *context
     int result=__real_av_parser_parse2(parser,context,out,size,data,bytes,pts,dts,pos);
     if(parser==reordered_base){parser->output_picture_number=21;parser->key_frame=0;}
     return result;
+}
+
+static unsigned rejection_count;
+static char rejection[320];
+
+static void capture_rejection(void *ctx, int level, const char *fmt, va_list args)
+{
+    (void)ctx;
+    if (level == AV_LOG_ERROR && strstr(fmt, "FEL decode: packed")) {
+        ++rejection_count;
+        vsnprintf(rejection, sizeof(rejection), fmt, args);
+    }
+}
+
+static void packed_rejection(void)
+{
+    AVCodecParameters *parameters = avcodec_parameters_alloc();
+    assert(parameters);
+    parameters->codec_id = AV_CODEC_ID_HEVC;
+    parameters->codec_type = AVMEDIA_TYPE_VIDEO;
+    struct dvbridge_fel *fel = dvbridge_fel_create(parameters, (AVRational){1, 1000000});
+    avcodec_parameters_free(&parameters);
+    assert(fel);
+    AVPacket *packet = av_packet_alloc();
+    assert(packet && av_new_packet(packet, sizeof(synthetic_paired)) == 0);
+    memcpy(packet->data, synthetic_paired, sizeof(synthetic_paired));
+    packet->pts = packet->dts = 4004000;
+
+    /* Leave EL parameter sets but no picture. BL is still a valid IDR. */
+    const size_t slice = sizeof(synthetic_paired) - 9;
+    assert(packet->data[slice] == 40);
+    packet->data[slice] = 38 << 1;
+    av_log_set_callback(capture_rejection);
+    assert(!dvbridge_fel_submit(fel, packet) && dvbridge_fel_failed(fel));
+    assert(!dvbridge_fel_submit(fel, packet) && rejection_count == 1);
+    assert(strstr(rejection, "reason=el-identity") && strstr(rejection, "pts=4004000"));
+    dvbridge_fel_reset(fel);
+    packet->data[slice] = 40;
+    assert(dvbridge_fel_submit(fel, packet) && !dvbridge_fel_failed(fel));
+    assert(rejection_count == 1);
+    av_log_set_callback(av_log_default_callback);
+    av_packet_free(&packet);
+    dvbridge_fel_destroy(fel);
 }
 
 static void unanchored_mel(void)
@@ -108,6 +152,7 @@ static void unanchored_mel(void)
 
 int main(void)
 {
+    packed_rejection();
     unanchored_mel();
     /* Draining closes this input epoch: only a proved out-of-range EL suffix
      * may be retired. Never discard an internal hole or a future reference. */
