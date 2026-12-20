@@ -218,6 +218,30 @@ the weight of a lower HDR anchor already selected. An exact HDR
 match wins. The SDR transfer, secondary vectors and reference spatial detail
 are excluded from the HDR display curve.
 
+For player-led L8 Chroma Weight and Saturation Gain, blend the signed trim
+values before converting them to gains. Use
+`((1 - w) * (lo - 2048) + w * (hi - 2048)) / 4096` for each control.
+An implicit mastering endpoint contributes 2048. Equal and opposite trims
+therefore cancel at the PQ midpoint. Saturation Gain uses `exp2(v)` for the
+interpolated value `v`.
+
+For Chroma Weight `u`, measure `S = hypot(P, T)` in the trim's IPT basis
+after the player-led tone curve. Use `t = u * S`, scale I by `1 + 4t` and
+the two opponent components by `exp2(v) * (1 + 3t)`. The colour-dependent
+factors follow the second stage of equations 12–17 in the
+[public display management model](https://patents.google.com/patent/US20220164931A1/en).
+The player uses its own gamut selection, PQ curve and peak protection.
+The neutral axis bypasses these colour adjustments.
+
+For negative weights, limit `t` to at least `-1/8`, where intensity along
+a ray of constant S/I would start to reverse. For positive weights, let M
+be the highest display component, including any larger value from Saturation
+Gain alone. With `h = max(0, (PQ(peak) - PQ(M)) / (4 * PQ(M)))`, retain the
+linear adjustment up to `h/2` and use `h * (1 - h/(4t))` above it. This joins
+with unit slope and leaves zero headroom at the peak. The existing display
+clamp still acts on excursions outside the target gamut. The offline CM4
+reference keeps its original intensity-dependent exponent.
+
 The player reports an applied trim family only for non-neutral controls that
 reach the selected stages. Player-led L8 coverage records active controls after interpolation
 and clipping. A field that was present but neutral stays preserved. In particular, L2 Chroma Weight enters the saturation power term

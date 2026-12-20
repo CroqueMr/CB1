@@ -83,6 +83,7 @@ struct dvbridge_cm4_coefficients {
     double clip_strength, detail_mix, secondary_gain[6], secondary_rotation[6];
     double luma[3], hue_centres[6], rgb_to_lms[9], lms_to_rgb[9];
     uint32_t present, one_anchor;
+    bool player_led; /* Only LLDV applies the saturation-dependent colour trim. */
 };
 #define DVBRIDGE_L2_DETAIL_API 1
 enum dvbridge_detail_state {
@@ -113,6 +114,7 @@ struct dvbridge_creative_plan {
     size_t source_bytes;
     bool cm4, l1_present, l3_present, anchor_present, mastering_primaries_present;
     bool analysis_valid; /* Effective L1 is usable, including an all-zero scene. */
+    bool player_led; /* Display curve, distinct from offline CM4 and HDR10+ analysis. */
     struct dvbridge_cm4_anchor cm4_lower, cm4_upper;
     struct dvbridge_cm4_target cm4_output;
     enum dvbridge_cm4_target_status cm4_targets;
