@@ -172,8 +172,11 @@ and that gamut's luminance weights. Zero channels/luminance are guarded.
 Both player-led routes use libplacebo’s relative colorimetric gamut mapping to
 preserve separation of bright saturated patches. Compatible HDR L8 pointwise
 controls supersede L2. A matching HDR gamut takes priority. When no exact gamut matches,
-both transports can use the other wide gamut (P3-D65 or BT.2020) in its
-authored basis. A validated L10 can identify these primaries and PQ bounds
+both transports can use an anchor from the other wide gamut (P3-D65 or
+BT.2020). The anchor identifies the grade. Evaluate its colour controls and
+headroom on the full pixel in the display gamut. Clipping to a narrower
+grading gamut before applying the trim can reverse its chroma response.
+A validated L10 can identify the grading primaries and PQ bounds
 without declaring a transfer. Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
 maximum by the signed clip word in PQ12 before the tone LUT is generated.
 The bound stays above the effective scene average where possible and never
@@ -225,7 +228,7 @@ An implicit mastering endpoint contributes 2048. Equal and opposite trims
 therefore cancel at the PQ midpoint. Saturation Gain uses `exp2(v)` for the
 interpolated value `v`.
 
-For Chroma Weight `u`, measure `S = hypot(P, T)` in the trim's IPT basis
+For Chroma Weight `u`, measure `S = hypot(P, T)` in IPT using the display primaries
 after the player-led tone curve. Use `t = u * S`, scale I by `1 + 4t` and
 the two opponent components by `exp2(v) * (1 + 3t)`. The colour-dependent
 factors follow the second stage of equations 12–17 in the
