@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: MIT */
 #include "reference_test.h"
+#include "dvbridge_metadata.h"
 #include "hdr10_expert_fixture.h"
 #include "cb1_hdr10_expert.h"
 #include <libplacebo/shaders/sampling.h>
 
-static struct pl_frame source_frame(pl_gpu gpu,int w,int h,bool asymmetric)
+static struct pl_frame ramp_frame(pl_gpu gpu,int w,int h,unsigned cb,unsigned cr,const unsigned ramp[8])
 {
     struct pl_frame source={.num_planes=2,.crop={0,0,w,h}};
     source.color=pl_color_space_hdr10;
     source.repr=(struct pl_color_repr){.sys=PL_COLOR_SYSTEM_BT_2020_NC,.levels=PL_COLOR_LEVELS_FULL,
         .bits={.sample_depth=16,.color_depth=10,.bit_shift=6}};
-    const unsigned ramp[]={0,16,64,256,512,640,740,980};
     for(int p=0;p<2;p++){
         const int width=p?w/2:w,height=p?h/2:h,lanes=p?2:1;
         uint16_t *codes=malloc((size_t)width*height*lanes*sizeof(*codes));
         assert(codes);
         for(int i=0;i<width*height*lanes;i++)
-            codes[i]=(p?(asymmetric?(i%2?568:472):512):ramp[i%8])<<6;
+            codes[i]=(p?(i%2?cr:cb):ramp[i%8])<<6;
         const pl_fmt fmt=pl_find_fmt(gpu,PL_FMT_UNORM,lanes,16,16,PL_FMT_CAP_SAMPLEABLE);
         assert(fmt);
         source.planes[p]=(struct pl_plane){.components=lanes,.component_mapping={p,2},.shift_x=p?-.5f:0,
@@ -25,6 +25,12 @@ static struct pl_frame source_frame(pl_gpu gpu,int w,int h,bool asymmetric)
         free(codes);
     }
     return source;
+}
+
+static struct pl_frame source_frame(pl_gpu gpu,int w,int h,bool asymmetric)
+{
+    const unsigned ramp[]={0,16,64,256,512,640,740,980};
+    return ramp_frame(gpu,w,h,asymmetric?472:512,asymmetric?568:512,ramp);
 }
 
 static void free_source(pl_gpu gpu,struct pl_frame source)
@@ -202,6 +208,98 @@ static double wire_pq(double light, double peak)
 {
     const double x=pow(fmin(1,fmax(0,light))*peak/10000,2610.0/16384);
     return pow((3424.0/4096+(2413.0/128)*x)/(1+(2392.0/128)*x),2523.0/32);
+}
+
+static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
+                                struct dvbridge_policy policy,pl_tex output,pl_tex carrier)
+{
+    size_t bytes;
+    AVDOVIMetadata *meta=expert_fixture(&bytes,false);
+    meta->num_ext_blocks=1;
+    av_dovi_get_header(meta)->vdr_rpu_profile=1;
+    AVDOVIColorMetadata *c=av_dovi_get_color(meta);
+    c->signal_bit_depth=12;
+    c->signal_full_range_flag=1;
+    for(int i=0;i<9;i++){
+        c->ycc_to_rgb_matrix[i]=(AVRational){dvbridge_output_ycc[i],8192};
+        c->rgb_to_lms_matrix[i]=(AVRational){dvbridge_output_lms[i],16384};
+    }
+    for(int i=0;i<3;i++)c->ycc_to_rgb_offset[i]=(AVRational){1,i?2:16};
+    assert(dvbridge_dv_source_matches_output(meta));
+    /* Each pair inverted on at least one path before centering. */
+    const struct { double nits; unsigned y; } cases[]={
+        {.018,79},{.0549,94},{.0626,107},{.1437,92},{.1493,120},{.2636,120},{.2786,64},
+        {.3296,111},{.3446,146},{.3842,135},{.4318,64},{.4439,64},{.4609,111},{.4704,110},
+    };
+    for(size_t j=0;j<sizeof(cases)/sizeof(*cases);j++){
+        const unsigned y0=cases[j].y;
+        const unsigned ramp[]={64,64,64,64,y0,y0,y0+1,y0+1};
+        struct pl_frame src=ramp_frame(gpu,8,8,512,512,ramp);
+        src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+        policy.expert_black_nits=cases[j].nits;
+        for(int profile=0;profile<3;profile++){
+            ++policy.revision;
+            meta->num_ext_blocks=profile==2?2:1;
+            if(profile==2)*av_dovi_get_ext(meta,1)=player_led_colour_anchor(49,3072,2048);
+            const struct dvbridge_curve_config curve={.revision=policy.revision,.source_hdr=true,
+                .output_hdr10=true,.target_nits=1000,.sdr_white_nits=203,.black_nits=cases[j].nits,
+                .num_points=3,.points={{0,0},{200,80},{10000,1000}}};
+            assert(dvbridge_render_player_led_curve(renderer,&policy,&src,meta,bytes,1,NAN,output,
+                NULL,profile?&curve:NULL)==CB1_MASTER_READY);
+            float rgb[32];
+            reference_read(gpu,output,0,0,8,1,rgb);
+            for(unsigned i=0;i<8;i++){
+                assert(rgb[4*i]==rgb[0] && rgb[4*i+1]==rgb[0] && rgb[4*i+2]==rgb[0]);
+            }
+            for(unsigned bits=10;bits<=12;bits+=2){
+                uint8_t row[32];
+                assert(dvbridge_pack_player_led_422(renderer,&policy,output,carrier,bits,false));
+                read_pack(gpu,carrier,row);
+                const int step=1<<(12-bits);
+                const int y=lround((256+3504*wire_pq(cases[j].nits,1))/step)*step;
+                for(unsigned i=0;i<8;i++){
+                    const uint8_t *p=row+4*i;
+                    assert(((p[1]<<4)+(p[2]&15))==y);
+                    assert(((p[0]<<4)+(p[2]>>4))==2048 && p[3]==255);
+                }
+            }
+        }
+        free_source(gpu,src);
+    }
+    meta->num_ext_blocks=1;
+    const unsigned ramp[]={64,65,78,79,80,81,82,83};
+    struct pl_frame src=ramp_frame(gpu,8,8,512,512,ramp);
+    src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+    /* A profile created at zero must also respect a raised display black. */
+    ++policy.revision;
+    policy.expert_black_nits=.01005597078;
+    struct dvbridge_curve_config profile={.revision=policy.revision,.source_hdr=true,
+        .output_hdr10=true,.target_nits=1000,.sdr_white_nits=203,.num_points=3,
+        .points={{0,0},{200,80},{10000,1000}}};
+    assert(dvbridge_render_player_led_curve(renderer,&policy,&src,meta,bytes,1,NAN,output,
+        NULL,&profile)==CB1_MASTER_READY);
+    uint8_t packed[32];
+    assert(dvbridge_pack_player_led_422(renderer,&policy,output,carrier,12,false));
+    read_pack(gpu,carrier,packed);
+    assert(((packed[25]<<4)+(packed[26]&15))==331);
+    assert(((packed[29]<<4)+(packed[30]&15))==332);
+    free_source(gpu,src);
+
+    // One chroma step either side of neutral must still carry its hue.
+    src=ramp_frame(gpu,8,8,511,513,ramp);
+    src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+    ++policy.revision;
+    policy.expert_black_nits=.018;
+    assert(dvbridge_render_player_led(renderer,&policy,&src,meta,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    for(unsigned bits=10;bits<=12;bits+=2){
+        uint8_t row[32];
+        assert(dvbridge_pack_player_led_422(renderer,&policy,output,carrier,bits,false));
+        read_pack(gpu,carrier,row);
+        assert(((row[24]<<4)+(row[26]>>4))<2048);
+        assert(((row[28]<<4)+(row[30]>>4))>2048);
+    }
+    av_free(meta);
+    free_source(gpu,src);
 }
 
 static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
@@ -1753,6 +1851,7 @@ int main(int argc,char **argv)
     const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
+    check_neutral_floor(gpu,renderer,policy,output,carrier);
     check_l8_chroma_weight(gpu);
     check_l8_chroma_ramps(gpu);
     check_l8_precision(gpu,renderer,output,carrier);
@@ -1784,21 +1883,28 @@ int main(int argc,char **argv)
            adjusted.applied_levels==baseline.applied_levels);
     assert(fabsf(a[0]-b[0])<1.0e-6f && fabsf(b[0]-.00001f)<1.0e-6f);
     assert(memcmp(a,b,sizeof(a)));
+    // The synthetic LMS basis gives the two sub-floor samples different
+    // chromaticities. Check their packed luma below, not the order of red.
+    assert(fabsf(b[4]-.00001f)<1.0e-8f);
     for(unsigned i=0;i<8;i++){
         assert(fabsf(a[4*i]*b[4*i+1]-a[4*i+1]*b[4*i])<2.0e-6f);
         assert(fabsf(a[4*i]*b[4*i+2]-a[4*i+2]*b[4*i])<2.0e-6f);
-        assert(b[4*i]>=0 && b[4*i]<=1 && (i==0 || b[4*i]>=b[4*i-4]));
+        assert(b[4*i]>=0 && b[4*i]<=1 && (i<2 || b[4*i]>=b[4*i-4]));
     }
     for(unsigned depth=0;depth<2;depth++){
         assert(dvbridge_pack_player_led_422(renderer,&policy,output,carrier,10+2*depth,false));
         read_pack(gpu,carrier,pack_b[depth]);
         assert(memcmp(pack_a[depth],pack_b[depth],32));
+        unsigned previous=0;
         for(unsigned i=0;i<8;i++){
             const uint8_t *p=pack_b[depth]+4*i;
             unsigned y=(p[1]<<4)+(p[2]&15),c=(p[0]<<4)+(p[2]>>4);
             if(y<256 || y>3760 || abs((int)c-2048)>8 || p[3]!=255)
                 fprintf(stderr,"packed depth %u pixel %u: Y=%u C=%u alpha=%u\n",10+2*depth,i,y,c,p[3]);
             assert(y>=256 && y<=3760 && abs((int)c-2048)<=8 && p[3]==255);
+            assert(y>=previous);
+            if(i<2)assert(y==(depth?331:332) && c==2048);
+            previous=y;
             assert(depth || ((y|c)&3)==0);
         }
     }
