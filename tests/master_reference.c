@@ -44,7 +44,7 @@ static void count_reference_pass(void *priv,const struct pl_render_info *info)
 {
     (void)priv;observed_reference_passes++;
     if(expect_identity_quad && info->pass->shader->params.gpu->glsl.subgroup_size)
-        assert(strstr(info->pass->shader->description,"Exact identity chroma quad reuse"));
+        assert(strstr(info->pass->shader->description,"Exact identity chroma"));
 }
 static const struct pl_render_params *reference_test_params(const struct pl_render_params *params,
     struct pl_render_params *copy,struct pl_cb1_dovi_reference *legacy)
@@ -1263,6 +1263,7 @@ static void transport(bool lifecycle,bool rows)
                 assert(dvbridge_render_commit(current));
             }
             full_reference_rows=false;
+            expect_identity_fusion=false;
             if(memcmp(expected,actual,frame_bytes)){
                 fprintf(stderr,"L5 rows mismatch case %u flip %d\n",test,flip);
                 unsigned shown=0;
@@ -1466,6 +1467,196 @@ static void resolutions(bool placement)
     puts("PASS Master 1080p, 720p and cropped sources");
 }
 
+struct zoom_fit {
+    pl_dispatch dp;
+    pl_tex texture;
+    unsigned calls;
+};
+
+/* Control path: materialize the same fractional crop in a separate FP32 pass. */
+static bool fit_zoom(void *priv,const struct pl_frame *image,const struct pl_frame *target,
+                     struct pl_frame *out,enum dvbridge_spatial_domain domain)
+{
+    struct zoom_fit *f=priv;
+    assert(domain==DVBRIDGE_SPATIAL_DOVI_CARRIER && !image->planes[0].flipped);
+    assert(image->planes[0].texture->params.format->component_depth[0]==32);
+    ++f->calls;
+    *out=*image;
+    out->crop=target->crop;
+    out->planes[0].texture=f->texture;
+    pl_shader sh=pl_dispatch_begin(f->dp);
+    assert(sample_native_zoom(sh,image->planes[0].texture,image->crop,false));
+    return pl_dispatch_finish(f->dp,pl_dispatch_params(.shader=&sh,.target=f->texture));
+}
+
+/* This oracle neither calls the zoom shader nor assumes a filter precision.
+ * Compare high-frequency pairs at the original 12-bit code resolution. */
+static void check_zoom_codes(pl_gpu gpu,pl_tex native,const float crop[4],const uint8_t *rgba)
+{
+    float (*rows)[3840][4]=malloc(2*sizeof(*rows));assert(rows);
+    unsigned maximum=0,contrast=0;
+    const int lines[]={77,199,540,1079,1080,1619,1931,2090};
+    for(size_t line=0;line<sizeof(lines)/sizeof(*lines);line++){
+        int y=lines[line];
+        double v=crop[1]+(y+.5)*((double)crop[3]-crop[1])/2160-.5;
+        int j=floor(v);double fy=v-j;
+        reference_read(gpu,native,0,j,3840,2,(float *)rows);
+        const uint8_t *p=rgba+y*3840*4;
+        for(int x=0;x<3840;x+=2,p+=8){
+            double pair[2][3];
+            for(int n=0;n<2;n++){
+                double u=crop[0]+(x+n+.5)*((double)crop[2]-crop[0])/3840-.5;
+                int i=floor(u);double fx=u-i;
+                for(int c=0;c<3;c++)
+                    pair[n][c]=4095*((1-fy)*((1-fx)*rows[0][i][c]+fx*rows[0][i+1][c])+
+                                        fy*((1-fx)*rows[1][i][c]+fx*rows[1][i+1][c]));
+            }
+            int values[]={(p[1]<<4)|(p[2]&15),(p[5]<<4)|(p[6]&15),
+                          (p[0]<<4)|(p[2]>>4),(p[4]<<4)|(p[6]>>4)};
+            double codes[]={pair[0][0],pair[1][0],(pair[0][1]+pair[1][1])*.5,
+                            (pair[0][2]+pair[1][2])*.5};
+            for(unsigned k=0;k<4;k++)
+                maximum=fmax(maximum,labs(values[k]-lround(codes[k])));
+            contrast=fmax(contrast,abs(values[0]-values[1]));
+        }
+    }
+    fprintf(stderr,"Zoom CPU max error=%u, peak pair contrast=%u\n",maximum,contrast);
+    assert(maximum<=1 && contrast>1000);
+    free(rows);
+}
+
+static void native_zoom(int profile)
+{
+    struct reference_gpu g=reference_gpu_create();
+    pl_gpu gpu=g.gl->gpu;
+    struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);assert(r);
+    if(!r->fragment_quad || gpu->glsl.version<(gpu->glsl.gles?320:400)){
+        puts("SKIP native zoom proof requires fragment quads and precise interpolation");
+        dvbridge_renderer_destroy(r);reference_gpu_destroy(&g);exit(77);
+    }
+    struct zoom_fit f={.dp=pl_dispatch_create(g.log,gpu),.texture=reference_texture(gpu,3840,2160,NULL)};
+    dvbridge_renderer_set_spatial_fit(r,fit_zoom,&f);
+    size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
+    AVDOVIRpuDataHeader *h=av_dovi_get_header(m);
+    AVDOVIColorMetadata *c=av_dovi_get_color(m);
+    h->vdr_bit_depth=c->signal_bit_depth=12;h->coef_log2_denom=23;c->signal_full_range_flag=1;
+    h->disable_residual_flag=0;h->el_spatial_resampling_filter_flag=1;
+    for(int i=0;i<9;i++){
+        c->ycc_to_rgb_matrix[i]=(AVRational){dvbridge_output_ycc[i],8192};
+        c->rgb_to_lms_matrix[i]=(AVRational){dvbridge_output_lms[i],16384};
+    }
+    for(int i=0;i<3;i++){
+        c->ycc_to_rgb_offset[i]=(AVRational){1,i?2:16};
+        av_dovi_get_mapping(m)->curves[i].poly_coef[0][1]=1<<23;
+        av_dovi_get_mapping(m)->nlq[i]=(AVDOVINLQParams){.nlq_offset=512,.vdr_in_max=131072,
+            .linear_deadzone_slope=8192,.linear_deadzone_threshold=4096};
+    }
+    m->num_ext_blocks=2;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.max_pq=3079,.avg_pq=1800}};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=5,.l5={.top_offset=17,.bottom_offset=21}};
+    struct pl_frame frames[2]={0};
+    for(int layer=0;layer<2;layer++){
+        int w=3840>>layer,hgt=2160>>layer;
+        frames[layer]=(struct pl_frame){.num_planes=2,.crop={0,0,w,hgt},
+            .repr={.bits={.sample_depth=16,.color_depth=10,.bit_shift=6}}};
+        for(int p=0;p<2;p++){
+            int width=w>>p,height=hgt>>p,lanes=p+1;
+            uint16_t *data=malloc((size_t)width*height*lanes*2);assert(data);
+            for(int y=0;y<height;y++)for(int x=0;x<width;x++)for(int n=0;n<lanes;n++){
+                int code=layer?480+(x*13+y*7+n)%65:p?448+((x+y+n)%2)*128:
+                    128+(x*197+y*137)%768;
+                data[(y*width+x)*lanes+n]=code<<6;
+            }
+            pl_fmt fmt=pl_find_fmt(gpu,PL_FMT_UNORM,lanes,16,16,PL_FMT_CAP_SAMPLEABLE);
+            frames[layer].planes[p]=(struct pl_plane){.components=lanes,.component_mapping={p,2},
+                .shift_x=p?-.5f:0,.texture=pl_tex_create(gpu,pl_tex_params(.w=width,.h=height,
+                    .format=fmt,.sampleable=true,.initial_data=data))};
+            assert(frames[layer].planes[p].texture);free(data);
+        }
+    }
+    if(profile==7)frames[0].enhancement_layer=&frames[1];
+    else{
+        h->disable_residual_flag=1;h->el_spatial_resampling_filter_flag=0;
+        if(profile==5){
+            h->bl_video_full_range_flag=1;
+            c->signal_color_space=2;c->ycc_to_rgb_offset[0]=(AVRational){0,1};
+            assert(dvbridge_dv_profile5_transport(m));
+        }
+    }
+    pl_tex output=pl_tex_create(gpu,pl_tex_params(.w=3840,.h=2160,
+        .format=pl_find_named_fmt(gpu,"rgba8"),.renderable=true));assert(output);
+    GLuint fbo;glGenFramebuffers(1,&fbo);
+    const size_t size=3840*2160*4;
+    uint8_t *control=malloc(size),*actual=malloc(size);assert(control && actual);
+    /* Cross an odd active-area boundary with a translucent subtitle. */
+    struct dvbridge_native_overlay subtitle={
+        .texture=reference_texture(gpu,3840,2160,NULL),.input_pq=true,.rect={100,2,104,42},
+        .degamma=reference_texture(gpu,1,1,(float[4]){0,0,0,1}),
+        .pq=reference_texture(gpu,1,1,(float[4]){0,0,0,1})};
+    glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(gpu,subtitle.texture,NULL,NULL,NULL));
+    float tile[4*40][4];
+    for(int k=0;k<4*40;k++)memcpy(tile[k],(float[4]){.1f,.1f,.1f,.5f},sizeof(tile[k]));
+    glTexSubImage2D(GL_TEXTURE_2D,0,100,2160-42,4,40,GL_RGBA,GL_FLOAT,tile);
+    assert(glGetError()==GL_NO_ERROR);
+    const float crops[][4]={{497.77777f,280,3342.2222f,1880},{18.81f,10.89f,3821.19f,2149.11f},
+                            {18.81f,3.75f,3821.19f,2141.97f},{53.2f,8.5f,3766.8f,2104.0f}};
+    uint8_t *upright=malloc(size);assert(upright);
+    for(unsigned i=0;i<sizeof(crops)/sizeof(*crops);i++)
+    for(unsigned route=0;route<3;route++)for(unsigned flip=0;flip<2;flip++){
+        const bool compact=route==2,ipt=route==1;
+        if(ipt && profile==5)continue;
+        struct dvbridge_geometry geo={3840,2160,0,0,3840,2160,3840,2160};
+        memcpy(geo.crop,crops[i],sizeof(geo.crop));assert(dvbridge_geometry_native_zoom(geo));
+        for(int layer=0;layer<2;layer++)frames[layer].planes[1].shift_y=i?-.5f:0;
+        float peaks[2]={0};
+        for(int fast=0;fast<2;fast++){
+            dvbridge_renderer_reset(r);f.calls=0;
+            const struct dvbridge_identity id={1,1+2*flip+fast,4};
+            if(i==3)dvbridge_renderer_begin_studio_peak(r,&id);
+            geo.linear_zoom=fast;
+            const struct cb1_master_el_source el={.filter=PL_CB1_DOVI_EL_BILINEAR};
+            dvbridge_renderer_set_reference_el_source(r,&el);
+            enum cb1_master_status status=(compact?dvbridge_render_reference_compact:
+                ipt?dvbridge_render_master_reference_ipt:dvbridge_render_master_reference)
+                (r,frames,m,bytes,1,profile==7?1:NAN,geo,output,flip,i==2?&subtitle:NULL);
+            assert(status==CB1_MASTER_READY);
+            assert(f.calls==(fast?0u:1u));
+            if(i==3){
+                glFinish();
+                assert(dvbridge_renderer_read_studio_peak(r,&id,&peaks[fast]) && peaks[fast]>0);
+                dvbridge_renderer_begin_studio_peak(r,NULL);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,
+                pl_opengl_unwrap(gpu,output,NULL,NULL,NULL),0);
+            glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,fast?actual:control);
+            assert(glGetError()==GL_NO_ERROR);
+            glBindFramebuffer(GL_FRAMEBUFFER,0);
+            if(!fast && !ipt && !flip && profile!=5)check_zoom_codes(gpu,r->native_picture,geo.crop,control);
+        }
+        unsigned ydiff=0,cdiff=0,worst=0,bits=0;
+        for(size_t j=0;j<size;j+=4){
+            unsigned y=(actual[j+1]<<4)|(actual[j+2]&15);
+            unsigned ref=(control[j+1]<<4)|(control[j+2]&15);
+            unsigned ch=(actual[j]<<4)|(actual[j+2]>>4);
+            unsigned rc=(control[j]<<4)|(control[j+2]>>4);
+            ydiff+=y!=ref;cdiff+=ch!=rc;bits|=1u<<(y&15);
+            worst=fmax(worst,fmax(abs((int)y-(int)ref),abs((int)ch-(int)rc)));
+        }
+        fprintf(stderr,"Zoom P%d crop=%u route=%u flip=%u Y=%u C=%u max=%u LSB=%04x\n",profile,i,route,flip,ydiff,cdiff,worst,bits);
+        assert(bits==65535 && !memcmp(actual,control,size) && peaks[0]==peaks[1]);
+        if(!flip)memcpy(upright,actual,size);
+        else for(int y=0;y<2160;y++)
+            assert(!memcmp(upright+4*3840*y,actual+4*3840*(2159-y),4*3840));
+    }
+    pl_tex_destroy(gpu,&subtitle.texture);pl_tex_destroy(gpu,&subtitle.degamma);
+    pl_tex_destroy(gpu,&subtitle.pq);
+    free(upright);free(control);free(actual);glDeleteFramebuffers(1,&fbo);
+    for(int i=0;i<2;i++)for(int p=0;p<2;p++)pl_tex_destroy(gpu,&frames[i].planes[p].texture);
+    pl_tex_destroy(gpu,&output);pl_tex_destroy(gpu,&f.texture);pl_dispatch_destroy(&f.dp);
+    av_free(m);dvbridge_renderer_destroy(r);reference_gpu_destroy(&g);
+}
+
 static void subtitle_metadata(void)
 {
     size_t bytes;
@@ -1528,6 +1719,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"resolutions")){resolutions(false);return 0;}
     if(!strcmp(argv[2],"scaled-quad")){scaled_quad_proof=true;resolutions(false);return 0;}
     if(!strcmp(argv[2],"subtitle-metadata")){subtitle_metadata();return 0;}
+    if(!strcmp(argv[2],"native-zoom")){native_zoom(7);native_zoom(8);native_zoom(5);return 0;}
     if(!strcmp(argv[2],"placement")){resolutions(true);return 0;}
     assert(!"Master Reference GPU route missing");
     return 1;

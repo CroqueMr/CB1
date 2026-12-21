@@ -20,6 +20,8 @@ struct dvbridge_geometry {
     float crop[4]; /* Native visible source rect; all zero keeps the full source. */
     float placement[4]; /* Native physical destination; zero keeps integer bounds. */
     bool ignore_l5; /* Explicit encoded-raster active-area override. */
+    bool linear_zoom; /* Player selected bilinear fitting for this picture. */
+    bool full_source_zoom; /* Only the display clips the complete decoded frame. */
 };
 
 /* Zero/zero retains the legacy UHD C-call contract. Native adapters must supply
@@ -27,6 +29,9 @@ struct dvbridge_geometry {
 bool dvbridge_geometry_raster(struct dvbridge_geometry geometry, int *width, int *height);
 bool dvbridge_geometry_source(struct dvbridge_geometry geometry, float crop[4]);
 bool dvbridge_geometry_destination(struct dvbridge_geometry geometry, float rect[4]);
+
+/* Full-screen crop on both axes of the original raster. */
+bool dvbridge_geometry_native_zoom(struct dvbridge_geometry geometry);
 
 /* Common active-picture bounds. Failure leaves margins untouched. */
 bool dvbridge_frame_area(unsigned margins[4], const void *metadata, size_t bytes,

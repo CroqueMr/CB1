@@ -84,7 +84,7 @@ target_link_options(fel_terminal PRIVATE -Wl,--wrap=av_parser_parse2)
 add_test(NAME fel_terminal COMMAND fel_terminal)
 
 if(CB1_CURVE_TESTS_ONLY)
-  foreach(name policy presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition
+  foreach(name policy frame_geometry presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition
                creative_cm4 player_led_pack cmv40)
     add_executable(${name} ${name}.c)
     target_link_libraries(${name} PRIVATE dvbridge_core)
@@ -234,7 +234,7 @@ target_link_options(master_reference PRIVATE -Wl,--wrap=pl_render_image_cb1_acti
 add_test(NAME master_reference_active_rows COMMAND master_reference --case rows --implementation master)
 add_test(NAME master_reference_subtitle_metadata COMMAND master_reference --case subtitle-metadata)
 add_test(NAME master_reference_paired_rows COMMAND master_reference --case paired --implementation master)
-foreach(mode current capabilities spatial reconstruction transport lifecycle resolutions placement studio-peak studio-peak-scaled)
+foreach(mode current capabilities spatial reconstruction transport lifecycle resolutions placement native-zoom studio-peak studio-peak-scaled)
   if(mode STREQUAL "current")
     set(master_test master_current_stages)
   else()
@@ -242,6 +242,7 @@ foreach(mode current capabilities spatial reconstruction transport lifecycle res
   endif()
   add_test(NAME ${master_test} COMMAND master_reference --case ${mode} --implementation master)
 endforeach()
+set_tests_properties(master_native-zoom PROPERTIES SKIP_RETURN_CODE 77)
   foreach(mode nlq pivots legacy chroma)
   add_test(NAME native_fidelity_${mode} COMMAND native_fidelity ${mode})
 endforeach()

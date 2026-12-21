@@ -20,6 +20,20 @@ static void target_geometries(AVDOVIMetadata *m, size_t bytes)
     assert(!"Geometry must use the actual output raster instead of fixed UHD");
 #else
     unsigned margins[4];
+    struct dvbridge_geometry zoom={3840,2160,0,0,3840,2160,3840,2160};
+    assert(!dvbridge_geometry_native_zoom(zoom));
+    memcpy(zoom.crop,(float[]){18.81f,10.89f,3821.19f,2149.11f},sizeof(zoom.crop));
+    assert(dvbridge_geometry_native_zoom(zoom));
+    zoom.height=2159;assert(!dvbridge_geometry_native_zoom(zoom));zoom.height=2160;
+    zoom.placement[2]=3839.75f;zoom.placement[3]=2160;
+    assert(!dvbridge_geometry_native_zoom(zoom));
+    memset(zoom.placement,0,sizeof(zoom.placement));
+    zoom.crop[0]=0;zoom.crop[2]=3840;
+    assert(!dvbridge_geometry_native_zoom(zoom));
+    zoom.crop[0]=NAN;assert(!dvbridge_geometry_native_zoom(zoom));
+    zoom.source_width=1920;zoom.source_height=1080;
+    memcpy(zoom.crop,(float[]){24,15,1896,1065},sizeof(zoom.crop));
+    assert(!dvbridge_geometry_native_zoom(zoom));
     int raster_w=0,raster_h=0;
     assert(dvbridge_geometry_raster((struct dvbridge_geometry){.target_width=3,.target_height=3},
         &raster_w,&raster_h) && raster_w==3 && raster_h==3);
