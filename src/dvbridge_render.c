@@ -1196,11 +1196,12 @@ struct active_mask {
     pl_shader native_shader;
     bool early_mask, source_domain, source_overlay, straight_overlay, linear_output;
     bool reference_transport, exact_reference, profile5_transport, scaled_quad;
-    bool ipt_quad, gui_quad, canonical_ipt;
+    bool ipt_quad, gui_quad, canonical_ipt, linear_zoom;
     const struct cb1_master_ipt *ipt;
     const pl_tex *ipt_pq;
     pl_tex reference_target;
     pl_tex reference_source;
+    pl_rect2df zoom_crop;
     pl_tex scaled_reference;
     pl_buf studio_peak;
     const struct pl_dovi_metadata *peak_dovi;
@@ -1310,9 +1311,60 @@ static bool clamp_picture(pl_shader shader,float maximum)
         .description="Retain the HDR envelope after picture enlargement"});
 }
 
+/* Interpolate the reconstructed picture at native Kodi pixel centres. Using
+ * fragment coordinates keeps the same phase on flipped framebuffers. */
+static bool sample_native_zoom(pl_shader zoom,pl_tex plane,pl_rect2df crop,uint32_t flip)
+{
+    const int w=plane->params.w,h=plane->params.h;
+    const float matrix[4]={crop.x0,crop.y0,(crop.x1-crop.x0)/w,(crop.y1-crop.y0)/h};
+    /* Keep the /4095 normalization ahead of interpolation. Reassociation across
+     * those operations changes half-way rounding at the carrier output. */
+    const struct pl_shader_var vars[]={
+        {.var=pl_var_vec4("zoom_affine"),.data=matrix,.dynamic=true},
+        {.var=pl_var_uint("zoom_flip"),.data=&flip,.dynamic=true}};
+    const struct pl_shader_desc native={.desc={.name="zoom_plane",.type=PL_DESC_SAMPLED_TEX},
+        .binding={.object=plane,.sample_mode=PL_TEX_SAMPLE_NEAREST}};
+    return pl_shader_custom(zoom,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_NONE,.output=PL_SHADER_SIG_COLOR,.output_w=w,.output_h=h,
+            .descriptors=&native,.num_descriptors=1,.variables=vars,.num_variables=2,
+            .header=plane->params.format->type==PL_FMT_UNORM?"#define CB1_ZOOM_UNORM 1\n":"",
+            .body="vec2 p=gl_FragCoord.xy;vec2 dim=vec2(textureSize(zoom_plane,0));"
+                  "if(zoom_flip!=0u)p.y=dim.y-p.y;"
+                  "vec2 sample_pos=zoom_affine.xy+p*zoom_affine.zw;"
+                  "vec2 st=sample_pos-.5;ivec2 lo=ivec2(floor(st)),hi=min(lo+1,ivec2(dim)-1);"
+                  "lo=max(lo,ivec2(0));vec2 f=fract(st);"
+                  "vec3 a=texelFetch(zoom_plane,lo,0).rgb;"
+                  "vec3 b=texelFetch(zoom_plane,ivec2(hi.x,lo.y),0).rgb;"
+                  "vec3 c=texelFetch(zoom_plane,ivec2(lo.x,hi.y),0).rgb;"
+                  "vec3 d=texelFetch(zoom_plane,hi,0).rgb;"
+                  "\n#ifdef CB1_ZOOM_UNORM\n"
+                  "a=round(a*4095.0)/4095.0;b=round(b*4095.0)/4095.0;"
+                  "c=round(c*4095.0)/4095.0;d=round(d*4095.0)/4095.0;"
+                  "\n#endif\n"
+                  "precise vec3 filtered=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);color=vec4(filtered,1.0);"});
+}
+
 static struct pl_hook_res reuse_source_picture(struct active_mask *mask,const struct pl_hook_params *p)
 {
     pl_shader sh=p->sh;
+    if(mask->linear_zoom){
+        const int w=mask->raster[0],h=mask->raster[1];
+        pl_shader zoom=pl_dispatch_begin(p->dispatch);
+        if(!zoom || !sample_native_zoom(zoom,mask->reference_source,mask->zoom_crop,mask->flip)){
+            pl_dispatch_abort(p->dispatch,&zoom);
+            return (struct pl_hook_res){.failed=mask->failed=true};
+        }
+        if(!mask->studio_peak && (mask->rect[1]>0 || mask->rect[3]<h)){
+            struct pl_hook_params active=*p;active.sh=zoom;
+            if(skip_inactive_area(mask,&active).failed){
+                pl_dispatch_abort(p->dispatch,&zoom);
+                return (struct pl_hook_res){.failed=true};
+            }
+        }
+        pl_dispatch_abort(p->dispatch,&sh);
+        return (struct pl_hook_res){.output=PL_HOOK_SIG_COLOR,.sh=zoom,.rect={0,0,w,h},
+            .repr=p->repr,.color=p->color,.components=p->components};
+    }
     pl_dispatch_abort(p->dispatch,&sh);
     return (struct pl_hook_res){.output=PL_HOOK_SIG_TEX,.tex=mask->reference_source,
         .repr=p->repr,.color=p->color,.components=p->components,.rect=p->rect};
@@ -1430,7 +1482,7 @@ static struct pl_hook_res pack_active_area(void *priv, const struct pl_hook_para
         .body=mask->canonical_ipt ? canonical_ipt_pack : CB1_COMPOSITE_BODY_GLSL};
     // An early return must reach the transport target, never an intermediate image.
     mask->failed = mask->failed || p->stage != PL_HOOK_OUTPUT ||
-                   (mask->early_mask && mask->native_shader != p->sh) || pl_shader_is_compute(p->sh) ||
+                   ((mask->early_mask || mask->native_shader) && mask->native_shader != p->sh) || pl_shader_is_compute(p->sh) ||
                    !pl_shader_custom(p->sh, &shader);
     return (struct pl_hook_res){.failed=mask->failed, .output=PL_HOOK_SIG_NONE};
 }
@@ -1959,7 +2011,8 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
     unsigned required_bits=mask && mask->exact_reference?32:16;
     enum dvbridge_spatial_domain domain=mask && mask->source_domain ?
         DVBRIDGE_SPATIAL_DOVI_CARRIER : DVBRIDGE_SPATIAL_COLOR;
-    if(!fit_picture(r,image,target,&fitted,&spatial,required_bits,domain))return false;
+    if(!(mask && mask->linear_zoom) &&
+       !fit_picture(r,image,target,&fitted,&spatial,required_bits,domain))return false;
     struct pl_hook spatial_hooks[8];
     const struct pl_hook *spatial_hook_ptrs[8];
     struct pl_render_params spatial_params;
@@ -2405,7 +2458,14 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     /* Keep the same FP32 scaler; exchange its neighbour before packing. */
     mask.scaled_quad=master && !direct_reference && r->fragment_quad;
     mask.reference_target=placed_reference?packed:NULL;
-    bool reuse_p5=mask.profile5_transport && r->fragment_quad && !direct_reference && !geometry.x && !geometry.y &&
+    bool packed_picture=packed && !session && !policy && !source->num_overlays &&
+        (!el || !el->num_overlays);
+    mask.linear_zoom=geometry.linear_zoom && mask.scaled_quad && master->contract==2 &&
+        packed_picture && dvbridge_geometry_native_zoom(geometry) &&
+        r->gpu->glsl.version>=(r->gpu->glsl.gles?320:400);
+    /* A clipped reconstruction must never back a later full-frame Profile 5 redraw. */
+    bool reuse_p5=mask.profile5_transport && !mask.linear_zoom && r->fragment_quad &&
+        !direct_reference && !geometry.x && !geometry.y &&
         geometry.width==target_width && geometry.height==target_height &&
         target_width>=geometry.source_width && target_height>=geometry.source_height &&
         geometry.source_width*9==geometry.source_height*16 && !source->num_overlays;
@@ -2413,8 +2473,6 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         r->p5_native->params.h!=geometry.source_height)){
         if(!p5_preserve_backing(r))return false;
     }
-    bool packed_picture=packed && !session && !policy && !source->num_overlays &&
-        (!el || !el->num_overlays);
     bool source_transport=packed_picture && r->optimized_dv && !mapped.dovi.nlq_active &&
         dvbridge_dv_source_transport(metadata);
     bool canonical_transport=packed_picture && paired && mapped.dovi.nlq_active &&
@@ -2473,8 +2531,12 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
                     .format=fmt,.sampleable=true,.renderable=true,.blit_src=true)))return false;
             native.planes[0].texture=mask.reference_source=r->p5_native;
         }else{
-            pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,
-                PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE);
+            /* Every integer Master code round-trips through UNORM16. Recover
+             * the original lattice before filtering, never interpolate storage. */
+            const unsigned caps=PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE;
+            pl_fmt fmt=mask.linear_zoom && master->output_depth==12 ?
+                pl_find_fmt(r->gpu,PL_FMT_UNORM,4,16,16,caps):NULL;
+            if(!fmt)fmt=pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,caps);
             if(!fmt || !pl_tex_recreate(r->gpu,&r->native_picture,pl_tex_params(
                     .w=geometry.source_width,.h=geometry.source_height,.format=fmt,
                     .sampleable=true,.renderable=true)))return false;
@@ -2492,6 +2554,19 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
                 reconstruction.cb1_processing=&r->processing.view;
             processing=0;
         }
+#ifdef PL_HAVE_CB1_REFERENCE_REGION
+        if(mask.linear_zoom && geometry.source_width==3840 && geometry.source_height==2160){
+            /* Keep the native sampling phase and both bilinear taps at fractional crop edges. */
+            const double dy=(visible_source[3]-visible_source[1])/2160.;
+            const pl_rect2d footprint={
+                (int)fmax(0,floor(visible_source[0])-1),
+                (int)fmax(0,floor(visible_source[1]+mask.rect[1]*dy)-1),
+                (int)fmin(3840,ceil(visible_source[2])+1),
+                (int)fmin(2160,ceil(visible_source[1]+mask.rect[3]*dy)+1)};
+            if(!pl_render_image_cb1_reference_region(r->renderer,&image,&native,&reconstruction,
+                                                     footprint))return false;
+        }else
+#endif
         if(!pl_render_image(r->renderer,&image,&native,&reconstruction))return false;
         if(reuse_p5)r->p5_native_pending=true;
         image=native;image.repr=pl_color_repr_rgb;
@@ -2502,6 +2577,12 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         params.cb1_quad_scaler=(native_standard || p5_standard) && r->fragment_quad &&
             r->gpu->glsl.subgroup_size;
         if(!picture_crop(&image.crop,geometry,image.planes[0].texture))return false;
+        if(mask.linear_zoom){
+            mask.reference_source=image.planes[0].texture;
+            mask.zoom_crop=image.crop;
+            /* Both pixels are available in this fragment quad after fitting. */
+            mask.ipt_quad=ipt!=NULL;
+        }
         target.crop=(struct pl_rect2df){0,0,target_width,target_height};
         params.cb1_dovi_reference=NULL;
     }

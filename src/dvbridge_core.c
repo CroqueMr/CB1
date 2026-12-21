@@ -78,6 +78,19 @@ bool dvbridge_geometry_destination(struct dvbridge_geometry geometry,float rect[
     return true;
 }
 
+bool dvbridge_geometry_native_zoom(struct dvbridge_geometry g)
+{
+    float src[4],dst[4];
+    if(g.source_width!=g.target_width || g.source_height!=g.target_height ||
+       g.x || g.y || g.width!=g.target_width || g.height!=g.target_height ||
+       !dvbridge_geometry_source(g,src) || !dvbridge_geometry_destination(g,dst) ||
+       dst[0]!=0 || dst[1]!=0 || dst[2]!=g.width || dst[3]!=g.height)
+        return false;
+    const float w=src[2]-src[0],h=src[3]-src[1];
+    /* Kodi rounds the two zoomed dimensions independently in GUI coordinates. */
+    return g.width-w>=.5f && g.height-h>=.5f;
+}
+
 bool dvbridge_frame_area(unsigned margins[4], const void *metadata, size_t bytes,
                          struct dvbridge_geometry geometry)
 {
