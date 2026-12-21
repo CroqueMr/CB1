@@ -354,6 +354,84 @@ static void check_l8_chroma_ramps(pl_gpu gpu)
     pl_tex_destroy(gpu,&dst);
 }
 
+/* Constant patches at the three cancellation boundaries, after display
+ * mapping. The first two inputs come from limited-range PQ triplets
+ * (1756,3011,2652) and (1692,3005,2272). The reference uses the exact input
+ * texel in binary64, independently of the shader and the HDMI encoder. */
+static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
+                               pl_tex output,pl_tex carrier)
+{
+    static const struct {
+        unsigned cw,sg;
+        double nits[3];
+    } cases[]={
+        {4095,2048,{43.94513182,1370.96311045,534.50546455}},
+        {3072,2048,{36.11490421,1349.61684084,192.86534005}},
+        {4095,3072,{811.6504626,48.28370941,1345.125223}},
+        {4095,3072,{1552.742872,1873.912542,36.41836576}},
+        {0,4095,{811.6504626,3.527140088,1345.125223}},
+        {2048,3072,{47.4203383,1261.156395,1532.60435}},
+    };
+    const float relative=203.f/2600.f;
+    const struct pl_shader_var scale={.var=pl_var_float("test_relative"),.data=&relative,.dynamic=true};
+    const struct pl_custom_shader store={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .variables=&scale,.num_variables=1,.body="color.rgb*=test_relative;\n"};
+    pl_dispatch dp=pl_dispatch_create(NULL,gpu);
+    assert(dp);
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=4;
+    av_dovi_get_ext(m,0)->l1.max_pq=3849;
+    for(unsigned n=0;n<sizeof(cases)/sizeof(cases[0]);n++){
+        float patch[8*8*4];
+        for(unsigned j=0;j<64;j++){
+            for(unsigned k=0;k<3;k++)patch[4*j+k]=cases[n].nits[k]/203.;
+            patch[4*j+3]=1;
+        }
+        pl_tex src=reference_texture(gpu,8,8,patch);
+        *av_dovi_get_ext(m,2)=player_led_colour_anchor(28,cases[n].cw,cases[n].sg);
+        *av_dovi_get_ext(m,3)=player_led_colour_anchor(49,cases[n].cw,cases[n].sg);
+        for(unsigned dv=0;dv<2;dv++){
+            struct dvbridge_policy policy={.revision=1,
+                .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+                .tv={2600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+            struct cb1_hdr10_expert_plan p;
+            struct dvbridge_cm4_coefficients c;
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(c.player_led && (c.chroma_base!=1 || c.saturation_gain!=1));
+            pl_shader sh=pl_dispatch_begin(dp);
+            assert(pl_shader_sample_nearest(sh,pl_sample_src(.tex=src)));
+            assert(dvbridge_creative_cm4_shader(sh,&c));
+            assert(cb1_hdr10_expert_trim(sh,&p.creative,PL_COLOR_PRIM_BT_2020));
+            assert(pl_shader_custom(sh,&store));
+            assert(pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=output)));
+            double in[3],rgb[3];
+            for(int k=0;k<3;k++)in[k]=patch[k]*203.;
+            assert(dvbridge_creative_cm4_apply(&c,in,rgb));
+            for(int k=0;k<3;k++)rgb[k]=wire_pq(rgb[k]/2600.,2600.);
+            const double y=.2627*rgb[0]+.678*rgb[1]+.0593*rgb[2];
+            const double uv[2]={(rgb[2]-y)/1.8814,(rgb[0]-y)/1.4746};
+            for(unsigned bits=10;bits<=12;bits+=2){
+                uint8_t row[32];
+                assert(dvbridge_pack_player_led_422(r,&policy,output,carrier,bits,false));
+                read_pack(gpu,carrier,row);
+                const int step=1<<(12-bits);
+                for(int x=0;x<8;x++){
+                    const uint8_t *b=row+4*x;
+                    const int yc=(b[1]<<4)|(b[2]&15),cc=(b[0]<<4)|(b[2]>>4);
+                    const int yref=lround((256+3504*y)/step)*step;
+                    const int cref=lround((2048+3584*uv[x%2])/step)*step;
+                    assert(!((yc|cc)&(step-1)) && b[3]==255);
+                    assert(abs(yc-yref)<=step && abs(cc-cref)<=step);
+                }
+            }
+        }
+        pl_tex_destroy(gpu,&src);
+    }
+    av_free(m);
+    pl_dispatch_destroy(&dp);
+}
+
 /* Opposite trims cancel at the PQ midpoint, including after final quantization. */
 static void check_l8_colour_midpoint(pl_gpu gpu,struct dvbridge_renderer *r,
     const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,
@@ -1611,6 +1689,7 @@ int main(int argc,char **argv)
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     check_l8_chroma_weight(gpu);
     check_l8_chroma_ramps(gpu);
+    check_l8_precision(gpu,renderer,output,carrier);
     check_l8_colour_midpoint(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_detail_position(renderer,gpu,&policy,false);
     check_detail_position(renderer,gpu,&policy,true);
