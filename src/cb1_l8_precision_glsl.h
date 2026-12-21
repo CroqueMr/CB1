@@ -105,6 +105,9 @@
 "    L8 n = l8matrix(cm4_rgb_lms,rgb), q = l8pq(n);\n" \
 "    L8 a = l8sub(l8lane(q,0),l8lane(q,1)), b = l8sub(l8lane(q,2),l8lane(q,1));\n" \
 "    L8 I = l8add(l8lane(q,1),l8div(l8add(l8scale(a,2.),b),l8s(5.)));\n" \
+"    #ifdef CB1_L8_UNIT_CW\n" \
+"    L8 t=l8s(0.);\n" \
+"    #else\n" \
 "    L8 P = l8div(l8add(l8scale(a,4455.),l8scale(b,396.)),l8s(1000.));\n" \
 "    L8 T = l8div(l8sub(l8scale(a,8056.),l8scale(b,11628.)),l8s(10000.));\n" \
 "    L8 sq = l8add(l8mul(P,P),l8mul(T,T));\n" \
@@ -112,6 +115,7 @@
 "    precise vec3 sqr = radius*radius;\n" \
 "    L8 S = l8sum(radius,(sq.h-sqr-l8error(radius,radius,sqr)+sq.l)/(2.*max(radius,vec3(1e-30))));\n" \
 "    L8 t = l8mul(S,L8(vec3(cm4_shape.z),vec3(cm4_tail.x)));\n" \
+"    #endif\n" \
 "    #ifdef CB1_L8_UNIT_SG\n" \
 "    L8 gain=l8s(1.);\n" \
 "    #else\n" \
