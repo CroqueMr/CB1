@@ -269,6 +269,21 @@ static void player_led_colour_controls(void)
                 assert(plan.tone.function==&pl_tone_map_st2094_10);
             }
         }
+        /* At equal effective trim the same pixel must have the same IPT
+         * coordinates, including colours outside the P3 anchor. */
+        policy.tv.peak_nits=1000;
+        m->num_ext_blocks=3;
+        const double cyan[]={10,300,300};
+        double result[2][3];
+        for(unsigned j=0;j<2;j++){
+            *av_dovi_get_ext(m,2)=player_led_colour_anchor(48+j,2304,2048);
+            assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+            assert(plan.creative.cm4_lower.target.display_index==48+j);
+            assert(plan.creative.l8_coverage.applied==8 && c.chroma_base==exp2(.0625));
+            assert(dvbridge_creative_cm4_apply(&c,cyan,result[j]));
+        }
+        assert(result[1][0]>0 && result[1][1]>cyan[1]);
+        for(unsigned j=0;j<3;j++)assert(fabs(result[0][j]-result[1][j])<1e-9);
         /* Beyond the last HDR trim the ungraded master is a neutral endpoint. */
         policy.tv.peak_nits=2600;
         *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,3072,1024);
@@ -623,6 +638,8 @@ static void player_led_plan(void)
         .lldv_primaries={.68,.31,.246,.703,.15,.052}};
     assert(cb1_player_led_prepare(&p,&cm4,&edid,m,bytes,false));
     assert(fabs(p.target.hdr.prim.green.x-.246)<1e-6 && cm4.sop[0]==1);
+    const pl_matrix3x3 forward=pl_ipt_rgb2lms(&p.target.hdr.prim);
+    for(int i=0;i<9;i++)assert(cm4.rgb_to_lms[i]==forward.m[i/3][i%3]);
     const double gain = .5 * (3696 - p.creative.cm4_output.max_pq) / (3696 - 3079);
     assert(fabs(p.tone_shape[0] - gain) < 1e-6);
     assert(p.creative.l8_coverage.applied && p.creative.cm4_output.primaries.red.x==
