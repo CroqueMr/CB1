@@ -555,21 +555,55 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             .dim_a=sizeof(l8_pq_table)/(4*sizeof(float))},.data=l8_pq_table}};
     char prelude[128];
     snprintf(prelude,sizeof(prelude),"%s%s%s",convert?"#define CB1_CROSS_GAMUT_TRIM\n":"",
-        weight?"#define CB1_L8_CW\n":"",weight && c->saturation_gain==1?"#define CB1_L8_UNIT_SG\n":"");
+        weight?"#define CB1_L8_CW\n":"",
+        weight && c->saturation_gain==1?"#define CB1_L8_UNIT_SG\n":
+        weight && c->chroma_base==1?"#define CB1_L8_UNIT_CW\n":"");
     const struct pl_custom_shader trim={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
         .variables=vars,.num_variables=weight?17:14,.description="Independent CB1 CM4 linear-nits controls",
         .prelude=prelude,
         /* Relative ST.2084 evaluation retains small chromatic differences. */
         .header="#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 320)\n#define CB1_CM4_FMA fma\n#else\n#define CB1_CM4_FMA(a,b,c) ((a)*(b)+(c))\n#endif\n"
+            /* For forward PQ up to 10000 nits, |x/(2+x)| <= 21/235. Four terms
+             * of 2 atanh(x/(2+x)) leave less than 8.2e-11 absolute error. */
+            "#ifdef CB1_L8_CW\n"
+            "vec3 cb1_cm4_log1p(vec3 x){vec3 z=x/(2.0+x),u=z*z;"
+            "return (2.0*z)*(1.0+u*(1.0/3.0+u*(1.0/5.0+u/7.0)));}\n"
+            "#else\n"
             "vec3 cb1_cm4_log1p(vec3 x){vec3 v=x*(vec3(1.0)-x*(vec3(0.5)-x*(vec3(1.0/3.0)-x*(vec3(0.25)-x*(vec3(0.2)-x*(vec3(1.0/6.0)-x*(vec3(1.0/7.0)-x/8.0)))))));"
             "if(all(lessThanEqual(abs(x),vec3(0.125))))return v;"
             "return mix(v,log(max(vec3(1.0)+x,vec3(1e-30))),greaterThan(abs(x),vec3(0.125)));}\n"
+            "#endif\n"
             "vec3 cb1_cm4_expm1(vec3 x){vec3 v=x*(vec3(1.0)+x*(vec3(0.5)+x*(vec3(1.0/6.0)+x*(vec3(1.0/24.0)+x*(vec3(1.0/120.0)+x*(vec3(1.0/720.0)+x*(vec3(1.0/5040.0)+x/40320.0)))))));"
             "if(all(lessThanEqual(abs(x),vec3(0.25))))return v;"
             "return mix(v,exp(x)-vec3(1.0),greaterThan(abs(x),vec3(0.25)));}\n"
             "vec3 cb1_cm4_pq_u(vec3 n){vec3 v=pow(max(n,0.0)/10000.0,vec3(2610.0/16384.0));"
             "return (21.0/128.0)*(vec3(1.0)-v)/CB1_CM4_FMA(vec3(2392.0/128.0),v,vec3(1.0));}\n"
             "vec3 cb1_cm4_pq(vec3 n){vec3 u=cb1_cm4_pq_u(n);return exp((2523.0/32.0)*cb1_cm4_log1p(-u));}\n"
+            /* Relative inverse PQ. Near zero evaluate (1+x)^p-1
+             * directly to retain a small change on a bright cone. */
+            "#ifdef CB1_L8_CW\n"
+            "vec3 cb1_cm4_inv_root(vec3 x){"
+            "vec3 z=x/(2.0+x),u=z*z;"
+            "vec3 t=(64.0/2523.0)*z*(1.0+u*(1.0/3.0+u*(1.0/5.0+u*(1.0/7.0+u/9.0))));"
+            "if(any(greaterThan(abs(z),vec3(.2))))"
+            "t=mix(t,(32.0/2523.0)*log(max(1.0+x,vec3(1e-30))),greaterThan(abs(z),vec3(.2)));"
+            "vec3 v=t*(1.0+t*(0.5+t*(1.0/6.0+t*(1.0/24.0+t/120.0))));"
+            "if(all(lessThanEqual(abs(t),vec3(.1))))return v;"
+            "return mix(v,exp(t)-1.0,greaterThan(abs(t),vec3(.1)));}\n"
+            "vec3 cb1_cm4_delta(vec3 n,vec3 w,vec3 dw){"
+            "const float a=21.0/128.0,b=2392.0/128.0;"
+            /* Subtract one from the ratio of the two PQ rational terms
+             * algebraically. Fall back to the absolute EOTF at zero. */
+            "vec3 u=w+dw,den=a+b*u;"
+            "vec3 x=-dw*(a*(1.0+b))/max((a-w)*den,vec3(1e-30));"
+            "bvec3 largeStep=greaterThan(abs(x),vec3(.25));"
+            "x=clamp(x,-.25,.25);"
+            /* Binomial series for p=16384/2610, through x^8. */
+            "vec3 v=n*x*(6.277394636+x*(16.56414439+x*(23.61712745+x*(19.35066171+"
+            "x*(8.813818636+x*(1.876454108+x*(.07435975776-x*.006716594978)))))));"
+            "if(!any(largeStep))return v;"
+            "return mix(v,10000.0*pow(clamp((a-u)/den,0.,1.),vec3(16384./2610.))-n,largeStep);}\n"
+            "#endif\n"
             CB1_L8_PRECISION_GLSL
             "vec3 cb1_cm4_ipt(vec3 rgb,out vec3 lms,out vec3 q,out vec3 u){lms=CB1_CM4_FMA(cm4_rgb_lms[2],vec3(rgb.b),CB1_CM4_FMA(cm4_rgb_lms[1],vec3(rgb.g),cm4_rgb_lms[0]*rgb.r));u=cb1_cm4_pq_u(lms);"
             "float g=exp((2523.0/32.0)*cb1_cm4_log1p(vec3(-u.g)).x);"
@@ -588,10 +622,14 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "{base+=cm4_basis_residual*rgb;"
             "d+=vec3(dot(q,vec3(-4.849e-7,-6.7e-9,4.916e-7)),dot(q,vec3(2.0352e-6,-2.4116e-6,3.764e-7)),dot(q,vec3(1.033e-7,1.135e-7,-2.168e-7)));}\n"
             "#endif\n"
-            "d=clamp(d+vec3(di),vec3(1e-30)-q,vec3(1.0)-q);"
+            "d=clamp(d+vec3(di),vec3(1e-30)-q,vec3(1.0)-q);\n"
+            "#ifdef CB1_L8_CW\n"
+            "vec3 delta=cb1_cm4_delta(n,w,-(1.0-w)*cb1_cm4_inv_root(d/q));\n"
+            "#else\n"
             "vec3 dw=-(vec3(1.0)-w)*cb1_cm4_expm1((32.0/2523.0)*cb1_cm4_log1p(d/q));"
             "float a=21.0/128.0,b=2392.0/128.0;"
-            "vec3 delta=n*cb1_cm4_expm1((16384.0/2610.0)*(cb1_cm4_log1p(-dw/max(vec3(a)-w,vec3(1e-30)))-cb1_cm4_log1p(b*dw/(vec3(a)+b*w))));"
+            "vec3 delta=n*cb1_cm4_expm1((16384.0/2610.0)*(cb1_cm4_log1p(-dw/max(vec3(a)-w,vec3(1e-30)))-cb1_cm4_log1p(b*dw/(vec3(a)+b*w))));\n"
+            "#endif\n"
             "return CB1_CM4_FMA(cm4_lms_rgb[2],vec3(delta.b),CB1_CM4_FMA(cm4_lms_rgb[1],vec3(delta.g),CB1_CM4_FMA(cm4_lms_rgb[0],vec3(delta.r),base)));}\n",
         .body="{vec3 rgb=color.rgb*203.0;float peak=cm4_sop.w;\n"
             "#ifdef CB1_CROSS_GAMUT_TRIM\n"
@@ -613,20 +651,26 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float radius=length(authored);if(radius>=1e-7){\n"
             "#ifdef CB1_L8_CW\n"
             /* Same pre-quantization L8 response as player_led_chroma. */
+            "#ifdef CB1_L8_UNIT_CW\n"
+            "const float t=0.0;\n"
+            "#else\n"
             "float t=max(-0.125,cm4_shape.z*radius);\n"
+            "#endif\n"
             "#ifdef CB1_L8_UNIT_SG\n"
             "const float sg=1.0;\n"
             "#else\n"
             "float sg=cm4_tail.y;\n"
             "#endif\n"
-            "float room=0.0;"
+            "float room=0.0;\n"
+            "#ifndef CB1_L8_UNIT_CW\n"
             "if(t>0.0){vec3 display=rgb,boosted=rgb;"
             "if(sg>1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u);\n"
             "display=max(display,boosted);"
             "float top=max(display.r,max(display.g,display.b));"
             "vec2 v=vec2(cb1_cm4_pq(vec3(top)).x,cm4_peak_pq.x);"
             "room=top>=peak?0.0:max(0.0,(v.y-v.x)/(4.0*v.x));"
-            "if(t>0.5*room)t=room*(1.0-room/(4.0*t));}"
+            "if(t>0.5*room)t=room*(1.0-room/(4.0*t));}\n"
+            "#endif\n"
             "if(t!=0.0 || cm4_shape.w!=0.0){"
             "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u);\n"
             "#ifdef CB1_L8_COMPENSATED\n"

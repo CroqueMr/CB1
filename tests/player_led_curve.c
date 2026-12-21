@@ -371,6 +371,11 @@ static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
         {4095,3072,{1552.742872,1873.912542,36.41836576}},
         {0,4095,{811.6504626,3.527140088,1345.125223}},
         {2048,3072,{47.4203383,1261.156395,1532.60435}},
+        /* Cover pure saturation and large PQ steps at the colour axes. */
+        {2048,4095,{0,0,1800}},
+        {2048,0,{1800,0,0}},
+        {4095,4095,{10,300,300}},
+        {0,0,{.1,3,3}},
     };
     const float relative=203.f/2600.f;
     const struct pl_shader_var scale={.var=pl_var_float("test_relative"),.data=&relative,.dynamic=true};
