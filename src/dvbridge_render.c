@@ -3161,15 +3161,20 @@ static bool decode_master_codes(pl_shader sh, const struct pl_dovi_metadata *map
         .bits={.sample_depth=depth,.color_depth=depth},.dovi=&dovi};
     /* Raw storage is code/(2^depth-1). RPU matrices work in code/2^depth,
      * and libplacebo normally scales RPU offsets to the storage domain. */
-    float scale=1-ldexpf(1,-(int)depth);
+    /* Center first so a contracted scale and subtraction cannot leave
+     * residual chroma on an exactly neutral code. */
+    const float scale=1-ldexpf(1,-(int)depth);
+    float storage[4]={[3]=scale};
     for(int i=0;i<3;i++){
         dovi.comp[i].num_pivots=0;
-        dovi.nonlinear_offset[i]*=scale;
+        storage[i]=dovi.nonlinear_offset[i]/scale;
+        dovi.nonlinear_offset[i]=0;
     }
     dovi.nlq_active=false;
-    struct pl_shader_var storage={.var=pl_var_float("player_led_scale"),.data=&scale,.dynamic=true};
+    const struct pl_shader_var transform={.var=pl_var_vec4("player_led_codes"),.data=storage,.dynamic=true};
     const struct pl_custom_shader normalize={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .variables=&storage,.num_variables=1,.body="color.rgb*=player_led_scale;\n",
+        .variables=&transform,.num_variables=1,
+        .body="color.rgb=(color.rgb-player_led_codes.xyz)*player_led_codes.w;\n",
         .description="Normalize reconstructed Dolby Vision codes"};
     if(!pl_shader_custom(sh,&normalize))return false;
     pl_shader_decode_color_ex(sh,&(struct pl_color_decode_args){.repr=&repr,.cb1_dovi_linear=true});
@@ -3233,6 +3238,21 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const bool replace = render->curve && pl_cb1_hdr_mapping_active(render->curve->hdr_mapping);
     struct pl_color_map_args args = {.src=plan->source.color,.dst=plan->target,
         .state=render->state,.prelinearized=true,.cb1_tone_map=replace ? NULL : &plan->tone};
+    /* The unshaped map is constant below the display floor. Keep the
+     * shared endpoint exact through PQ and gain LUT interpolation. L8
+     * colour-only trims preserve neutrals, L2 can also affect their gain. */
+    const float floor_nits=plan->creative.policy.expert_black_nits;
+    const bool shared_floor=!render->curve || !render->curve->count || render->curve->output[0]==floor_nits;
+    const bool plateau=floor_nits>0 && shared_floor && !replace && !plan->shadow_offset &&
+        !plan->mid_contrast_bias && !(plan->creative.applied_levels&(1u<<2)) &&
+        !plan->tone_shape[0] && !plan->tone_shape[1] && !plan->tone_shape[2];
+    const float floor_linear=floor_nits/PL_COLOR_SDR_WHITE;
+    const struct pl_shader_var floor_var={.var=pl_var_float("player_led_floor"),.data=&floor_linear,.dynamic=true};
+    if(plateau && !pl_shader_custom(p->sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,.variables=&floor_var,.num_variables=1,
+        .header="bool player_led_at_floor;\n",
+        .body="player_led_at_floor=color.r<=player_led_floor && color.r==color.g && color.r==color.b;\n"}))
+        return (struct pl_hook_res){.failed=true};
     if (replace) {
         args.dst.hdr.min_luma = plan->creative.policy.expert_black_nits;
         const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping};
@@ -3268,6 +3288,10 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
          pl_shader_cb1_display_curve_at_cap(p->sh,render->state,render->curve,&plan->tone,target,
              processing && processing->lut_count ? cb1_hdr10_expert_linear_cap(&plan->creative.policy) : 0));
     if(trimmed && sample_black && !pl_shader_custom(p->sh,&zero))
+        return (struct pl_hook_res){.failed=true};
+    if(trimmed && plateau && !pl_shader_custom(p->sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .body="if(player_led_at_floor)color.rgb=vec3(player_led_floor);\n"}))
         return (struct pl_hook_res){.failed=true};
     if (trimmed && render->studio_peak)
         pl_shader_cb1_sample_peak(p->sh,render->studio_peak,target,NULL);
@@ -3333,6 +3357,10 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
         return CB1_MASTER_UNSUPPORTED;
     struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
         (struct pl_cb1_luminance_curve){0};
+    /* Apply the display floor before building gains, even if a profile
+     * was authored for a lower black level. */
+    for(unsigned i=0;i<points.count;i++)
+        points.output[i]=fmaxf(points.output[i],policy->expert_black_nits);
     resolve_hdr_base(&points,source,metadata,bytes);
     resolve_dynamic_peak(r,&points,source,metadata,bytes,0,pts);
     struct player_led_render render={.state=&r->creative_state,.gui=gui,.curve=local_curve_active(&points) ? &points : NULL,.studio_peak=r->studio_peak};
@@ -3607,6 +3635,20 @@ pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
     "    return cb1_carrier(uvec2(floor(limited/float(1u<<padding)+.5))<<padding);\n" \
     "}\n"
 
+static bool player_led_pq(pl_shader sh)
+{
+    /* ST 2084. Form z=(1-v)/(1+v) directly from the PQ rational v.
+     * This avoids rounding v near 1 before the large exponent. For
+     * 0..10000 nits z <= 21/235, so the omitted terms in -2*atanh(z)
+     * after z^7 contribute less than 1e-10 to log(v). */
+    return pl_shader_custom(sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .body="{vec3 r=pow(max(color.rgb,0.0)*(203.0/10000.0),vec3(2610.0/16384.0));\n"
+              "vec3 z=21.0*(1.0-r)/(235.0+4805.0*r), u=z*z;\n"
+              "color.rgb=exp((-2523.0/16.0)*z*(1.0+u*(1.0/3.0+u*(1.0/5.0+u/7.0))));}\n",
+        .description="Encode player-led PQ"});
+}
+
 static bool player_led_compute_init(struct player_led_compute *c, pl_gpu gpu)
 {
     if (c->tried)
@@ -3617,7 +3659,10 @@ static bool player_led_compute_init(struct player_led_compute *c, pl_gpu gpu)
     pl_shader pq = pl_shader_alloc(NULL, pl_shader_params(.gpu=gpu,.cb1_stable_pq=true));
     if (!pq)
         return false;
-    pl_shader_delinearize(pq, &pl_color_space_hdr10);
+    if (!player_led_pq(pq)) {
+        pl_shader_free(&pq);
+        return false;
+    }
     const struct pl_shader_res *function = pl_shader_finalize(pq);
     if (!function || function->num_variables || function->num_descriptors ||
         function->num_vertex_attribs || function->num_constants ||
@@ -3861,8 +3906,10 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
         "color=lldv_code(y,odd?c.y:c.x,lldv_padding);\n",
     };
     for (int i = 0; ok && i < 3; i++) {
-        if (policy)
-            pl_shader_delinearize(shader, &pl_color_space_hdr10);
+        if (policy && !player_led_pq(shader)) {
+            ok=false;
+            break;
+        }
         ok = pl_shader_custom(shader, &(struct pl_custom_shader){
             .input=PL_SHADER_SIG_COLOR, .output=PL_SHADER_SIG_COLOR, .body=steps[i],
         });
