@@ -36,7 +36,7 @@
   "src/dvbridge_placebo.h": "7a6d76fc157288b296128a6eea352c8eaa0754a2b08333cace4f7f7ded170d33",
   "src/dvbridge_policy.c": "500e75ee956dd61c63f40a9f0f57e4fb99b31b2b08043e1519092960b56fe926",
   "src/dvbridge_policy.h": "bdb0787a2bd1a68536ea5150bab66dfbb9246aab49edb87c53486eaa5bb3a743",
-  "src/dvbridge_render.c": "7d2fc424ad66e4f910b8d0718868db23f486ccf18a0fbcffb7f4c9ab9705804c",
+  "src/dvbridge_render.c": "cfd24227d8eb31fc1abe407e8710ce696e6a3486b4202719a1c051373b0ab898",
   "src/dvbridge_fel_seek.h": "8738a4495c7716ff73257db6dce6066eb2ab7fdc68da544dedea688df044df3b",
   "src/dvbridge_mel_packet.h": "7438c5d4a8911ff265025614caa877defa2bcf45932811ad8521212d063af7c1",
   "src/dvbridge_render.h": "151f929eca4b8112c3debd84eceb2137b4fdf3b7fe38fac1faf80861db996690",
@@ -86,5 +86,6 @@
   "src/cb1_sdr_expansion.c": "f65bc0d001f4ce7ddbadaf8395923eb93d92563d359f8eb4f46d807f7a188ed7",
   "src/cb1_hdr10_curve_surface.h": "f7dac2a2877f5439569a01ac04c1de970cb0feda5175e01063b5df3b548c43b9",
   "src/dvbridge_gl_api.h": "5af6593cce78f514b1a45de0b2d7293ecb84f450719a8cde079e0517f0257dc1",
-  "src/dvbridge_hevc_packet.h": "61774d7a543f2084b2cf0bc8c95d80fed8986121a2719d8a5f1cc04109407a30"
+  "src/dvbridge_hevc_packet.h": "61774d7a543f2084b2cf0bc8c95d80fed8986121a2719d8a5f1cc04109407a30",
+  "src/cb1_l8_precision_glsl.h": "bad54680693fbec3af2f513dd96acf9fbebfff7a5af05147bdbc2c28552dce65"
 }
