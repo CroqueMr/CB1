@@ -511,6 +511,14 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
 #undef BLEND
     c.player_led=p->player_led;
     c.one_anchor=c.present^d.present;c.present|=d.present;c.peak_nits=p->policy.tv.peak_nits;
+    struct pl_raw_primaries display;
+    /* L8 primaries identify the grade. In player-led mode the pixel and
+     * its headroom are both in the display basis, even beyond that grade. */
+    if(p->player_led){
+        display=cb1_display_primaries(&p->policy);
+        if(!pl_primaries_valid(&display))return false;
+        prim=&display;
+    }
     pl_matrix3x3 forward=pl_ipt_rgb2lms(prim),inverse=pl_ipt_lms2rgb(prim),xyz=pl_get_rgb2xyz_matrix(prim);
     double sum=(double)xyz.m[1][0]+xyz.m[1][1]+xyz.m[1][2];
     if(!isfinite(sum) || sum<=0)return false;

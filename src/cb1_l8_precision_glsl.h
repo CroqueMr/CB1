@@ -99,12 +99,8 @@
 "    int i = v.h.r>v.h.g ? 0 : 1;\n" \
 "    return l8lane(v,v.h.b>v.h[i]?2:i);\n" \
 "}\n" \
-"vec3 l8refine(vec3 source,vec3 adjusted,vec3 residual,float approximateRoom) {\n" \
+"vec3 l8refine(vec3 source,vec3 adjusted,float approximateRoom) {\n" \
 "    L8 rgb = l8scale(l8v(source),203.);\n" \
-"    #ifdef CB1_CROSS_GAMUT_TRIM\n" \
-"    rgb.h = clamp(rgb.h,vec3(0.),vec3(cm4_sop.w));\n" \
-"    rgb.l = mix(rgb.l,vec3(0.),notEqual(residual,vec3(0.)));\n" \
-"    #endif\n" \
 "    if(any(notEqual(cm4_flags.xyz,vec3(0.)))) rgb=l8v(adjusted);\n" \
 "    L8 n = l8matrix(cm4_rgb_lms,rgb), q = l8pq(n);\n" \
 "    L8 a = l8sub(l8lane(q,0),l8lane(q,1)), b = l8sub(l8lane(q,2),l8lane(q,1));\n" \
@@ -126,12 +122,7 @@
 "    if(t.h.x>0. && t.h.x>0.45*approximateRoom) {\n" \
 "        L8 boosted = rgb;\n" \
 "        if(gain.h.x>1.) boosted = l8decode(q,I,gain,l8s(0.),n,rgb);\n" \
-"        L8 display = rgb;\n" \
-"        #ifdef CB1_CROSS_GAMUT_TRIM\n" \
-"        display = l8matrix(cm4_to_display,l8add(rgb,l8v(residual)));\n" \
-"        boosted = l8matrix(cm4_to_display,l8add(boosted,l8v(residual)));\n" \
-"        #endif\n" \
-"        L8 m = l8top(display), v = l8top(boosted);\n" \
+"        L8 m = l8top(rgb), v = l8top(boosted);\n" \
 "        L8 top = l8pq(m.h.x>v.h.x ? m : v);\n" \
 "        L8 room = l8div(l8sub(L8(vec3(cm4_peak_pq.x),vec3(cm4_peak_pq.y)),top),l8scale(top,4.));\n" \
 "        if(room.h.x<=0.) t = l8s(0.);\n" \

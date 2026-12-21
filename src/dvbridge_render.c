@@ -523,7 +523,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     const unsigned counts[]={4,4,3,9,9,9,6,6,6};
     for(unsigned i=0;i<9;i++)for(unsigned j=0;j<counts[i];j++)if(!isfinite(fields[i][j]))return false;
     if(!flags[0] && !flags[1] && !flags[2] && !flags[3])return true;
-    const bool convert=working && !pl_raw_primaries_equal(working,authored);
+    const bool convert=working && !c->player_led && !pl_raw_primaries_equal(working,authored);
     if(convert && !player_led_convert(sh,working,authored,"player_led_to_trim"))
         return false;
     /* Saturation alone can cancel a channel just as strongly as Chroma Weight. */
@@ -534,11 +534,6 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     float peak_pq[2]={pq_hi,pq-pq_hi};
     float tail[3]={cw-shape[2],sg,c->saturation_gain-sg};
     if(weight)pthread_once(&l8_pq_once,l8_pq_init);
-    float to_display[3][3];
-    if(weight && convert){
-        const pl_matrix3x3 m=pl_get_color_mapping_matrix(authored,working,PL_INTENT_RELATIVE_COLORIMETRIC);
-        for(int i=0;i<3;i++)for(int j=0;j<3;j++)to_display[j][i]=m.m[i][j];
-    }
     struct pl_shader_var vars[]={
         {.var=pl_var_vec4("cm4_sop"),.data=sop,.dynamic=true},
         {.var=pl_var_vec4("cm4_shape"),.data=shape,.dynamic=true},
@@ -557,13 +552,12 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
         {.var=pl_var_vec3("cm4_tail"),.data=tail,.dynamic=true},
         {.var=pl_var_vec2("cm4_peak_pq"),.data=peak_pq,.dynamic=true},
         {.var={.name="cm4_pq_table",.type=PL_VAR_FLOAT,.dim_v=4,.dim_m=1,
-            .dim_a=sizeof(l8_pq_table)/(4*sizeof(float))},.data=l8_pq_table},
-        {.var=pl_var_mat3("cm4_to_display"),.data=to_display,.dynamic=true}};
+            .dim_a=sizeof(l8_pq_table)/(4*sizeof(float))},.data=l8_pq_table}};
     char prelude[128];
     snprintf(prelude,sizeof(prelude),"%s%s%s",convert?"#define CB1_CROSS_GAMUT_TRIM\n":"",
         weight?"#define CB1_L8_CW\n":"",weight && c->saturation_gain==1?"#define CB1_L8_UNIT_SG\n":"");
     const struct pl_custom_shader trim={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .variables=vars,.num_variables=weight?(convert?18:17):14,.description="Independent CB1 CM4 linear-nits controls",
+        .variables=vars,.num_variables=weight?17:14,.description="Independent CB1 CM4 linear-nits controls",
         .prelude=prelude,
         /* Relative ST.2084 evaluation retains small chromatic differences. */
         .header="#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 320)\n#define CB1_CM4_FMA fma\n#else\n#define CB1_CM4_FMA(a,b,c) ((a)*(b)+(c))\n#endif\n"
@@ -628,10 +622,6 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float room=0.0;"
             "if(t>0.0){vec3 display=rgb,boosted=rgb;"
             "if(sg>1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u);\n"
-            "#ifdef CB1_CROSS_GAMUT_TRIM\n"
-            "display=cm4_to_display*(rgb+residual);"
-            "boosted=cm4_to_display*(boosted+residual);\n"
-            "#endif\n"
             "display=max(display,boosted);"
             "float top=max(display.r,max(display.g,display.b));"
             "vec2 v=vec2(cb1_cm4_pq(vec3(top)).x,cm4_peak_pq.x);"
@@ -644,11 +634,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
              * with compensated arithmetic. Never floor or bias the channel. */
             "float mag=max(max(result.r,result.g),max(result.b,max(rgb.r,max(rgb.g,rgb.b))));"
             "if(any(lessThan(abs(result),vec3(mag/8192.0)))){\n"
-            "#ifdef CB1_CROSS_GAMUT_TRIM\n"
-            "result=l8refine(color.rgb,rgb,residual,room);\n"
-            "#else\n"
-            "result=l8refine(color.rgb,rgb,vec3(0),room);\n"
-            "#endif\n"
+            "result=l8refine(color.rgb,rgb,room);\n"
             "}\n"
             "#endif\n"
             "rgb=result;}\n"
@@ -880,10 +866,17 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             else
                 pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
                     authored.count ? &authored : NULL, h->shadow_offset, h->mid_contrast_bias);
+            /* The adapter carries nominal RGB. Evaluate trims and the
+             * output bound in the same display space as player_led_map. */
+            const struct pl_raw_primaries *basis=pl_raw_primaries_get(h->creative_target.primaries);
+            const struct pl_raw_primaries *display=&h->creative_target.hdr.prim;
+            const bool edid=h->creative_plan.policy.lldv_edid_version;
+            if(edid)h->failed|=!player_led_convert(p->sh,basis,display,"expert_to_display");
             if (h->cm4)
-                h->failed |= !creative_cm4_shader(p->sh, h->cm4, &h->creative_target.hdr.prim,
-                                                  &h->creative_plan.cm4_output.primaries, replace);
+                h->failed |= !creative_cm4_shader(p->sh,h->cm4,display,
+                                                   &h->creative_plan.cm4_output.primaries,replace);
             h->failed|=!cb1_hdr10_expert_trim(p->sh,&h->creative_plan,h->creative_target.primaries);
+            if(edid)h->failed|=!player_led_convert(p->sh,display,basis,"expert_from_display");
             if(h->studio_peak)pl_shader_cb1_sample_peak(p->sh,h->studio_peak,
                 pl_raw_primaries_get(h->creative_target.primaries),sample_area);
             h->failed|=!pl_shader_cb1_apply_processing_bounded(p->sh,h->creative_state,processing,
@@ -2509,9 +2502,14 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if(processing && cb1_processing_prepare(&r->processing,r->gpu,
             source,metadata,bytes,paired,processing&~r->processing_failed_groups))
         params.cb1_processing=&r->processing.view;
+    /* Preserve out-of-gamut highlights until display mapping. An
+     * intermediate PQ encoding can clip a reconstructed RGB component. */
+    const bool native_edid=policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
+        policy->lldv_edid_version && !cropped_source && !geometry.x && !geometry.y &&
+        geometry.width==geometry.source_width && geometry.height==geometry.source_height;
     params.cb1_dovi_linear=(enhanced_reconstruction && r->enhanced_linear) ||
         ((session || (policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)) &&
-         (native_stage || (geometry.source_width==3840 && geometry.source_height==2160 &&
+         (native_edid || native_stage || (geometry.source_width==3840 && geometry.source_height==2160 &&
          !geometry.x && !geometry.y && geometry.width==3840 && geometry.height==2160)));
     if(enhanced_reconstruction && r->enhanced_input)
         params.min_fbo_precision=r->enhanced_input->params.format->component_depth[0];
