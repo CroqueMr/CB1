@@ -1,14 +1,14 @@
 ![CB1 Engine — Dolby Vision Master Reference, HDR10+, LLDV and HDR to Dolby Vision](docs/images/cb1-engine-banner.svg)
 
-# CB1 v2.3
+# CB1 v2.4
 
 CB1 reconstructs Dolby Vision pictures, converts between SDR and HDR formats
 and prepares output metadata. The player links `dvbridge_core`, a C11 static
 library, directly into its render path.
 
-Player Information reports **CB1 2.3** and a separate [circuit version](docs/CIRCUITS.md)
-for each processing path. The two LLDV Reference circuits report **1.5**.
-The four LLDV Rendering conversions report **1.2**. LibreELEC versions the
+Player Information reports **CB1 2.4** and a separate [circuit version](docs/CIRCUITS.md)
+for each processing path. The two LLDV Reference circuits report **1.6**.
+The four LLDV Rendering conversions report **1.3**. LibreELEC versions the
 complete image independently.
 
 ## Dolby Vision profiles
