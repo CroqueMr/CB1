@@ -403,6 +403,8 @@ bool dvbridge_render_hdr10_policy_resolve(struct dvbridge_renderer *renderer, pl
     bool flip_y, bool limited, unsigned bits);
 /* Pack the composed BT.2020 PQ frame without a second transfer function. */
 bool dvbridge_render_hdr10_policy_pack422(struct dvbridge_renderer *renderer, pl_tex carrier);
+bool dvbridge_render_hdr10_policy_pack422_depth(struct dvbridge_renderer *renderer,
+    pl_tex carrier, unsigned bits);
 /* After actual successful presentation only. Caller retains final targets
  * through display completion. This function never owns or frees them. */
 bool dvbridge_render_policy_commit(struct dvbridge_renderer *renderer,

@@ -862,9 +862,21 @@ static void check_fel(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_fra
     reference_read(gpu,dvbridge_render_texture(r),0,0,8,1,pq);
     for(unsigned i=0;i<32;i++)
         if(i%4!=3)assert(fabs(wire_pq(linear[i],hdr.tv.peak_nits)-pq[i]) < 1.0/4095);
+    assert(!dvbridge_render_hdr10_policy_pack422_depth(r,carrier,8));
+    assert(!dvbridge_render_hdr10_policy_pack422_depth(r,carrier,11));
     assert(dvbridge_render_hdr10_policy_pack422(r,carrier));
-    uint8_t raster[32],compute[32];
+    uint8_t raster[32],compute[32],ten[32];
     read_pack(gpu,carrier,raster);
+    assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,10));
+    read_pack(gpu,carrier,ten);
+    assert(memcmp(ten,raster,sizeof ten));
+    for(unsigned i=0;i<32;i+=4){
+        assert((ten[i+2]&0x33)==0 && ten[i+3]==255);
+        const int y=(ten[i+1]<<4)+(ten[i+2]&15);
+        const int c=(ten[i]<<4)+(ten[i+2]>>4);
+        assert(abs(y-((raster[i+1]<<4)+(raster[i+2]&15)))<=2);
+        assert(abs(c-((raster[i]<<4)+(raster[i+2]>>4)))<=2);
+    }
     if(gpu->glsl.gles && gpu->glsl.version>=310){
         GLuint name;
         glGenTextures(1,&name);
@@ -876,6 +888,9 @@ static void check_fel(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_fra
         assert(packed && dvbridge_render_hdr10_policy_pack422(r,packed));
         read_pack(gpu,packed,compute);
         assert(!memcmp(raster,compute,sizeof raster));
+        assert(dvbridge_render_hdr10_policy_pack422_depth(r,packed,10));
+        read_pack(gpu,packed,compute);
+        assert(!memcmp(ten,compute,sizeof ten));
         pl_tex_destroy(gpu,&packed);
         glDeleteTextures(1,&name);
     }
