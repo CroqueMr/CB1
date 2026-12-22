@@ -4457,11 +4457,17 @@ bool dvbridge_render_hdr10_policy_resolve(struct dvbridge_renderer *r, pl_tex ou
 
 bool dvbridge_render_hdr10_policy_pack422(struct dvbridge_renderer *r, pl_tex carrier)
 {
-    if (!r || !r->policy_ready || !r->ready ||
+    return dvbridge_render_hdr10_policy_pack422_depth(r, carrier, 12);
+}
+
+bool dvbridge_render_hdr10_policy_pack422_depth(struct dvbridge_renderer *r,
+    pl_tex carrier, unsigned bits)
+{
+    if ((bits != 10 && bits != 12) || !r || !r->policy_ready || !r->ready ||
         r->policy_pending.policy.mode != DVBRIDGE_MODE_HDR10_EXPERT ||
         r->reconstructed_color.primaries != PL_COLOR_PRIM_BT_2020 ||
         r->reconstructed_color.transfer != PL_COLOR_TRC_PQ ||
-        !pack_hdmi_422(r, NULL, r->rgb, carrier, 12, true))
+        !pack_hdmi_422(r, NULL, r->rgb, carrier, bits, true))
         return false;
     r->policy_pending.resolved = true;
     r->policy_pending.final_target = carrier;
