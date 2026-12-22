@@ -1,15 +1,15 @@
 # Engine and circuits
 
-**CB1 2.3** is the engine version for R2.2.1. The table lists the identifiers reported by Player Information.
+**CB1 2.4** is the engine version for R2.2.2. The table lists the identifiers reported by Player Information.
 
 | Circuit | Version |
 | --- | --- |
-| Dolby Vision to Dolby Vision Reference | `CB1-DVDVR.1.1` |
-| Dolby Vision Master Reference | `CB1-DVDVMR.1.1` |
-| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.2` |
+| Dolby Vision to Dolby Vision Reference | `CB1-DVDVR.1.2` |
+| Dolby Vision Master Reference | `CB1-DVDVMR.1.2` |
+| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.3` |
 | Dolby Vision to HDR10 Rendering | `CB1-DVHDR10B.1.1` |
-| LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.5` |
-| LLDV Reference – Native | `CB1-DVLLDV.1.5` |
+| LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.6` |
+| LLDV Reference – Native | `CB1-DVLLDV.1.6` |
 | Dolby Vision to HDR10+ | `CB1-DVHDR10P.1.1` |
 | Dolby Vision to Dolby Vision Adaptive HDR Mapping | `CB1-DVDVA.1.0` |
 | HDR10 to Dolby Vision Rendering, AI-assisted | `CB1-HDR10DVR.1.1` |
@@ -21,10 +21,10 @@
 | Plain HLG to Dolby Vision Rendering | `CB1-HLGDVR.1.1` |
 | SDR to HDR10 Rendering | `CB1-SDRHDR10.1.0` |
 | SDR to Dolby Vision Rendering | `CB1-SDRDVR.1.1` |
-| HLG to Dolby Vision LLDV Rendering | `CB1-HLGLLDV.1.2` |
-| HDR10+ to Dolby Vision LLDV Rendering | `CB1-HDR10PLLDV.1.2` |
-| HDR10 to Dolby Vision LLDV Rendering | `CB1-HDR10LLDV.1.2` |
-| SDR to Dolby Vision LLDV Rendering | `CB1-SDRLLDV.1.2` |
+| HLG to Dolby Vision LLDV Rendering | `CB1-HLGLLDV.1.3` |
+| HDR10+ to Dolby Vision LLDV Rendering | `CB1-HDR10PLLDV.1.3` |
+| HDR10 to Dolby Vision LLDV Rendering | `CB1-HDR10LLDV.1.3` |
+| SDR to Dolby Vision LLDV Rendering | `CB1-SDRLLDV.1.3` |
 
 Both SDR conversions decode the source matrix, range and transfer before mapping
 linear color to BT.2020. Their shared fixed curve maps a neutral 90% BT.1886
