@@ -88,7 +88,9 @@ static void check_mid_contrast_inputs(void)
                 assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
                 assert(plan.tone.function==&pl_tone_map_clip);
                 assert(plan.scene.max_pq==plan.creative.analysis[1]+256);
-                assert(!!(plan.creative.applied_levels&(1u<<3))==(mid && field>=0));
+                assert(plan.tone.input_avg==1800.f/4095 && !plan.tone.cb1_l3_mid);
+                assert(plan.creative.analysis[2]==(field==2?2056:1800));
+                assert(!!(plan.creative.applied_levels&(1u<<3))==(mid && (field==0 || field==1)));
                 assert(!!(plan.creative.l8_coverage.applied&(1u<<7))==mid);
                 assert(!!(plan.creative.l8_coverage.preserved&(1u<<7))!=mid);
             }
@@ -577,7 +579,7 @@ static void player_led_plan(void)
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
     assert(p.creative.analysis[1]==3015 && p.creative.analysis[2]==1564);
     assert(p.creative.applied_levels&(1u<<3));
-    assert(fabs(p.tone.input_avg-1564.f/4095)<1e-7);
+    assert(p.tone.input_avg==1500.f/4095 && !p.tone.cb1_l3_mid);
     assert(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && cm4.sop[0]==1);
     assert(p.tone_shape[0]==.5 && !p.creative.l2_coverage.applied);
     assert(p.creative.l8_coverage.applied==1 && p.creative.l8_coverage.preserved==0x3fe);
@@ -687,6 +689,36 @@ static AVDOVIDmData l3_offsets(unsigned minimum, unsigned maximum, unsigned aver
     };
 }
 
+static void player_led_l3_progression(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
+    *av_dovi_get_ext(m,2)=clip_anchor(1,2048);
+    const unsigned words[]={0,903,1296,1648,2048,2443,2672,2951,4095};
+    const float probe=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,100);
+    for(unsigned route=0;route<2;route++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={2600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        float prev=1;
+        for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++){
+            *av_dovi_get_ext(m,1)=l3_offsets(2219,2048,words[i]);
+            struct cb1_hdr10_expert_plan p;
+            struct dvbridge_cm4_coefficients c;
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(p.tone.function==&pl_tone_map_st2094_10 && p.scene.max_pq==3849);
+            assert(p.tone.cb1_l3_mid==(int)words[i]-2048);
+            assert(p.tone.input_avg==2290.f/4095);
+            const float light=pl_tone_map_sample(probe,&p.tone);
+            assert(light<prev);
+            prev=light;
+        }
+    }
+    av_free(m);
+}
+
 static void player_led_clip_sign(void)
 {
     size_t bytes;
@@ -704,8 +736,9 @@ static void player_led_clip_sign(void)
             struct dvbridge_cm4_coefficients c;
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert(p.creative.analysis[1]==3079 && p.creative.analysis[2]==3079);
-            assert(p.scene.max_pq==(word==2049?3080:3079));
-            assert(!!(p.creative.l8_coverage.applied&(1u<<7))==(word==2049));
+            /* A saturated L3 mean cannot cancel a negative Clip word. */
+            assert(p.scene.max_pq==3079+word-2048);
+            assert(!!(p.creative.l8_coverage.applied&(1u<<7))==(word!=2048));
         }
     }
     av_free(m);
@@ -749,12 +782,14 @@ static void player_led_l3_average_limits(void)
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
         assert(!p.creative.analysis[2] && p.tone.input_avg_present);
         assert(p.tone.constants.knee_default==0.4f);
-        const float black=pl_tone_map_sample(.5f,&p.tone);
+        assert(p.tone.input_avg==2290.f/4095 && p.tone.cb1_l3_mid==-2048);
+        const float lifted=pl_tone_map_sample(.5f,&p.tone);
         av_dovi_get_ext(m,0)->l1.avg_pq=0;
         *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2048);
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
         assert(p.tone.input_avg_present && !p.tone.input_avg);
-        assert(pl_tone_map_sample(.5f,&p.tone)==black);
+        const float black=pl_tone_map_sample(.5f,&p.tone);
+        assert(!p.tone.cb1_l3_mid && lifted>black);
         av_dovi_get_ext(m,0)->l1.avg_pq=1;
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
         assert(p.tone.input_avg_present && p.tone.input_avg>0);
@@ -1069,6 +1104,7 @@ int main(void)
 {
     l2_preserves_authored_endpoint();
     optional_l6_mastering_range();
+    player_led_l3_progression();
     player_led_l3_average_limits();
     player_led_optional_levels();
     player_led_missing_and_black_scene();
