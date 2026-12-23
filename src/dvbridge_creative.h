@@ -107,6 +107,7 @@ struct dvbridge_creative_plan {
     enum dvbridge_creative_reason reason;
     struct dvbridge_policy policy;
     uint16_t analysis[3]; /* Effective L1 min,max,avg, with L3 applied once. */
+    int16_t l3_mid; /* Signed authored offset before bounding the scene mean. */
     double target_pq, master_pq, codes[5]; /* SOP, chroma, saturation, 12-bit code domain. */
     struct pl_raw_primaries mastering_primaries;
     uint32_t applied_levels, preserved_levels;

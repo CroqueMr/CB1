@@ -1754,6 +1754,51 @@ static void check_l8_lift(struct dvbridge_renderer *renderer, pl_gpu gpu,
     av_free(isolated);
 }
 
+static void check_l3_mid_contrast(pl_gpu gpu,struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,pl_tex target)
+{
+    /* The L3 sweep must not move the L8 contrast pivot. Include the two
+     * formerly identical positive words and the reversal near 11 nits. */
+    const unsigned ramp[]={0,160,314,430,520,650,740,960};
+    struct pl_frame src=ramp_frame(gpu,8,8,512,512,ramp);
+    AVDOVIMetadata *m=av_memdup(meta,bytes);
+    assert(m);
+    m->num_ext_blocks=3;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
+    AVDOVIDmData *trim=av_dovi_get_ext(m,2);
+    *trim=player_led_colour_anchor(1,2048,2048);
+    trim->l8.target_mid_contrast=0;
+    trim->dvbridge_original_bytes[10]=0;
+    const unsigned words[]={2048,903,1296,1648,2048,2443,2672,2951,2048};
+    struct dvbridge_policy policy=*base;
+    policy.tv.peak_nits=2600;
+    policy.expert_black_nits=0;
+    for(unsigned hdr=0;hdr<2;hdr++){
+        if(hdr){
+            policy.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+            policy.lldv_edid_generation=policy.lldv_edid_version=0;
+            memset(policy.lldv_primaries,0,sizeof(policy.lldv_primaries));
+        }
+        float neutral[32],prev[32],pixels[32];
+        for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++){
+            const unsigned v=words[i];
+            *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=3,.l3={2219,2048,v},
+                .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+                .dvbridge_original_bytes={0x8a,0xb8,0,v>>4,(v&15)<<4}};
+            struct dvbridge_creative_plan cp=render_creative_receipt(renderer,&policy,&src,m,bytes,target,NULL);
+            assert(cp.l8_coverage.applied&(1u<<6));
+            reference_read(gpu,hdr?dvbridge_render_texture(renderer):target,0,0,8,1,pixels);
+            if(!i)memcpy(neutral,pixels,sizeof(neutral));
+            if(v==2048)assert(!memcmp(neutral,pixels,sizeof(neutral)));
+            if(i>=2 && v>words[i-1])
+                for(int x=2;x<=5;x++)assert(pixels[4*x]<prev[4*x]);
+            memcpy(prev,pixels,sizeof(prev));
+        }
+    }
+    av_free(m);
+    free_source(gpu,src);
+}
+
 static void check_l8_mid_contrast(struct dvbridge_renderer *renderer, pl_gpu gpu,
                                   const struct dvbridge_policy *base, const struct pl_frame *source,
                                   const AVDOVIMetadata *metadata, size_t bytes, pl_tex target)
@@ -1879,6 +1924,7 @@ int main(int argc,char **argv)
     check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_pq_response(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_lift(renderer,gpu,&policy,&source,meta,bytes,output);
+    check_l3_mid_contrast(gpu,renderer,&policy,meta,bytes,output);
     check_l8_mid_contrast(renderer, gpu, &policy, &source, meta, bytes, output);
     const struct dvbridge_curve_config curve={.revision=1,.source_hdr=true,.output_hdr10=true,
         .target_nits=1000,.sdr_white_nits=203,.num_points=3,.points={{0,0},{200,80},{10000,1000}}};

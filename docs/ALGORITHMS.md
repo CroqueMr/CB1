@@ -144,7 +144,29 @@ Disable the TV's additional dynamic tone mapping when using this player-led mapp
 
 ### Tone and creative controls
 
-The runtime resolves valid L1 maximum/average with applicable L3 offsets.
+Both LLDV outputs keep the signed L3 Mid Tone Offset separate from the
+measured L1 mean. The mean, bounded by the resolved scene endpoints, anchors
+automatic adaptation, L8 Mid Contrast and the lower limit for Highlight
+Clipping. The reported effective average still includes the bounded L3 shift.
+
+For compression, CB1 moves only the destination knee of the ST 2094-10
+rational. Normalize input and output light separately between the common
+black floor and their respective peaks. In these coordinates the curve is
+`f(x) = a x / (1 + (a - 1) x)`, where `a` is the output knee odds divided by
+the input knee odds and `odds(x) = x / (1 - x)`. With
+`d = (L3.avg_pq_offset - 2048) / 2048`, CB1 interpolates log(a) by
+`abs(d)` towards the following limits.
+
+- A negative offset lifts midtones towards unit slope at black in absolute
+  light. The limiting coefficient is `(source_peak - B) / (T - B)`.
+- A positive offset darkens midtones towards proportional scaling, with
+  limiting coefficient 1.
+
+This is CB1's L3 policy. The neutral word keeps the original curve exactly.
+The authored word can still move the knee after the reported mean reaches
+an endpoint. Both endpoints stay fixed. A scene that fits the display uses
+the existing clip path, with no midtone offset applied.
+
 When compressing, a valid minimum L3 offset shifts the source sampling positions
 in the lowest quarter of the same PQ LUT. The warp is monotone, fixes the black
 and peak endpoints, fades out as compression vanishes and leaves the display's
@@ -181,13 +203,13 @@ grading gamut before applying the trim can reverse its chroma response.
 A validated L10 can identify the grading primaries and PQ bounds
 without declaring a transfer. Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
 maximum by the signed clip word in PQ12 before the tone LUT is generated.
-The bound stays above the effective scene average where possible and never
+The bound stays above the L1 anchor where possible and never
 exceeds 4095. The player retains the original scene analysis. An invalid
 scene leaves the fallback mapping alone.
 
 L8 Mid Contrast uses the signed derivative change (word - 2048) / 4096.
 Interpolate that value between anchors. In source PQ, measure the signed
-distance d from the effective scene average. Let r be the distance from the
+distance d from the bounded L1 mean. Let r be the distance from the
 average to the scene minimum on the dark side or to the adjusted scene
 maximum on the bright side. Inside that interval add
 `bias * d * (1 - abs(d)/r)^2` to the mapped PQ sample before SOP.
@@ -208,12 +230,11 @@ The transform is exact up to |y - x| = h. Beyond h, the displacement
 magnitude becomes `h * (2 - h / |y - x|)`. A coupled lift already carries
 its own slope compensation. The shoulders are a CB1 output policy.
 All these operations share one LUT. The remaining
-pointwise controls operate in the authored linear RGB basis. The renderer preserves excursions outside that
-basis and returns to the display basis before output. Compatibility L2 uses
+player-led colour controls use the full linear RGB pixel in display primaries.
+The grading primaries identify the selected trim. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. On CM4, a
 signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
-A zero average caused by this offset uses the minimum knee, since the mapping
-library otherwise reads zero as missing. A player-led L3 maximum above full scale
+A measured L1 average of zero remains distinct from missing scene analysis. A player-led L3 maximum above full scale
 saturates at 4095 before the average is bounded. Crossed endpoints retain the L1 fallback.
 
 CB1 interpolates decoded controls between eligible targets in PQ. Above
