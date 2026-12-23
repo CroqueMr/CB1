@@ -29,7 +29,9 @@ bool dvbridge_fel_submit_layers(struct dvbridge_fel *fel, const AVPacket *enhanc
                                const struct dvbridge_fel_source *source);
 /* Optional reason is set only when the final drain identifies a specific fault. */
 bool dvbridge_fel_drain(struct dvbridge_fel *fel, const char **reason);
-/* 1: exact pair, 0: need input, 2: discard preroll, -1: missing pair / failure. */
+/* A repeated packed EL behind the decoder frontier left this BL without a residual. */
+#define DVBRIDGE_FEL_RETIRED (-2)
+/* 1: exact pair, 0: need input, 2: discard preroll. Negative values are fatal. */
 int dvbridge_fel_take(struct dvbridge_fel *fel, int64_t pts, AVFrame **frame);
 /* The caller supplies the current BL picture's own RPU. Return 3 if it proves
  * no residual is needed. Disc EL references are retained until a self-contained IDR. */

@@ -123,7 +123,8 @@ struct dvbridge_fel {
     bool source_timed;
     bool source_no_rasl;
     int64_t source_taken;
-    bool mel_deferred, el_started, packed_identity_lost;
+    bool mel_deferred, el_started;
+    enum { PACKED_OK, PACKED_AMBIGUOUS, PACKED_RETIRED } packed_loss;
     enum unpaired_mel unpaired_mel;
 };
 
@@ -230,7 +231,8 @@ static void clear_queues(struct dvbridge_fel *f)
     f->source_timed = false;
     f->source_no_rasl = false;
     f->source_taken = AV_NOPTS_VALUE;
-    f->mel_deferred = f->el_started = f->packed_identity_lost = false;
+    f->mel_deferred = f->el_started = false;
+    f->packed_loss = PACKED_OK;
     f->unpaired_mel = MEL_UNVERIFIED;
 }
 
@@ -440,7 +442,7 @@ static bool pump(struct dvbridge_fel *f)
         return false;
     if (!f->opened)
         return true;
-    if (f->packed_identity_lost)
+    if (f->packed_loss)
         goto lost;
     if (!receive_frames(f))
         goto fail;
@@ -463,9 +465,21 @@ static bool pump(struct dvbridge_fel *f)
             av_log(f->decoder, AV_LOG_WARNING,
                    "FEL decode: ambiguous enhancement epoch at picture %lld (EL NAL type %d); residual identity unavailable\n",
                    (long long)f->packets[0].order, vcl_type(packet, f->enhancement_order.context));
+            f->packed_loss = PACKED_AMBIGUOUS;
+        } else if (!f->source_timed && !f->recovering && !f->synchronizing &&
+                   !f->epoch_uncertain && f->anchor_pts != AV_NOPTS_VALUE &&
+                   match == f->num_times && f->output_order != AV_NOPTS_VALUE &&
+                   f->packets[0].order <= f->output_order) {
+            /* Only decoded output proves this identity can no longer be paired.
+             * Packet order alone cannot distinguish a duplicate from reordering. */
+            av_log(f->decoder, AV_LOG_WARNING,
+                   "FEL decode: retired enhancement picture %lld after output %lld\n",
+                   (long long)f->packets[0].order, (long long)f->output_order);
+            f->packed_loss = PACKED_RETIRED;
+        }
+        if (f->packed_loss) {
             /* Packed POC counters cannot re-establish absolute EL identity.
              * Drain only the previously admitted pictures until a seek resets it. */
-            f->packed_identity_lost = true;
             clear_packets(f);
             av_bsf_flush(f->split);
             f->harvesting = true;
@@ -712,7 +726,7 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
         return reject_packed(f, packet, "bl-identity", 0);
     if (!remember_base(f, base_identity, packet->pts, true))
         return reject_packed(f, packet, "bl-map", 0);
-    if (f->packed_identity_lost)
+    if (f->packed_loss)
         return true;
     const bool mel = f->synchronizing &&
         dvbridge_packet_no_residual(&f->mel_parser, f->split->par_in, packet);
@@ -758,7 +772,7 @@ bool dvbridge_fel_submit(struct dvbridge_fel *f, const AVPacket *packet)
             av_packet_free(&copy);
             return reject_packed(f, packet, "pump", 0);
         }
-        if (f->packed_identity_lost) {
+        if (f->packed_loss) {
             av_packet_free(&copy);
             return true;
         }
@@ -990,6 +1004,9 @@ static int take_lost(struct dvbridge_fel *f, int64_t pts, AVFrame **frame, bool 
         return 0;
     if (!no_residual || match == f->num_times || !f->times[match].presentable) {
         f->failed = true;
+        if (f->packed_loss == PACKED_RETIRED && match != f->num_times &&
+            f->times[match].presentable && !no_residual)
+            return DVBRIDGE_FEL_RETIRED;
         return -1;
     }
     /* Retire only BL identities that cannot still produce an exact EL. */
@@ -1011,7 +1028,7 @@ static int take_packed(struct dvbridge_fel *f, int64_t pts, AVFrame **frame, boo
         return 1;
     if (f->failed)
         return -1;
-    if (f->packed_identity_lost)
+    if (f->packed_loss)
         return take_lost(f, pts, frame, no_residual);
     if (f->eof && f->recovering)
         return -1;
@@ -1024,7 +1041,7 @@ static int take_packed(struct dvbridge_fel *f, int64_t pts, AVFrame **frame, boo
         return 1;
     if (!ok)
         return -1;
-    if (f->packed_identity_lost)
+    if (f->packed_loss)
         return take_lost(f, pts, frame, no_residual);
     if (f->eof && f->recovering)
         return -1;

@@ -55,7 +55,7 @@ static const uint8_t paired[] = {
     0xc5, 0xdf,
 };
 
-static void check(unsigned length_size, bool missing_el)
+static void check(unsigned length_size, bool missing_el, bool repeat_el)
 {
     const unsigned size[] = {270, 36, 63, 37, 34};
     const int display_order[] = {0, 2, 1, 4, 3};
@@ -94,7 +94,18 @@ static void check(unsigned length_size, bool missing_el)
         av_packet_unref(packet);
     }
     assert(offset == sizeof(paired));
-    bool drained = dvbridge_fel_drain(fel, NULL);
+    if (repeat_el) {
+        /* Start another BL IDR with AU 1's old enhancement picture. */
+        const unsigned base = 131, el = size[1] - 17;
+        assert(av_new_packet(packet, base + el) == 0);
+        memcpy(packet->data, paired, base);
+        memcpy(packet->data + base, paired + size[0] + 17, el);
+        packet->pts = 105;
+        packet->dts = 5;
+        assert(dvbridge_fel_submit(fel, packet));
+        av_packet_unref(packet);
+    }
+    bool drained = repeat_el || dvbridge_fel_drain(fel, NULL);
     if (!missing_el)
         assert(drained);
     for (int i = 0; i < 5; ++i) {
@@ -107,6 +118,19 @@ static void check(unsigned length_size, bool missing_el)
             assert(frame->data[0][0] == 32 + 24 * i);
             av_frame_free(&frame);
         }
+    }
+    if (repeat_el) {
+        AVFrame *frame = NULL;
+        assert(dvbridge_fel_take(fel, 105, &frame) == -2 && !frame);
+        assert(dvbridge_fel_failed(fel));
+        dvbridge_fel_reset(fel);
+        assert(av_new_packet(packet, size[0]) == 0);
+        memcpy(packet->data, paired, size[0]);
+        packet->pts = packet->dts = 200;
+        assert(dvbridge_fel_submit(fel, packet));
+        assert(dvbridge_fel_drain(fel, NULL));
+        assert(dvbridge_fel_take(fel, 200, &frame) == 1 && frame->pts == 200);
+        av_frame_free(&frame);
     }
     av_packet_free(&packet);
     dvbridge_fel_destroy(fel);
@@ -244,8 +268,9 @@ int main(void)
     if (!avcodec_find_decoder(AV_CODEC_ID_HEVC))
         return 77;
     for (unsigned length_size = 0; length_size <= 4; ++length_size) {
-        check(length_size, false);
-        check(length_size, true);
+        check(length_size, false, false);
+        check(length_size, true, false);
+        check(length_size, false, true);
     }
     for (int defect=0;defect<4;++defect)
         check_independent_idr(defect);
