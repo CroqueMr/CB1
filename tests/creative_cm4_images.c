@@ -291,8 +291,9 @@ static void cross_gamut_gpu(pl_gpu gpu,bool reverse)
     const struct pl_raw_primaries *bt2020=pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
     const struct pl_raw_primaries *p3=pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3);
     const struct pl_raw_primaries *author=reverse?p3:bt2020,*display=reverse?bt2020:p3;
+    assert(applied->player_led);
     const pl_matrix3x3 into_author=pl_get_color_mapping_matrix(bt2020,author,PL_INTENT_RELATIVE_COLORIMETRIC);
-    const pl_matrix3x3 into_display=pl_get_color_mapping_matrix(author,display,PL_INTENT_RELATIVE_COLORIMETRIC);
+    const pl_matrix3x3 into_display=pl_get_color_mapping_matrix(bt2020,display,PL_INTENT_RELATIVE_COLORIMETRIC);
     const pl_matrix3x3 into_signal=pl_get_color_mapping_matrix(display,bt2020,PL_INTENT_RELATIVE_COLORIMETRIC);
     unsigned compared=0,excursions=0;
     for(unsigned i=0;i<W*H;i++){
@@ -305,17 +306,18 @@ static void cross_gamut_gpu(pl_gpu gpu,bool reverse)
         float linear[3];
         for(unsigned c=0;c<3;c++)
             linear[c]=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,base[c]);
-        pl_matrix3x3_apply(&into_author,linear);
-        double input[3],mapped[3];
-        for(unsigned c=0;c<3;c++){
-            input[c]=fmaxf(0,fminf(1000,linear[c]));
-            if(linear[c]<-.01f)excursions++;
-        }
+        /* The grade identifies excursions. Player-led L8 evaluates the entire
+         * pixel in display primaries, including colours outside that grade. */
+        float grade[3]={linear[0],linear[1],linear[2]};
+        pl_matrix3x3_apply(&into_author,grade);
+        for(unsigned c=0;c<3;c++)
+            if(grade[c]<-.01f)excursions++;
+        pl_matrix3x3_apply(&into_display,linear);
+        const double input[]={linear[0],linear[1],linear[2]};
+        double mapped[3];
         assert(dvbridge_creative_cm4_trim_rgb(applied,input,mapped));
         float rgb[3];
-        for(unsigned c=0;c<3;c++)rgb[c]=mapped[c]+linear[c]-input[c];
-        pl_matrix3x3_apply(&into_display,rgb);
-        for(unsigned c=0;c<3;c++)rgb[c]=fmaxf(0,fminf(1000,rgb[c]));
+        for(unsigned c=0;c<3;c++)rgb[c]=fmax(0,fmin(1000,mapped[c]));
         pl_matrix3x3_apply(&into_signal,rgb);
         for(unsigned c=0;c<3;c++){
             const float pq=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,rgb[c]);
