@@ -57,7 +57,7 @@ display peak or an output brightness cap.
 | RPU reconstruction data | Reconstruct source pixels | Reconstruct before conversion | Same reconstruction as Reference |
 | L1 min/max/average | Transport | Maximum/average guide scene mapping; minimum validated and retained | Guide expansion; transform authored scene descriptors through the applied curve |
 | L3 offsets | Transport | Valid maximum/average offsets guide scene mapping | Fold once; emit neutral offsets when the block is present |
-| L2 CM2.9 trims | Transport | LLDV Reference – HDR10 Output applies compatible primary controls | Guide luminance retention and color protection |
+| L2 CM2.9 trims | Transport | HDR10 LLDV Reference applies compatible primary controls | Guide luminance retention and color protection |
 | L5 active area | Transport and mask borders | Preserve active-area geometry | Output geometry; full-raster signalling while overlays are visible |
 | L6 HDR mastering | Transport | Source reference and static HDR descriptors | Retained if present; not relabelled as measured output |
 | L8 CM4 trims | Transport | Applicable pointwise HDR controls; L2 compatibility otherwise | Guide luminance retention and color protection |
@@ -121,7 +121,9 @@ Source MaxCLL/MaxFALL are not relabeled as measured output statistics.
 
 These are rendering coefficients, not user calibration measurements.
 
-## Dolby Vision to LLDV Reference – HDR10 Output
+<a id="dolby-vision-to-lldv-reference--hdr10-output"></a>
+
+## Dolby Vision to HDR10 LLDV Reference
 
 **Purpose.** Render Dolby Vision for a manually calibrated HDR10 screen using its configured peak, black level and gamut.
 
@@ -270,7 +272,7 @@ peak/black/gamut, not measured MaxCLL/MaxFALL; unknown content light levels are 
 A target above the source does not automatically brighten the entire film.
 
 This is an open player-led mapping, not the proprietary Dolby content mapper or
-a claim of certified LLDV equivalence. The published RC3 implementation is in
+a claim of certified LLDV equivalence. The R2.3.0 implementation is in
 `src/cb1_hdr10_expert.c` and the matched libplacebo tone-LUT patch.
 
 ## Authored Dolby Vision Adaptive HDR Mapping

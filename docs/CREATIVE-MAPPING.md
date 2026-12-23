@@ -5,9 +5,9 @@ It does not implement or claim the complete licensed Dolby display mapper.
 
 ## Scalar/reference metadata operations
 
-This table describes the retained scalar/reference API. Published RC3 HDR10
-Rendering Reference uses raw L1 without L3, and compatible L2 controls in its
-native PQ curve; it does not execute the full L8 operator described below.
+The table describes the scalar reference API. For the controls applied by
+HDR10 LLDV Reference and Dolby Vision LLDV Reference in R2.3.0, see the
+[rendering boundary](#rendering-boundary).
 
 | Input | Operation | Domain |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ criteria. The reference is not a complete TV mapper or a panel measurement.
 
 ## Rendering boundary
 
-LLDV Reference – HDR10 Output reconstructs BL and matched applicable EL once,
+HDR10 LLDV Reference reconstructs BL and matched applicable EL once,
 then maps resolved L1/L3 scene guidance through its explicit player-led PQ curve.
 Both player-led transports share one display curve. Resolved CM4 controls
 replace compatibility L2. The 100-nit home reference (L8 ID 1) supplies
@@ -126,7 +126,7 @@ The [Dolby authoring guide](https://professionalsupport.dolby.com/s/article/Dolb
 describes the home trim workflow, not an exact decoder formula.
 HDR Tone Detail is handled separately from the pointwise controls. Final BT.2020/PQ encoding and Kodi
 scaling do not add a second scene tone map. Source metadata is immutable.
-[Runtime equations](ALGORITHMS.md#dolby-vision-to-lldv-reference--hdr10-output).
+[Runtime equations](ALGORITHMS.md#dolby-vision-to-hdr10-lldv-reference).
 
 Adaptive HDR Mapping
 expands reconstructed pixels using the original metadata and emits consistent
@@ -184,7 +184,7 @@ describes creative intent, not a complete numerical mapper. Independent CM4
 reference outputs and tolerances qualify this project's numerical contract only.
 
 The independent CM4 scalar/spatial reference is retained for numerical/API
-qualification. LLDV Reference – HDR10 Output uses explicit PQ mapping with
+qualification. HDR10 LLDV Reference uses explicit PQ mapping with
 applicable pointwise HDR L8 controls or L2 compatibility; it does not execute
 a full L8 creative pass.
 Dolby Vision Adaptive HDR Mapping uses `cb1-dve-pixel-v1`; the older `cb1-dve-v7`
@@ -210,6 +210,6 @@ remains valid. Source metadata is immutable and structural/raw corruption
 remains invalid. This runtime is separate from the scalar/spatial reference.
 
 The Dolby [trim-controls guide](https://professionalsupport.dolby.com/s/article/The-Dolby-Vision-Trim-Controls)
-limits secondary six-vector trims to SDR generation. LLDV Reference – HDR10 Output preserves their
+limits secondary six-vector trims to SDR generation. HDR10 LLDV Reference preserves their
 presence and raw values but does not execute them in HDR10. Generic offline
 operators and Adaptive guidance retain their existing behavior.

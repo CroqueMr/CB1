@@ -6,10 +6,21 @@ CB1 reconstructs Dolby Vision pictures, converts between SDR and HDR formats
 and prepares output metadata. The player links `dvbridge_core`, a C11 static
 library, directly into its render path.
 
-Player Information reports **CB1 2.4** and a separate [circuit version](docs/CIRCUITS.md)
-for each processing path. The two LLDV Reference circuits report **1.6**.
-The four LLDV Rendering conversions report **1.3**. LibreELEC versions the
-complete image independently.
+[LibreELEC × CB1 R2.3.0](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.0) ships **CB1 2.4**
+from [commit `ae84f13`](https://github.com/CroqueMr/CB1/tree/ae84f1361b85356af8ea18fb46f244723da0f602).
+Player Info shows the engine version and a separate [version for the active circuit](docs/CIRCUITS.md).
+
+## What's new in R2.3.0
+
+- **Dolby Vision LLDV Reference** and **HDR10 LLDV Reference** (1.6) apply CMv4.0
+  colour trims more accurately in shadows and saturated areas. Dark greys stay
+  neutral. The tone curve is unchanged. The colour processing costs more GPU time.
+- **HDR10 LLDV Reference** adds 10-bit YCbCr 4:2:2 alongside 12-bit 4:2:2.
+  Kodi lists compatible formats under **HDMI formats by circuit**.
+- **[Dolby Vision Profile 20](https://github.com/CroqueMr/libreelec-CB1/blob/R2.3.0/docs/cb1/3D.md#dolby-vision-profile-20)** supports playback in 2D and stereoscopic 3D.
+- **[Video Analyzer](https://github.com/CroqueMr/libreelec-CB1/blob/R2.3.0/docs/cb1/RELEASE-R2.3.0.md#video-analyzer-in-kodi)** shows brightness and colour during playback. In Kodi, press **O** then **OK**.
+  Switch views with **Left** and **Right**. With TV-led Dolby Vision, the display
+  performs the final mapping, so the analyzer shows only the input.
 
 ## Dolby Vision profiles
 
@@ -22,7 +33,7 @@ complete image independently.
 | 8.2 | Yes |
 | 8.4 | Yes |
 | 10 | Yes |
-| 20 (3D) | Yes, with a compatible 3D player integration |
+| 20.0 and 20.4 | One view in Dolby Vision TV-Led or LLDV (up to 30 fps for LLDV). Both views in stereoscopic 3D without Dolby Vision signalling. |
 | 9, legacy profiles | No |
 
 CM2.9 and CM4 metadata are supported. Profile support does not imply that every
@@ -35,23 +46,23 @@ source contains creative trims or that every output mode applies every field.
 | --- | --- | --- | --- |
 | Dolby Vision | Dolby Vision Reference | Dolby Vision, TV-Led | Prioritize performance with small reconstruction differences and final TV mapping |
 | Dolby Vision | Dolby Vision Master Reference | Dolby Vision, TV-Led | Reference reconstruction, aiming for bit-perfect playback within the supported contract |
-| Dolby Vision | Dolby Vision Adaptive HDR Mapping | Dolby Vision, TV-Led | Metadata-guided highlight expansion to the display profile |
+| Dolby Vision | Dolby Vision Adaptive HDR Mapping (Legacy) | Dolby Vision, TV-Led | Metadata-guided highlight expansion to the display profile |
 | Dolby Vision | HDR10 Rendering | HDR10 | Play Dolby Vision content in HDR10 without a manual TV profile |
-| Dolby Vision | LLDV Reference – HDR10 Output | HDR10 | Map to the selected peak, black floor and gamut with compatible L8 or L2 trims |
-| Dolby Vision | LLDV Reference – Native | Dolby Vision, Low Latency | Use the display target from its Dolby Vision EDID |
-| Dolby Vision | HDR10+ Rendering | HDR10+ | Reconstruct the source and generate frame-associated statistics and representable luminance guidance |
+| Dolby Vision | HDR10 LLDV Reference | HDR10 | Map to the selected peak, black floor and gamut with compatible L8 or L2 trims |
+| Dolby Vision | Dolby Vision LLDV Reference | Dolby Vision, Low Latency | Use the display target from its Dolby Vision EDID |
+| Dolby Vision | HDR10+ Conversion | HDR10+ | Reconstruct the source and generate frame-associated statistics and representable luminance guidance |
 | HDR10 | Dolby Vision Rendering | Dolby Vision, TV-Led | Generate scene metadata without an enhancement grade |
-| HDR10 | Dolby Vision Adaptive HDR Mapping | Dolby Vision, TV-Led | Adapt HDR10 highlights and colors to the display profile for Dolby Vision output |
+| HDR10 | Dolby Vision Adaptive HDR Mapping (Legacy) | Dolby Vision, TV-Led | Adapt HDR10 highlights and colors to the display profile for Dolby Vision output |
 | HDR10+ | Dolby Vision Rendering | Dolby Vision, TV-Led | Preserve source pixels; use compatible source statistics and labelled estimates when incomplete |
-| Dolby Vision, HDR10, HDR10+ or plain HLG | SDR Rendering | SDR | Map to a BT.709 display target |
+| Dolby Vision, HDR10, HDR10+ or plain HLG | SDR Conversion | SDR | Map to a BT.709 display target |
 | Plain HLG | Dolby Vision Rendering | Dolby Vision, TV-Led | Normalize the HLG picture before conversion |
-| SDR | HDR10 or Dolby Vision Rendering | HDR10 or Dolby Vision, TV-Led | Expand SDR luminance and convert to BT.2020 |
+| SDR | HDR10 Conversion | HDR10 | Expand SDR luminance and convert to BT.2020 |
+| SDR | Dolby Vision Rendering | Dolby Vision, TV-Led | Expand SDR luminance and generate fixed L1 guidance |
 | SDR, HDR10, HDR10+ or plain HLG | Dolby Vision LLDV Rendering | Dolby Vision, Low Latency | Map the converted picture for player-led output |
 
 See [rendering modes and algorithms](docs/ALGORITHMS.md) and the
 [SDR and HLG contracts](docs/SDR-HLG.md).
 
-LLDV Reference – HDR10 Output uses separate manual peak, black-floor and gamut settings.
 Adaptive HDR Mapping requires a manual display profile. AI conversion uses the
 included [CB1-L1L3 0.1 LightGBM model](models/l1l3/README.md).
 Native HDR10, HLG and SDR remain the player's responsibility.
@@ -136,7 +147,7 @@ for source and header checks.
 - Interface screenshots do not establish HDR/Dolby Vision HDMI output fidelity.
 
 Check [hardware support](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/HARDWARE.md)
-and [release notes](https://github.com/CroqueMr/libreelec-CB1/blob/main/docs/cb1/RELEASE.md).
+and the [R2.3.0 release notes](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.0).
 Include the CPU, GPU, display, connection chain and build version in
 [playback reports](https://github.com/CroqueMr/libreelec-CB1/issues).
 

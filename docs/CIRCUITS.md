@@ -1,32 +1,50 @@
 # Engine and circuits
 
-**CB1 2.4** is the engine version for R2.2.2. The table lists the identifiers reported by Player Information.
+[LibreELEC × CB1 R2.3.0](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.0) ships **CB1 2.4**.
+Use the source format and the active circuit in Player Info to find its identifier.
+Kodi displays the same legacy circuit name for Dolby Vision modes 4 and 6.
 
-| Circuit | Version |
-| --- | --- |
-| Dolby Vision to Dolby Vision Reference | `CB1-DVDVR.1.2` |
-| Dolby Vision Master Reference | `CB1-DVDVMR.1.2` |
-| Dolby Vision Master Reference, IPT-PQc2 output | `CB1-DVDVMRI.1.3` |
-| Dolby Vision to HDR10 Rendering | `CB1-DVHDR10B.1.1` |
-| LLDV Reference – HDR10 Output | `CB1-DVHDR10X.1.6` |
-| LLDV Reference – Native | `CB1-DVLLDV.1.6` |
-| Dolby Vision to HDR10+ | `CB1-DVHDR10P.1.1` |
-| Dolby Vision to Dolby Vision Adaptive HDR Mapping | `CB1-DVDVA.1.0` |
-| HDR10 to Dolby Vision Rendering, AI-assisted | `CB1-HDR10DVR.1.1` |
-| HDR10 to Dolby Vision Adaptive HDR Mapping, AI-assisted | `CB1-HDR10DVA.1.1` |
-| HDR10+ to Dolby Vision Rendering, metadata-guided | `CB1-HDR10PDVR.1.1` |
-| Dolby Vision to SDR Rendering | `CB1-DVSDR.1.0` |
-| HDR10/HDR10+ to SDR Rendering | `CB1-HDR10SDR.1.0` |
-| Plain HLG to SDR | `CB1-HLGSDR.1.0` |
-| Plain HLG to Dolby Vision Rendering | `CB1-HLGDVR.1.1` |
-| SDR to HDR10 Rendering | `CB1-SDRHDR10.1.0` |
-| SDR to Dolby Vision Rendering | `CB1-SDRDVR.1.1` |
-| HLG to Dolby Vision LLDV Rendering | `CB1-HLGLLDV.1.3` |
-| HDR10+ to Dolby Vision LLDV Rendering | `CB1-HDR10PLLDV.1.3` |
-| HDR10 to Dolby Vision LLDV Rendering | `CB1-HDR10LLDV.1.3` |
-| SDR to Dolby Vision LLDV Rendering | `CB1-SDRLLDV.1.3` |
+| Source | Playback circuit | Engine identifier |
+| --- | --- | --- |
+| Dolby Vision | Dolby Vision Reference | `CB1-DVDVR.1.2` |
+| Dolby Vision | Dolby Vision Master Reference (YCbCr) | `CB1-DVDVMR.1.2` |
+| Dolby Vision | Dolby Vision Master Reference (IPT-PQc2) | `CB1-DVDVMRI.1.3` |
+| Dolby Vision | HDR10 Rendering | `CB1-DVHDR10B.1.1` |
+| Dolby Vision | HDR10 LLDV Reference | `CB1-DVHDR10X.1.6` |
+| Dolby Vision | Dolby Vision LLDV Reference | `CB1-DVLLDV.1.6` |
+| Dolby Vision | HDR10+ Conversion | `CB1-DVHDR10P.1.1` |
+| Dolby Vision | SDR Conversion | `CB1-DVSDR.1.0` |
+| Dolby Vision | Dolby Vision Adaptive HDR Mapping (Legacy), mode 4 | `CB1-DVDVA.1.0` |
+| Dolby Vision | Dolby Vision Adaptive HDR Mapping (Legacy), mode 6 | `CB1-DVDVAB.1.0` |
+| HDR10 | Dolby Vision Rendering | `CB1-HDR10DVR.1.1` |
+| HDR10 | Dolby Vision LLDV Rendering | `CB1-HDR10LLDV.1.3` |
+| HDR10 | Dolby Vision Adaptive HDR Mapping (Legacy) | `CB1-HDR10DVA.1.1` |
+| HDR10+ | Dolby Vision Rendering | `CB1-HDR10PDVR.1.1` |
+| HDR10+ | Dolby Vision LLDV Rendering | `CB1-HDR10PLLDV.1.3` |
+| HDR10 and HDR10+ | SDR Conversion | `CB1-HDR10SDR.1.0` |
+| HLG | SDR Conversion | `CB1-HLGSDR.1.0` |
+| HLG | Dolby Vision Rendering | `CB1-HLGDVR.1.1` |
+| HLG | Dolby Vision LLDV Rendering | `CB1-HLGLLDV.1.3` |
+| SDR | HDR10 Conversion | `CB1-SDRHDR10.1.0` |
+| SDR | Dolby Vision Rendering | `CB1-SDRDVR.1.1` |
+| SDR | Dolby Vision LLDV Rendering | `CB1-SDRLLDV.1.3` |
 
-Both SDR conversions decode the source matrix, range and transfer before mapping
+Identifiers are defined in [`src/cb1_circuit.c`](../src/cb1_circuit.c).
+A circuit revision changes when its processing contract or rendered result changes.
+Player UI and driver-only changes do not require a circuit revision.
+
+## LLDV Reference
+
+Both variants use the same player-led tone curve and creative trims.
+**Dolby Vision LLDV Reference** reads the target from the display's Dolby Vision
+EDID and signals low-latency Dolby Vision. **HDR10 LLDV Reference** uses the
+configured peak, black floor and gamut and signals HDR10. In R2.3.0, Kodi can
+send the HDR10 output in 10-bit or 12-bit YCbCr 4:2:2 when the HDMI chain
+supports the chosen format at the active resolution and refresh rate.
+
+## SDR to HDR10 and TV-led Dolby Vision
+
+Both conversions decode the source matrix, range and transfer before mapping
 linear color to BT.2020. Their shared fixed curve maps a neutral 90% BT.1886
 signal to 203 cd/m². The highlight roll-up reaches 1000 cd/m² for HDR10 or
 600 cd/m² for TV-led Dolby Vision at 109% input. Saturated colors retain their
@@ -39,9 +57,7 @@ measured across the source raster before scaling and GUI composition. L3
 uses neutral offsets. The transport identifies the converted frame by stream, picture,
 revision and timestamp. These circuits generate no creative trims.
 
-Identifiers are defined in `src/cb1_circuit.c`. A circuit revision changes when
-its processing contract or rendered result changes. Player UI and driver-only
-changes do not require a circuit revision.
+## Rendering behaviour
 
 Adaptive expands valid L1/L3
 scene highlights without requiring creative trims. Resolved HDR L8 anchors take
@@ -69,7 +85,7 @@ display luminance is not the source peak. Authored tone curves and saturation
 adjustments are not translated or applied to pixels. Unsupported source metadata
 does not reuse an earlier frame's RPU.
 
-HDR10 Rendering, LLDV Reference – HDR10 Output and Adaptive process the source-sized picture before final
+HDR10 Rendering, HDR10 LLDV Reference and Adaptive process the source-sized picture before final
 enlargement. Reconstruction, creative guidance and intermediate precision follow
 the circuit policy, not the input dimensions. Adaptive's final enlargement retains
 the declared luminance envelope before GUI composition and transport packing.

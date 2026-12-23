@@ -8,7 +8,7 @@ CB1 is an in-process C library. The current consumer is Kodi's GBM/GLES path.
 | `dvbridge_policy.h` | Output mode and manual display profile |
 | `dvbridge_render.h` | Frame-bound processing and presentation transactions |
 | `dvbridge_creative.h` | CM2.9/CM4 processing and metadata coverage |
-| `cb1_hdr10_expert.h` | Frame-owned plan for LLDV Reference – HDR10 Output and L2 compatibility |
+| `cb1_hdr10_expert.h` | Frame-owned plan for HDR10 LLDV Reference and L2 compatibility |
 | `cb1_hdr10_ai.h` | Optional asynchronous HDR10 analysis and inference |
 | `cb1_circuit.h` | Engine and circuit version identifiers |
 | `cb1_master_reference.h` | Validated raw integer reference descriptor |
@@ -27,13 +27,19 @@ CB1 lock. Other players require a native adapter.
 
 CB1 does not control audio, input devices, player menus or HDMI connectors.
 
-LLDV Reference – HDR10 Output requires matched
+HDR10 LLDV Reference requires matched
 `PL_CB1_EXPERT_TONE_ABI` libplacebo headers/library and rebuilt consumers. Its policy
 owns separate peak, black floor and gamut. `cb1_tone_shape` carries three signed
 curve controls in the native LUT/cache identity. `expert_output_bits` and
 `expert_output_limited` describe the accepted output grid, not user controls;
 quantized output cannot resolve at another depth/range. GUI brightness is not
 limited to the movie ceiling.
+
+For YCbCr 4:2:2, pass the accepted depth (10 or 12 bits) to
+`dvbridge_render_hdr10_policy_pack422_depth`. It packs the composed BT.2020 PQ
+frame without applying a second transfer function. The original
+`dvbridge_render_hdr10_policy_pack422` entry point still selects 12 bits.
+The player negotiates the HDMI format before calling the packer.
 
 `dvbridge_render_master_reference` prepares the explicit reference circuit.
 `CB1_MASTER_READY` means prepared, not presented. Retain source leases and use

@@ -1,8 +1,8 @@
 # Creative mapping integration
 
 Dependencies remain exactly those pinned in `config/dependencies.json`.
-This page describes the creative-processing API, not the complete published RC3 driver,
-audio or player integration.
+This page covers the creative-processing API. Kodi and LibreELEC handle
+playback, audio and driver integration.
 
 ## Caller contract
 
@@ -36,11 +36,12 @@ audio or player integration.
 
 ## Processing scope
 
-LLDV Reference – HDR10 Output uses an explicit frame-owned PQ tone curve,
+HDR10 LLDV Reference uses an explicit frame-owned PQ tone curve,
 separate display calibration, resolved L1/L3 guidance and applicable HDR L8
 pointwise controls (otherwise compatible L2). It does not execute the full
-independent `cb1-cm4-v1` scalar/spatial reference; L8 spatial and secondary
-controls remain unexecuted.
+independent `cb1-cm4-v1` scalar/spatial reference. Eligible L8 or L2
+Tone Detail runs once during compression. The six-sector secondary controls
+are preserved without application.
 Dolby Vision Adaptive HDR Mapping uses `cb1-dve-pixel-v1`: trim-guided expansion after reconstruction,
 protected shadows, common RGB gain and fresh output metadata. Added light is
 bounded by the display reference; existing brighter samples are not reduced.
@@ -52,10 +53,12 @@ panel measurement.
 L8 primary and present optional fields are checked against preserved raw RPU
 bytes. L10 PQ limits and present custom primaries are checked independently.
 Unknown target/primary IDs remain unsupported, without a default 100-nit target.
-LLDV Reference – HDR10 Output rejects unknown L9 mastering IDs and inconsistent custom
+HDR10 LLDV Reference rejects unknown L9 mastering IDs and inconsistent custom
 raw/parsed coordinates. Reference and HDR10 Rendering retain their existing
-admission. LLDV Reference – HDR10 Output uses raw L1 maximum/average without folding
-L3; minimum is validated and descriptive, not a measured display-black anchor.
+admission. With CMv4.0, HDR10 LLDV Reference applies valid L3 offsets to L1
+once. The L2 compatibility path uses the original L1 statistics because the
+derived trim already accounts for the offsets. The source minimum does not
+set the display black floor.
 Same-peak different-gamut L8 targets remain distinct; only gamut matches at the
 metadata's signed 16-bit coordinate precision participate in the anchor snapshot.
 L2 has no authored gamut; Adaptive HDR Mapping retains its scalar guidance for every display
