@@ -436,9 +436,23 @@ static bool harvest(struct dvbridge_fel *f)
     return true;
 }
 
+/* Binding a display also happens for verified MEL with no usable EL.
+ * Open the native decoder only once a parsed enhancement AU is queued. */
+static bool open_queued_enhancement(struct dvbridge_fel *f)
+{
+    if (f->opened || !f->num_packets || !f->decoder->hw_device_ctx)
+        return true;
+    if (avcodec_open2(f->decoder, f->decoder->codec, NULL) < 0) {
+        f->failed = true;
+        return false;
+    }
+    f->opened = true;
+    return true;
+}
+
 static bool pump(struct dvbridge_fel *f)
 {
-    if (f->failed)
+    if (f->failed || !open_queued_enhancement(f))
         return false;
     if (!f->opened)
         return true;
@@ -601,20 +615,21 @@ bool dvbridge_fel_device(struct dvbridge_fel *f, AVBufferRef *device)
 {
     if (!f || f->failed || !device || ((AVHWDeviceContext *)device->data)->type != AV_HWDEVICE_TYPE_VAAPI)
         return false;
-    if (f->opened) {
+    if (f->decoder->hw_device_ctx) {
         const AVHWDeviceContext *bound = (void *)f->decoder->hw_device_ctx->data;
         const AVHWDeviceContext *current = (void *)device->data;
         const AVVAAPIDeviceContext *a = bound->hwctx, *b = current->hwctx;
         /* BL decoder renewal can replace the wrapper without changing the VA display. */
-        return a && b && a->display && a->display == b->display;
+        if (!a || !b || !a->display || a->display != b->display)
+            return false;
+    } else {
+        f->decoder->hw_device_ctx = av_buffer_ref(device);
+        if (!f->decoder->hw_device_ctx) {
+            f->failed = true;
+            return false;
+        }
     }
-    f->decoder->hw_device_ctx = av_buffer_ref(device);
-    if (!f->decoder->hw_device_ctx || avcodec_open2(f->decoder, f->decoder->codec, NULL) < 0) {
-        f->failed = true;
-        return false;
-    }
-    f->opened = true;
-    return true;
+    return open_queued_enhancement(f);
 }
 
 
