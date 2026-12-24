@@ -9,8 +9,8 @@
 
 /* Real FFmpeg splitter and ownership; deterministic decoder replaces VAAPI ioctls. */
 static int64_t ready[64];
-static unsigned count, submissions;
-static bool end, bad_pts, send_error, invalid_send_once, invalid_receive_once;
+static unsigned count, submissions, decoder_opens;
+static bool end, bad_pts, send_error, invalid_send_once, invalid_receive_once, open_error;
 static int native_pool, initialized_pool = -1;
 /* Owned synthetic HEVC: nonkey BL prefix and a present EL CRA before its IDR. */
 static const uint8_t seek_config[] = {0,0,0,1,64,1,12,1,255,255,1,96,0,0,3,0,144,0,0,3,0,0,3,0,30,146,128,144,0,0,0,1,66,1,1,1,96,0,0,3,0,144,0,0,3,0,0,3,0,30,160,16,32,32,89,100,169,36,202,240,22,128,128,0,0,3,0,128,0,0,12,4,0,0,0,1,68,1,193,114,180,34,64};
@@ -60,6 +60,9 @@ int __wrap_avcodec_open2(AVCodecContext *ctx, const AVCodec *codec, AVDictionary
 {
     (void)codec; (void)options;
     assert(ctx->hw_device_ctx && ctx->get_format && ctx->thread_count == 1);
+    ++decoder_opens;
+    if (open_error)
+        return AVERROR_INVALIDDATA;
     const enum AVPixelFormat formats[] = {AV_PIX_FMT_VAAPI, AV_PIX_FMT_NONE};
     assert(ctx->get_format(ctx, formats) == AV_PIX_FMT_VAAPI);
     return 0;
@@ -195,6 +198,106 @@ static void ambiguous_mel(AVBufferRef *device)
     }
     av_free(metadata);
 }
+static void deferred_mel_device(AVBufferRef *device)
+{
+    AVCodecParameters *parameters = avcodec_parameters_alloc();
+    assert(parameters);
+    parameters->codec_type = AVMEDIA_TYPE_VIDEO;
+    parameters->codec_id = AV_CODEC_ID_HEVC;
+    struct dvbridge_fel *f = dvbridge_fel_create(parameters, AV_TIME_BASE_Q);
+    assert(f);
+    AVPacket *base = av_packet_alloc();
+    assert(base && av_new_packet(base, sizeof(synthetic_base)) == 0);
+    memcpy(base->data, synthetic_base, sizeof(synthetic_base));
+    size_t bytes;
+    AVDOVIMetadata *mel = av_dovi_metadata_alloc(&bytes);
+    assert(mel);
+    av_dovi_get_header(mel)->coef_log2_denom = 23;
+    AVDOVIDataMapping *mapping = av_dovi_get_mapping(mel);
+    mapping->nlq_method_idc = AV_DOVI_NLQ_LINEAR_DZ;
+    for (unsigned i = 0; i < 3; ++i)
+        mapping->nlq[i].vdr_in_max = UINT64_C(1) << 23;
+    AVFrame *frame = NULL;
+
+    /* With no usable EL, a failing EL decoder must not prevent verified MEL
+     * from playing. Exercise binding before input and again after a seek. */
+    open_error = true;
+    unsigned opened = decoder_opens, sent = submissions;
+    assert(dvbridge_fel_device(f, device));
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < 1100; ++i) {
+            base->pts = base->dts = i * 41708;
+            assert(dvbridge_fel_submit(f, base));
+            assert(dvbridge_fel_device(f, device));
+            assert(dvbridge_fel_take_mel(f, base->pts, &frame, mel, bytes) == 3 && !frame);
+        }
+        assert(dvbridge_fel_drain(f, NULL) && dvbridge_fel_exhausted(f));
+        dvbridge_fel_reset(f);
+    }
+    assert(decoder_opens == opened && submissions == sent);
+
+    /* A missing RPU still cannot certify a zero residual. */
+    base->pts = base->dts = 0;
+    assert(dvbridge_fel_submit(f, base));
+    assert(dvbridge_fel_take_mel(f, 0, &frame, NULL, 0) == 2 && !frame);
+    assert(!dvbridge_fel_drain(f, NULL));
+    dvbridge_fel_reset(f);
+
+    /* A later shared IDR starts genuine FEL work on the already bound device.
+     * The exact pair is still required, including after MEL and decoder reset. */
+    open_error = false;
+    assert(dvbridge_fel_submit(f, base));
+    assert(dvbridge_fel_take_mel(f, 0, &frame, mel, bytes) == 3 && !frame);
+    AVPacket *paired = packet(41708);
+    assert(dvbridge_fel_submit(f, paired));
+    assert(dvbridge_fel_take(f, paired->pts, &frame) == 1 && frame->pts == paired->pts);
+    av_frame_free(&frame);
+    assert(decoder_opens == opened + 1);
+    paired->pts = paired->dts = 83416;
+    assert(dvbridge_fel_submit(f, paired));
+    assert(dvbridge_fel_take_mel(f, paired->pts, &frame, mel, bytes) == 1 &&
+           frame->pts == paired->pts);
+    av_frame_free(&frame);
+    paired->pts = paired->dts = 125124;
+    assert(dvbridge_fel_submit(f, paired));
+    assert(dvbridge_fel_take(f, paired->pts, &frame) == 1 && frame->pts == paired->pts);
+    av_frame_free(&frame);
+    dvbridge_fel_reset(f);
+    assert(dvbridge_fel_submit(f, paired));
+    assert(dvbridge_fel_take(f, paired->pts, &frame) == 1 && frame->pts == paired->pts);
+    av_frame_free(&frame);
+    dvbridge_fel_destroy(f);
+
+    /* A required residual must fail on an unusable device, even after MEL.
+     * Exercise both first binding and activation of a previously bound device. */
+    for (int deferred = 0; deferred < 2; ++deferred) {
+        f = dvbridge_fel_create(parameters, AV_TIME_BASE_Q);
+        assert(f);
+        open_error = true;
+        if (deferred) {
+            assert(dvbridge_fel_device(f, device));
+            assert(dvbridge_fel_submit(f, base));
+            assert(dvbridge_fel_take_mel(f, 0, &frame, mel, bytes) == 3 && !frame);
+        }
+        assert(dvbridge_fel_submit(f, paired));
+        if (!deferred)
+            assert(!dvbridge_fel_device(f, device));
+        assert(dvbridge_fel_take(f, paired->pts, &frame) == -1 && !frame);
+        assert(dvbridge_fel_failed(f));
+        open_error = false;
+        dvbridge_fel_reset(f);
+        assert(dvbridge_fel_submit(f, paired));
+        assert(dvbridge_fel_device(f, device));
+        assert(dvbridge_fel_take(f, paired->pts, &frame) == 1 && frame->pts == paired->pts);
+        av_frame_free(&frame);
+        dvbridge_fel_destroy(f);
+    }
+    avcodec_parameters_free(&parameters);
+    av_packet_free(&base);
+    av_packet_free(&paired);
+    av_free(mel);
+}
+
 int main(void)
 {
     if(!avcodec_find_decoder(AV_CODEC_ID_HEVC)){
@@ -355,12 +458,12 @@ int main(void)
     f = dvbridge_fel_create(parameters, (AVRational){1,1000000});
     avcodec_parameters_free(&parameters);
     assert(f && dvbridge_fel_device(f, device));
-    assert(initialized_pool == 41); /* Fixed pools retain the existing 32+4 headroom. */
     /* A renewed BL decoder can accept another input window before its next
      * output. Decode compressed EL on pressure, then deliver every exact pair. */
     p->pts = p->dts = 0;
     assert(dvbridge_fel_submit(f, p));
     assert(dvbridge_fel_take(f, 0, &frame) == 1);
+    assert(initialized_pool == 41); /* Fixed pools retain the existing 32+4 headroom. */
     av_frame_free(&frame);
     before = submissions;
     for (unsigned i = 1; i <= QUEUE_MAX; ++i) {
@@ -476,7 +579,9 @@ int main(void)
     }
     present_seek_preroll_is_not_missing(device);
     ambiguous_mel(device);
+    deferred_mel_device(device);
     av_buffer_unref(&device);
     av_packet_free(&p);
-    puts("PASS: real EL split, immutable input, bounded queue, exact PTS, reset, EOF and errors");
+    puts("PASS: real EL split, immutable input, bounded queue, exact PTS, deferred MEL, reset, EOF and errors");
+    return 0;
 }
