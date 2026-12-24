@@ -4,7 +4,7 @@
 
 const char *cb1_engine_version(void)
 {
-    return "CB1 2.4";
+    return "CB1 2.5";
 }
 
 const char *cb1_circuit_version(enum cb1_circuit circuit)
@@ -12,7 +12,7 @@ const char *cb1_circuit_version(enum cb1_circuit circuit)
     static const char *const versions[CB1_CIRCUIT_COUNT] = {
         [CB1_DV_DV_REFERENCE] = "CB1-DVDVR.1.2",
         [CB1_DV_HDR10_BASIC] = "CB1-DVHDR10B.1.1",
-        [CB1_DV_HDR10_EXPERT] = "CB1-DVHDR10X.1.6",
+        [CB1_DV_HDR10_EXPERT] = "CB1-DVHDR10X.1.7",
         [CB1_DV_DV_ADAPTIVE] = "CB1-DVDVA.1.0",
         [CB1_HDR10_DV_REFERENCE] = "CB1-HDR10DVR.1.1",
         [CB1_HDR10_DV_ADAPTIVE] = "CB1-HDR10DVA.1.1",
@@ -31,7 +31,7 @@ const char *cb1_circuit_version(enum cb1_circuit circuit)
         [CB1_HDR10_LLDV] = "CB1-HDR10LLDV.1.3",
         [CB1_HDR10PLUS_LLDV] = "CB1-HDR10PLLDV.1.3",
         [CB1_HLG_LLDV] = "CB1-HLGLLDV.1.3",
-        [CB1_DV_DV_LLDV] = "CB1-DVLLDV.1.6",
+        [CB1_DV_DV_LLDV] = "CB1-DVLLDV.1.7",
     };
     return (unsigned)circuit < CB1_CIRCUIT_COUNT ? versions[circuit] : NULL;
 }
