@@ -2,7 +2,6 @@
 #include "reference_test.h"
 #include "hdr10_expert_fixture.h"
 
-#ifdef CB1_HAS_HDR10_AI
 static void expansion_pixel(pl_gpu gpu, pl_tex tex, int x, int y, uint16_t pixel[4])
 {
     GLuint fbo, name=pl_opengl_unwrap(gpu,tex,NULL,NULL,NULL);
@@ -147,7 +146,6 @@ static void generated_peak(pl_gpu gpu)
     dvbridge_renderer_destroy(r);
     assert(dvbridge_retirement_owner_destroy(&owner));
 }
-#endif
 
 int main(void)
 {
@@ -282,10 +280,8 @@ int main(void)
 
     dvbridge_renderer_destroy(r);
     pl_tex_destroy(gpu,&input);pl_tex_destroy(gpu,&output);
-#ifdef CB1_HAS_HDR10_AI
     generated_peak(gpu);
     expansion_scope(gpu);
-#endif
     av_free(m);reference_gpu_destroy(&gl);
     puts("PASS managed peak A/B and picture identity");
 }
