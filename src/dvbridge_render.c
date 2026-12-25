@@ -7268,7 +7268,9 @@ static struct pl_hook_res ai_native_transport(void *priv,const struct pl_hook_pa
         struct pl_color_repr repr=p->repr;
         pl_shader_decode_color_ex(p->sh,&(struct pl_color_decode_args){.repr=&repr,.primaries=p->color.primaries});
         pl_shader_linearize(p->sh,&p->color);
-        pl_shader_cb1_sample_peak(p->sh,mask->studio_peak,pl_raw_primaries_get(p->color.primaries),NULL);
+        const float area[4]={p->rect.x0,p->rect.y0,p->rect.x1,p->rect.y1};
+        pl_shader_cb1_sample_source_peak(p->sh,mask->studio_peak,&p->color,true,area);
+        pl_shader_cb1_sample_peak(p->sh,mask->studio_peak,pl_raw_primaries_get(p->color.primaries),area);
         if(!pl_shader_custom(p->sh,&(struct pl_custom_shader){
             .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,.body="color=cb1_ai_peak_signal;\n"}))
             return (struct pl_hook_res){.failed=true};

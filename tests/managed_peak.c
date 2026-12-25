@@ -90,6 +90,82 @@ static void expansion_scope(pl_gpu gpu)
     assert(dvbridge_retirement_owner_destroy(&owner));
 }
 
+#ifdef CB1_HAS_HDR10_AI
+static void native_pq_scope(struct reference_gpu *gl)
+{
+    pl_gpu gpu=gl->gl->gpu;
+    if (!pl_opengl_has_ext(gl->gl,"GL_KHR_shader_subgroup"))
+        return;
+    GLint size=0,stages=0,features=0;
+    glGetIntegerv(0x9532,&size);
+    glGetIntegerv(0x9533,&stages);
+    glGetIntegerv(0x9534,&features);
+    if (size<4 || !(stages&GL_FRAGMENT_SHADER_BIT) || (features&0x81)!=0x81)
+        return;
+
+    struct dvbridge_retirement_owner *owner=dvbridge_retirement_owner_create(gpu);
+    assert(owner);
+    struct dvbridge_renderer *r=dvbridge_renderer_create_with_owner(owner);
+    assert(r);
+    const int width=3840,height=2160;
+    struct pl_frame source={
+        .num_planes=2,.crop={0,0,width,height},
+        .repr={.sys=PL_COLOR_SYSTEM_BT_2020_NC,.levels=PL_COLOR_LEVELS_LIMITED,
+               .bits={.sample_depth=16,.color_depth=10,.bit_shift=6}},
+        .color=pl_color_space_hdr10};
+    source.color.hdr.max_luma=1000;
+    for (unsigned p=0;p<2;p++) {
+        const int w=p ? width/2 : width, h=p ? height/2 : height, c=p ? 2 : 1;
+        const size_t count=(size_t)w*h*c;
+        uint16_t *pixels=malloc(count*sizeof(*pixels));
+        assert(pixels);
+        for (size_t i=0;i<count;i++) pixels[i]=(p ? 512 : 502)<<6;
+        pl_fmt fmt=pl_find_fmt(gpu,PL_FMT_UNORM,c,16,16,PL_FMT_CAP_SAMPLEABLE);
+        assert(fmt);
+        source.planes[p]=(struct pl_plane){.components=c,.component_mapping={p,p+1},
+            .texture=pl_tex_create(gpu,pl_tex_params(.w=w,.h=h,.format=fmt,
+                .sampleable=true,.initial_data=pixels))};
+        free(pixels);
+        assert(source.planes[p].texture);
+    }
+    pl_tex target=pl_tex_create(gpu,pl_tex_params(.w=width,.h=height,
+        .format=pl_find_named_fmt(gpu,"rgba8"),.renderable=true,.host_readable=true));
+    assert(target);
+    unsigned fbo;
+    assert(pl_opengl_unwrap(gpu,target,NULL,NULL,&fbo));
+    const struct dvbridge_geometry g={width,height,0,0,width,height,width,height};
+    const struct dvbridge_policy standard={.mode=DVBRIDGE_MODE_STANDARD,.revision=1};
+    const struct dvbridge_identity id={7,1,1};
+    struct cb1_ai_result prediction={.id={7,1,1},.pts=0,
+        .raw={.l1_min=0,.l1_max=3000,.l1_avg=1000,.l3_min=2048,.l3_max=2048,.l3_avg=2048}};
+    assert(dvbridge_renderer_begin_studio_analyzer(r,&id));
+    assert(dvbridge_render_hdr10_ai_packed(r,&standard,&prediction,&source,&g,target,fbo,false));
+    assert(dvbridge_renderer_finish_studio_analyzer(r,true));
+    glFinish();
+    uint32_t words[PL_CB1_SCOPE_WORDS];
+    struct dvbridge_identity measured={0};
+    assert(dvbridge_renderer_read_studio_analyzer(r,&measured,words,PL_CB1_SCOPE_WORDS));
+    assert(dvbridge_identity_equal(&measured,&id));
+    unsigned input=0,rgb=0;
+    for (unsigned i=0;i<PL_CB1_SCOPE_PIXELS;i++) {
+        input+=words[768+i]!=0;
+        rgb+=words[PL_CB1_SCOPE_RGB_START+i]!=0;
+    }
+    fprintf(stderr,"Packed PQ analyzer input %u, RGB %u of %u\n",input,rgb,PL_CB1_SCOPE_PIXELS);
+    assert(input==PL_CB1_SCOPE_PIXELS && rgb==input);
+    dvbridge_render_dv_policy_cancel(r);
+    for(unsigned tries=0;;tries++){
+        assert(tries<10000);
+        if(dvbridge_render_dv_policy_poll(r)==DVBRIDGE_DV_IDLE)break;
+        glFinish();
+    }
+    pl_tex_destroy(gpu,&target);
+    for(unsigned p=0;p<2;p++) pl_tex_destroy(gpu,&source.planes[p].texture);
+    dvbridge_renderer_destroy(r);
+    assert(dvbridge_retirement_owner_destroy(&owner));
+}
+#endif
+
 static void generated_peak(pl_gpu gpu)
 {
     struct dvbridge_retirement_owner *owner=dvbridge_retirement_owner_create(gpu);
@@ -282,6 +358,9 @@ int main(void)
     pl_tex_destroy(gpu,&input);pl_tex_destroy(gpu,&output);
     generated_peak(gpu);
     expansion_scope(gpu);
+#ifdef CB1_HAS_HDR10_AI
+    native_pq_scope(&gl);
+#endif
     av_free(m);reference_gpu_destroy(&gl);
     puts("PASS managed peak A/B and picture identity");
 }
