@@ -64,6 +64,41 @@ static void check_native_inputs(pl_gpu gpu,struct dvbridge_renderer *renderer,
                 assert(isfinite(row[4*x+c]) && row[4*x+c]>=0 && row[4*x+c]<=1);
         assert(row[28]>row[16] && row[16]>row[0]);
         if(!family)assert(row[28]*policy->tv.peak_nits<210);
+        const struct dvbridge_identity scope_id={91,family*2+1,policy->revision};
+        struct dvbridge_identity measured={0};
+        uint32_t scopes[PL_CB1_SCOPE_WORDS];
+        assert(dvbridge_renderer_begin_studio_analyzer(renderer,&scope_id));
+        assert(dvbridge_render_player_led_source(renderer,policy,&source,output,NULL));
+        assert(dvbridge_renderer_finish_studio_analyzer(renderer,true));
+        glFinish();
+        assert(dvbridge_renderer_read_studio_analyzer(renderer,&measured,scopes,PL_CB1_SCOPE_WORDS));
+        assert(dvbridge_identity_equal(&scope_id,&measured));
+        unsigned in=0,out=0;
+        for(unsigned i=0;i<PL_CB1_SCOPE_PIXELS;i++){
+            in+=scopes[768+i]!=0;
+            out+=scopes[768+PL_CB1_SCOPE_PIXELS+i]!=0;
+        }
+        fprintf(stderr,"LLDV source family %u: input %u, output %u\n",family,in,out);
+        assert(in>0 && out==in);
+        float analyzed[32];
+        reference_read(gpu,output,0,0,8,1,analyzed);
+        assert(!memcmp(row,analyzed,sizeof(row)));
+        const struct pl_raw_primaries primaries=cb1_display_primaries(policy);
+        const pl_matrix3x3 xyz=pl_get_rgb2xyz_matrix(&primaries);
+        float measured_peak=0, expected_peak=0;
+        for(unsigned i=0;i<PL_CB1_SCOPE_PIXELS;i++){
+            uint32_t bits=scopes[768+PL_CB1_SCOPE_PIXELS+i];
+            if(bits){
+                float nits;
+                --bits;
+                memcpy(&nits,&bits,sizeof(nits));
+                measured_peak=fmaxf(measured_peak,nits);
+            }
+        }
+        for(unsigned x=0;x<8;x++)
+            expected_peak=fmaxf(expected_peak,policy->tv.peak_nits*
+                (row[4*x]*xyz.m[1][0]+row[4*x+1]*xyz.m[1][1]+row[4*x+2]*xyz.m[1][2]));
+        assert(fabsf(measured_peak-expected_peak)<.1f);
         assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,10,false));
         assert(dvbridge_pack_player_led_422(renderer,policy,output,carrier,12,false));
         struct dvbridge_curve_config profile={.revision=policy->revision,.profile_id=1,
@@ -80,6 +115,22 @@ static void check_native_inputs(pl_gpu gpu,struct dvbridge_renderer *renderer,
         float mapped[32];
         reference_read(gpu,output,0,0,8,1,mapped);
         assert(memcmp(row,mapped,sizeof(row)));
+        struct dvbridge_identity profile_scope=scope_id;
+        ++profile_scope.picture;
+        assert(dvbridge_renderer_begin_studio_analyzer(renderer,&profile_scope));
+        assert(dvbridge_render_player_led_source_curve(renderer,policy,&source,output,NULL,&profile,1,family));
+        assert(dvbridge_renderer_finish_studio_analyzer(renderer,true));
+        glFinish();
+        assert(dvbridge_renderer_read_studio_analyzer(renderer,&measured,scopes,PL_CB1_SCOPE_WORDS));
+        assert(dvbridge_identity_equal(&profile_scope,&measured));
+        in=out=0;
+        for(unsigned i=0;i<PL_CB1_SCOPE_PIXELS;i++){
+            in+=scopes[768+i]!=0;
+            out+=scopes[768+PL_CB1_SCOPE_PIXELS+i]!=0;
+        }
+        assert(in>0 && out==in);
+        reference_read(gpu,output,0,0,8,1,analyzed);
+        if(!family)assert(!memcmp(mapped,analyzed,sizeof(mapped)));
         if(!family){
             const float light=mapped[28]*policy->tv.peak_nits;
             const float input=100*powf(980.0f/1023,2.4f);

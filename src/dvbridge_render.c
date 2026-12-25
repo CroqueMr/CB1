@@ -1974,27 +1974,31 @@ static bool render_video(struct dvbridge_renderer *r,const struct pl_frame *imag
 
 static bool render_video_retry(struct dvbridge_renderer *r,const struct pl_frame *image,
     const struct pl_frame *target,const struct pl_render_params *params,
-    const struct pl_cb1_luminance_curve *curve)
+    const struct pl_cb1_luminance_curve *curve,pl_buf *hook_peak)
 {
-    bool ok=render_video(r,image,target,params,curve,r->studio_peak,NULL);
+    bool ok=render_video(r,image,target,params,curve,hook_peak ? NULL : r->studio_peak,NULL);
     struct pl_cb1_luminance_curve fallback;
     if (r->studio_scope_active) {
         const struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
-        if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r))
-            ok = render_video(r,image,target,params,curve,NULL,NULL);
+        if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r)) {
+            if (hook_peak) *hook_peak=NULL;
+            ok=render_video(r,image,target,params,curve,NULL,NULL);
+        }
     }
     if (curve && curve->dynamic_peak) {
         const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
         if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_dynamic_peak(r)) {
             fallback=dynamic_fallback(curve);
             curve=&fallback;
-            ok=render_video(r,image,target,params,curve,r->studio_peak,NULL);
+            ok=render_video(r,image,target,params,curve,hook_peak ? NULL : r->studio_peak,NULL);
         }
     }
     if (r->studio_peak) {
         const struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
-        if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r))
+        if ((!ok || errors.errors || errors.num_disabled_hooks) && retire_failed_studio_peak(r)) {
+            if (hook_peak) *hook_peak=NULL;
             ok=render_video(r,image,target,params,curve,NULL,NULL);
+        }
     }
     return ok;
 }
@@ -3586,6 +3590,15 @@ enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer 
         applied,active_rows,NULL,NULL);
 }
 
+static struct pl_hook_res player_led_source_input(void *priv,const struct pl_hook_params *p)
+{
+    struct player_led_render *render=priv;
+    const float area[4]={p->rect.x0,p->rect.y0,p->rect.x1,p->rect.y1};
+    pl_shader_cb1_sample_source_peak(p->sh,render->studio_peak,&render->plan.source.color,
+        p->color.transfer==PL_COLOR_TRC_LINEAR,area);
+    return (struct pl_hook_res){.output=PL_HOOK_SIG_NONE};
+}
+
 static struct pl_hook_res player_led_source_output(void *priv,const struct pl_hook_params *p)
 {
     struct player_led_render *render=priv;
@@ -3600,6 +3613,26 @@ static struct pl_hook_res player_led_source_output(void *priv,const struct pl_ho
         pl_shader_custom(p->sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
             .output=PL_SHADER_SIG_COLOR,.variables=&scale,.num_variables=1,
             .body="color=vec4(clamp(color.rgb*lldv_source_relative,0.0,1.0),1.0);\n"});
+    if(render->rendered && render->studio_peak) {
+        // The mapper has resolved the actual EDID gamut and clipped normalized
+        // display samples. Recover light units for the scopes before GUI.
+        const float units=1.0f/relative;
+        const float area[4]={p->rect.x0,p->rect.y0,p->rect.x1,p->rect.y1};
+        const struct pl_shader_var scale_scope={.var=pl_var_float("lldv_scope_units"),
+            .data=&units,.dynamic=true};
+        render->rendered=pl_shader_custom(p->sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+            .variables=&scale_scope,.num_variables=1,
+            .header="vec4 cb1_lldv_scope_signal;\n",
+            .body="cb1_lldv_scope_signal=color;color.rgb*=lldv_scope_units;\n"});
+        if(render->rendered){
+            pl_shader_cb1_sample_peak(p->sh,render->studio_peak,&gamut,area);
+            pl_shader_cb1_sample_output_peak(p->sh,render->studio_peak,&gamut,area);
+            render->rendered=pl_shader_custom(p->sh,&(struct pl_custom_shader){
+                .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+                .body="color=cb1_lldv_scope_signal;\n"});
+        }
+    }
     if(render->rendered && render->gui)
         render->rendered=player_led_gui(p->sh,render) &&
             pl_shader_custom(p->sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
@@ -3637,10 +3670,17 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
     output.color.hdr=(struct pl_hdr_metadata){.max_luma=policy->tv.peak_nits,
         .min_luma=fmax(policy->expert_black_nits,PL_COLOR_HDR_BLACK),
         .prim=cb1_display_primaries(policy)};
-    struct player_led_render render={.gui=gui,.plan.creative.policy=*policy};
+    struct player_led_render render={.gui=gui,.plan.creative.policy=*policy,.plan.source.color=image.color};
+    // Keep the lightweight authored-curve peak probe on its normal mapping
+    // stages. Full scopes need the actual LLDV signal after gamut conversion.
+    if(r->studio_peak && (!profiled || r->studio_peak->params.size==PL_CB1_SCOPE_WORDS*sizeof(uint32_t)))
+        render.studio_peak=r->studio_peak;
+    pl_buf *hook_peak=render.studio_peak ? &render.studio_peak : NULL;
+    const struct pl_hook input_hook={.stages=PL_HOOK_SCALED,.input=PL_HOOK_SIG_COLOR,
+        .priv=&render,.hook=player_led_source_input,.signature=0x434231504c530002ULL};
     const struct pl_hook hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
         .priv=&render,.hook=player_led_source_output,.signature=0x434231504c530001ULL};
-    const struct pl_hook *hooks[]={&hook};
+    const struct pl_hook *hooks[]={&hook,&input_hook};
     struct pl_color_map_params map=pl_color_map_default_params;
     map.gamut_mapping=&pl_gamut_map_relative;
     map.gamut_expansion=false;
@@ -3652,15 +3692,15 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
     params.peak_detect_params=NULL;
     params.dither_params=NULL;
     params.hooks=hooks;
-    params.num_hooks=1;
+    params.num_hooks=hook_peak ? 2 : 1;
     if(!profiled){
         resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
-        return pl_render_image(r->renderer,&image,&output,&params) && render.rendered;
+        return render_video_retry(r,&image,&output,&params,NULL,hook_peak) && render.rendered;
     }
     struct pl_cb1_luminance_curve curve=luminance_curve(config,config->source_hdr ? 1 : sdr_white/100);
     resolve_hdr_base(&curve,&image,NULL,0);
     resolve_dynamic_peak(r,&curve,&image,NULL,0,stream,pts);
-    return render_video_retry(r,&image,&output,&params,&curve) && render.rendered;
+    return render_video_retry(r,&image,&output,&params,&curve,hook_peak) && render.rendered;
 }
 
 bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
@@ -4853,7 +4893,7 @@ static bool render_luminance_circuit(struct dvbridge_renderer *r,
     }
     // The renderer selects its existing scaled or direct GPU path. Both pass
     // the same video-only correction to its final colorspace stage.
-    if (!render_video_retry(r,&image,&target,&params,local_curve_active(&curve) ? &curve : NULL))
+    if (!render_video_retry(r,&image,&target,&params,local_curve_active(&curve) ? &curve : NULL,NULL))
         return false;
     struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
     if (errors.errors || errors.num_disabled_hooks)
@@ -4980,7 +5020,7 @@ static bool render_sdr_resolve(struct dvbridge_renderer *r,pl_tex output,
         curve = &resolved;
     } else
         resolve_dynamic_peak(r,NULL,NULL,NULL,0,0,0);
-    bool ok=render_video_retry(r,&source,&target,&params,curve);
+    bool ok=render_video_retry(r,&source,&target,&params,curve,NULL);
     struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
     if(!ok || errors.errors || errors.num_disabled_hooks){dvbridge_render_policy_cancel(r);return false;}
     r->policy_pending.resolved=true;r->policy_pending.final_target=output;return true;
@@ -6515,7 +6555,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     if (!master && (margins[0] || margins[1] || margins[2] || margins[3]))
         pl_tex_clear(r->gpu,r->rgb,(float[4]){0,0,0,1});
     bool rendered = master ? render_master_curve(r,source,metadata,bytes,pts,el_pts,g,
-        &mapped,&pq,&points,margins,el_source) : render_video_retry(r,&image,&film,&params,&points);
+        &mapped,&pq,&points,margins,el_source) : render_video_retry(r,&image,&film,&params,&points,NULL);
     const struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
     const bool analyzed=rendered && !errors.errors && !errors.num_disabled_hooks &&
         (expanded ? dve_run(r,&s->enhanced_plan,r->rgb,margins) : dv_analyze(r,r->rgb));
