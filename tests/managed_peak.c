@@ -3,6 +3,94 @@
 #include "hdr10_expert_fixture.h"
 
 #ifdef CB1_HAS_HDR10_AI
+static void expansion_pixel(pl_gpu gpu, pl_tex tex, int x, int y, uint16_t pixel[4])
+{
+    GLuint fbo, name=pl_opengl_unwrap(gpu,tex,NULL,NULL,NULL);
+    glGenFramebuffers(1,&fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,name,0);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
+    glReadPixels(x,y,1,1,GL_RGBA,GL_UNSIGNED_SHORT,pixel);
+    assert(glGetError()==GL_NO_ERROR);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glDeleteFramebuffers(1,&fbo);
+}
+
+static void expansion_scope(pl_gpu gpu)
+{
+    struct dvbridge_retirement_owner *owner=dvbridge_retirement_owner_create(gpu);
+    assert(owner);
+    struct dvbridge_renderer *r=dvbridge_renderer_create_with_owner(owner);
+    assert(r);
+    const int width=1280, height=528;
+    float *pixels=malloc((size_t)width*height*4*sizeof(float));
+    assert(pixels);
+    for (int i=0;i<width*height;i++) {
+        pixels[4*i]=pixels[4*i+1]=pixels[4*i+2]=.5f;
+        pixels[4*i+3]=1;
+    }
+    pl_tex texture=reference_texture(gpu,width,height,pixels);
+    free(pixels);
+    struct pl_frame source=reference_frame(texture,width,height);
+    source.repr=pl_color_repr_rgb;
+    source.repr.levels=PL_COLOR_LEVELS_FULL;
+    source.color=pl_color_space_srgb;
+    source.color.transfer=PL_COLOR_TRC_GAMMA24;
+    const struct dvbridge_geometry g={width,height,0,0,width,height,width,height};
+    const struct dvbridge_policy standard={.mode=DVBRIDGE_MODE_STANDARD,.revision=1};
+    for (unsigned pass=0;pass<2;pass++) {
+        struct dvbridge_identity id={1,pass+1,1}, read={0};
+        struct pl_frame pq;
+        struct cb1_ai_result description;
+        enum cb1_ai_status status;
+        if (!pass) assert(dvbridge_renderer_begin_studio_analyzer(r,&id));
+        do {
+            status=dvbridge_prepare_sdr_expansion_curve(r,&id,&source,pass,true,&pq,&description,NULL);
+            assert(status==CB1_AI_PENDING || status==CB1_AI_READY);
+            glFinish();
+        } while (status==CB1_AI_PENDING);
+        const struct cb1_ai_result before=description;
+        uint16_t before_pixel[4], after_pixel[4];
+        if (pass) {
+            // The late probe must keep the original mapping and metadata.
+            expansion_pixel(gpu,pq.planes[0].texture,width/2,height/2,before_pixel);
+            assert(dvbridge_renderer_begin_studio_analyzer(r,&id));
+            do {
+                status=dvbridge_prepare_sdr_expansion_curve(r,&id,&source,pass,true,&pq,&description,NULL);
+                assert(status==CB1_AI_PENDING || status==CB1_AI_READY);
+                glFinish();
+            } while (status==CB1_AI_PENDING);
+            expansion_pixel(gpu,pq.planes[0].texture,width/2,height/2,after_pixel);
+            assert(!memcmp(before_pixel,after_pixel,sizeof(before_pixel)));
+            assert(!memcmp(&before.raw,&description.raw,sizeof(before.raw)));
+        }
+        assert(dvbridge_render_hdr10_ai_rgb(r,&standard,&description,&pq,&g));
+        assert(dvbridge_renderer_finish_studio_analyzer(r,true));
+        glFinish();
+        uint32_t words[PL_CB1_SCOPE_WORDS];
+        assert(dvbridge_renderer_read_studio_analyzer(r,&read,words,PL_CB1_SCOPE_WORDS));
+        assert(dvbridge_identity_equal(&read,&id));
+        unsigned input=0, output=0, rgb=0;
+        for (unsigned i=0;i<PL_CB1_SCOPE_PIXELS;i++) {
+            input+=words[768+i]!=0;
+            output+=words[768+PL_CB1_SCOPE_PIXELS+i]!=0;
+            rgb+=words[PL_CB1_SCOPE_RGB_START+i]!=0;
+        }
+        fprintf(stderr,"SDR expansion pass %u: input %u, output %u, RGB %u of %u\n",
+            pass,input,output,rgb,PL_CB1_SCOPE_PIXELS);
+        assert(input==PL_CB1_SCOPE_PIXELS && output==input && rgb==input);
+        dvbridge_render_dv_policy_cancel(r);
+        for(unsigned tries=0;;tries++){
+            assert(tries<10000);
+            if(dvbridge_render_dv_policy_poll(r)==DVBRIDGE_DV_IDLE)break;
+            glFinish();
+        }
+    }
+    pl_tex_destroy(gpu,&texture);
+    dvbridge_renderer_destroy(r);
+    assert(dvbridge_retirement_owner_destroy(&owner));
+}
+
 static void generated_peak(pl_gpu gpu)
 {
     struct dvbridge_retirement_owner *owner=dvbridge_retirement_owner_create(gpu);
@@ -27,7 +115,7 @@ static void generated_peak(pl_gpu gpu)
     for(unsigned mode=0;mode<3;mode++){
         prediction.source_flags=mode==1?CB1_SOURCE_HDR10PLUS:0;
         source.color.transfer=mode==2?PL_COLOR_TRC_HLG:PL_COLOR_TRC_PQ;
-        dvbridge_renderer_begin_studio_peak(r,&id);
+        assert(dvbridge_renderer_begin_studio_analyzer(r,&id));
         pl_tex film=dvbridge_render_hdr10_ai_rgb(r,&standard,&prediction,&source,&g);
         assert(film);
         float sample[4],peak=-1;
@@ -38,7 +126,16 @@ static void generated_peak(pl_gpu gpu)
         float expected=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,sample[0]);
         fprintf(stderr,"generated mode %u peak %.5f, actual %.5f\n",mode,peak,expected);
         assert(fabsf(peak-expected)<.5f);
-        dvbridge_renderer_begin_studio_peak(r,NULL);
+        assert(dvbridge_renderer_finish_studio_analyzer(r,true));
+        glFinish();
+        uint32_t words[PL_CB1_SCOPE_WORDS];
+        struct dvbridge_identity scope_id={0};
+        assert(dvbridge_renderer_read_studio_analyzer(r,&scope_id,words,PL_CB1_SCOPE_WORDS));
+        assert(dvbridge_identity_equal(&scope_id,&id));
+        unsigned present=0;
+        for (unsigned i=0;i<PL_CB1_SCOPE_PIXELS;i++)
+            present+=words[i+768]!=0;
+        assert(present>0);
         dvbridge_render_dv_policy_cancel(r);
         for(unsigned tries=0;;tries++){
             assert(tries<10000);
@@ -187,6 +284,7 @@ int main(void)
     pl_tex_destroy(gpu,&input);pl_tex_destroy(gpu,&output);
 #ifdef CB1_HAS_HDR10_AI
     generated_peak(gpu);
+    expansion_scope(gpu);
 #endif
     av_free(m);reference_gpu_destroy(&gl);
     puts("PASS managed peak A/B and picture identity");

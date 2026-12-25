@@ -101,10 +101,13 @@ static bool explicit_target(const struct dvbridge_curve_config *profile)
 static struct pl_hook_res apply_curve(void *priv, const struct pl_hook_params *p)
 {
     struct expansion_curve *curve = priv;
+    /* The output hook can be size-agnostic until its final dispatch. Use the
+     * known film bounds for the full analyzer grid and the lightweight peak probe. */
+    const float area[4] = {p->rect.x0, p->rect.y0, p->rect.x1, p->rect.y1};
     const bool identity = identity_base(curve->profile);
     const struct pl_raw_primaries *primaries = pl_raw_primaries_get(curve->target.primaries);
     pl_shader_linearize(p->sh, &curve->source);
-    pl_shader_cb1_sample_source_peak(p->sh,curve->studio_peak,&curve->source,true,NULL);
+    pl_shader_cb1_sample_source_peak(p->sh,curve->studio_peak,&curve->source,true,area);
     float peak = curve->target.hdr.max_luma / PL_COLOR_SDR_WHITE;
     struct pl_shader_var vars[] = {
         {.var=pl_var_mat3("to2020"), .data=curve->matrix},
@@ -182,7 +185,7 @@ static struct pl_hook_res apply_curve(void *priv, const struct pl_hook_params *p
      * The optional scalar/imported LUT work occurs only on film pixels,
      * before PQ and before any generated Dolby metadata is measured. */
     if (ok && curve->studio_peak)
-        pl_shader_cb1_sample_peak(p->sh,curve->studio_peak,primaries,NULL);
+        pl_shader_cb1_sample_peak(p->sh,curve->studio_peak,primaries,area);
     const struct pl_cb1_processing *processing = curve->profile ? &curve->profile->processing : NULL;
     struct pl_cb1_processing display;
     if (ok && identity) {
@@ -208,7 +211,7 @@ static struct pl_hook_res apply_curve(void *priv, const struct pl_hook_params *p
         ok=pl_shader_cb1_apply_processing(p->sh,curve->processing_state,
             processing,primaries,curve->target.hdr.max_luma);
     if (ok && curve->studio_peak)
-        pl_shader_cb1_sample_output_peak(p->sh,curve->studio_peak,primaries,NULL);
+        pl_shader_cb1_sample_output_peak(p->sh,curve->studio_peak,primaries,area);
     if (!ok) return (struct pl_hook_res){.failed=true};
     pl_shader_delinearize(p->sh, &curve->target);
     /* ST 2084 maps zero light to a tiny positive code before quantization. */
@@ -425,7 +428,7 @@ static unsigned pq_code(float q)
 enum cb1_ai_status cb1_sdr_expansion_prepare_peak(struct cb1_sdr_expansion **ptr,
     pl_gpu gpu, pl_renderer renderer, const struct dvbridge_identity *id,
     const struct pl_frame *source, double pts, bool dv, struct pl_frame *pq,
-    struct cb1_ai_result *description,const struct dvbridge_curve_config *profile,pl_buf peak)
+    struct cb1_ai_result *description,const struct dvbridge_curve_config *profile,pl_buf peak, bool *probe_sampled)
 {
     if (!ptr || !gpu || !renderer || !id || !id->stream || !id->picture || !id->revision || !pq || (dv && !description) ||
         !isfinite(pts)) return CB1_AI_INVALID;
@@ -434,7 +437,15 @@ enum cb1_ai_status cb1_sdr_expansion_prepare_peak(struct cb1_sdr_expansion **ptr
     if (profile && profile->revision!=id->revision) return CB1_AI_INVALID;
     struct cb1_sdr_expansion *s=*ptr;
     if (s && s->gpu!=gpu) return CB1_AI_INVALID;
-    if (!s || !dvbridge_identity_equal(&s->id,id)) {
+    const bool cached = s && dvbridge_identity_equal(&s->id,id);
+    if (cached && (pts!=s->pts || dv!=s->dv || s->profile_active!=(profile!=NULL) ||
+        (profile && (s->profile_id!=profile->profile_id ||
+         s->profile_revision!=profile->profile_revision ||
+         s->processing_revision!=profile->processing.profile_revision)))) return CB1_AI_INVALID;
+    // A probe can be attached after conversion started. Reuse the normal
+    // conversion once with the exact source and await its matching reduction.
+    const bool refresh_probe = cached && source && peak && probe_sampled && !*probe_sampled;
+    if (!cached || refresh_probe) {
         if (!source) return CB1_AI_INVALID;
         if (!valid_source(source) || ((!s || s->dv!=dv) && !cb1_sdr_expansion_supported(gpu,dv)))
             return CB1_AI_INCOMPATIBLE;
@@ -457,11 +468,8 @@ enum cb1_ai_status cb1_sdr_expansion_prepare_peak(struct cb1_sdr_expansion **ptr
         s->profile_id=profile?profile->profile_id:0;
         s->profile_revision=profile?profile->profile_revision:0;
         s->processing_revision=profile?profile->processing.profile_revision:0;
+        if (peak && probe_sampled) *probe_sampled=true;
     }
-    if (pts!=s->pts || dv!=s->dv || s->profile_active!=(profile!=NULL) ||
-        (profile && (s->profile_id!=profile->profile_id ||
-         s->profile_revision!=profile->profile_revision ||
-         s->processing_revision!=profile->processing.profile_revision))) return CB1_AI_INVALID;
     if (s->pending) {
         if (pl_buf_poll(gpu,s->readback,0)) return CB1_AI_PENDING;
         float record[4];
@@ -486,7 +494,7 @@ enum cb1_ai_status cb1_sdr_expansion_prepare_curve(struct cb1_sdr_expansion **pt
     const struct pl_frame *source, double pts, bool dv, struct pl_frame *pq,
     struct cb1_ai_result *description,const struct dvbridge_curve_config *profile)
 {
-    return cb1_sdr_expansion_prepare_peak(ptr,gpu,renderer,id,source,pts,dv,pq,description,profile,NULL);
+    return cb1_sdr_expansion_prepare_peak(ptr,gpu,renderer,id,source,pts,dv,pq,description,profile,NULL,NULL);
 }
 
 enum cb1_ai_status cb1_sdr_expansion_prepare(struct cb1_sdr_expansion **ptr,

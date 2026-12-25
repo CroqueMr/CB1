@@ -142,7 +142,7 @@ struct player_led_compute {
 struct dvbridge_renderer {
     pl_gpu gpu;
     pl_buf studio_peak;
-    bool studio_peak_failed,studio_peak_expansion;
+    bool studio_peak_failed,studio_peak_expansion,studio_expansion_sampled;
     bool hdr10plus_profile_probe;
     struct {
         pl_buf buffer;
@@ -1749,6 +1749,7 @@ bool dvbridge_renderer_begin_studio_analyzer(struct dvbridge_renderer *r,
         r->studio_peak = *buffer;
         r->studio_peak_id = *id;
         r->studio_peak_expansion = false;
+        r->studio_expansion_sampled = false;
         r->studio_scope[i].identity = *id;
         r->studio_scope_active = i + 1;
         return true;
@@ -1793,6 +1794,7 @@ void dvbridge_renderer_begin_studio_peak_for_domain(struct dvbridge_renderer *r,
     pl_buf_destroy(r->gpu,&r->studio_peak);
     r->studio_peak_id=(struct dvbridge_identity){0};
     r->studio_peak_expansion=false;
+    r->studio_expansion_sampled=false;
     if (!id || r->studio_peak_failed || !r->gpu || r->gpu->limits.max_ssbo_size < 512*sizeof(uint32_t) ||
         r->gpu->glsl.version < (r->gpu->glsl.gles ? 310 : 430)) return;
     GLint blocks=0;
@@ -4200,7 +4202,7 @@ enum cb1_ai_status dvbridge_prepare_sdr_expansion_curve(struct dvbridge_renderer
     if (!r) return CB1_AI_INVALID;
     r->studio_peak_expansion=r->studio_peak!=NULL;
     enum cb1_ai_status status=cb1_sdr_expansion_prepare_peak(&r->sdr_expansion,r->gpu,r->renderer,id,
-        source,pts,dv,pq,description,profile,r->studio_peak);
+        source,pts,dv,pq,description,profile,r->studio_peak,&r->studio_expansion_sampled);
     if(status==CB1_AI_INCOMPATIBLE && retire_failed_studio_peak(r))
         status=cb1_sdr_expansion_prepare_curve(&r->sdr_expansion,r->gpu,r->renderer,id,
             source,pts,dv,pq,description,profile);
