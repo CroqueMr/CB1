@@ -38,7 +38,7 @@ enum cb1_ai_status cb1_sdr_expansion_prepare_curve(struct cb1_sdr_expansion **ct
 enum cb1_ai_status cb1_sdr_expansion_prepare_peak(struct cb1_sdr_expansion **ctx,
     pl_gpu gpu, pl_renderer renderer, const struct dvbridge_identity *id,
     const struct pl_frame *source, double pts, bool dv, struct pl_frame *pq,
-    struct cb1_ai_result *description,const struct dvbridge_curve_config *profile,pl_buf peak);
+    struct cb1_ai_result *description,const struct dvbridge_curve_config *profile,pl_buf peak, bool *probe_sampled);
 bool cb1_sdr_expansion_matches_dv(const struct cb1_sdr_expansion *ctx,
     const struct cb1_ai_result *description, const struct pl_frame *source);
 const struct pl_frame *cb1_sdr_expansion_hdr10(const struct cb1_sdr_expansion *ctx,
