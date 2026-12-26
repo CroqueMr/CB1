@@ -473,7 +473,10 @@ static void l8_pq_init(void)
             if(k<32){
                 f[i]=l8_pq(ldexp(x[i]+1.5,k-18));
             }else{
-                const double v=pow((k-32+.5+x[i])/16.,32./2523);
+                /* The first interval has high curvature near black.
+                 * Sample it in sqrt(PQ) without changing its endpoints. */
+                const double u=.5+x[i];
+                const double v=pow((k==32 ? u*u : k-32+.5+x[i])/16.,32./2523);
                 f[i]=10000.*pow(fmax(0.,(128.*v-107.)/(2413.-2392.*v)),16384./2610);
             }
         }
@@ -694,8 +697,11 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "const float sg=1.0;\n"
             "#else\n"
             "float radial=min(1.,S*cm4_envelope.x),w=radial*radial*radial;"
-            "float sg=mix(cm4_tail.y,min(cm4_tail.y,cm4_envelope.z),w)/"
-                "mix(1.,min(1.,cm4_envelope.z),w);\n"
+            /* At the common saturation cap the gain is exactly neutral.
+             * Even one bit of error enables a full IPT reconstruction. */
+            "vec2 g=vec2(cm4_tail.y,1.0);"
+            "vec2 envelope=mix(g,min(g,vec2(cm4_envelope.z)),w);"
+            "float sg=envelope.x==envelope.y?1.0:envelope.x/envelope.y;\n"
             "#endif\n"
             "float room=0.0,weight=0.0;\n"
             "#ifndef CB1_L8_UNIT_CW\n"
@@ -718,39 +724,54 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float safe=room*(1.0-room/(4.0*t));t=safe+weight*max(joint-safe,0.0);}}\n"
             "#endif\n"
             "if(t!=0.0 || sg!=1.0){"
+            "vec3 base=max(rgb,vec3(0.)),tail=vec3(0.);"
             "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u,sg!=1.0);\n"
             "#ifdef CB1_L8_COMPENSATED\n"
             /* If cancellation costs over 13 mantissa bits, repeat the transform
              * with compensated arithmetic. Never floor or bias the channel. */
             "float mag=max(max(result.r,result.g),max(result.b,max(rgb.r,max(rgb.g,rgb.b))));"
-            "if(any(lessThan(abs(result),vec3(mag/8192.0)))){\n"
-            "result=l8refine(color.rgb,rgb,room,weight);\n"
+            /* Work in the same precision at either face and for the
+             * anchor used to bring negative components back in gamut. */
+            "if(any(lessThan(result,vec3(mag/8192.0))) || (t>0.0 && peak-mag<mag/8192.0)){\n"
+            "result=l8refine(color.rgb,rgb,room,weight,base,tail);\n"
             "}\n"
             "#endif\n"
+            "vec3 excess=result-peak;"
             /* Match the bounded display-linear projection in player_led_chroma. */
             "if(any(lessThan(result,vec3(0.0)))){"
-            "vec3 base=max(rgb,vec3(0.0));"
+            "\n#ifndef CB1_L8_COMPENSATED\n"
             "if(t!=0.0){"
                 "vec2 v=pow(clamp(ipt.x*vec2(1.0+4.0*t,1.0),0.0,1.0),vec2(32.0/2523.0));"
                 "vec2 l=max(v-3424.0/4096.0,0.0)/(2413.0/128.0-2392.0/128.0*v);"
                 "base*=pow(l.x/max(l.y,1e-30),16384.0/2610.0);"
                 "if(t<0.0)base=mix(base,vec3(10000.0*pow(l.x,16384.0/2610.0)),-3.0*t);"
             "}"
+            "\n#endif\n"
             "vec3 delta=base-result,dist=abs(delta);"
             "vec3 sizes=max(base,abs(result));"
             "float noise=max(sizes.r,max(sizes.g,sizes.b))/8192.0;"
             "float floorDelta=max(1e-30,sqrt(noise*((dist.r+dist.g+dist.b)/3.0)));"
-            "vec3 f=max(-result,vec3(0.0))/max(delta,vec3(floorDelta));"
-            "float fraction=max(f.r,max(f.g,f.b));"
-            "result=mix(max(vec3(0.0),CB1_CM4_FMA(vec3(fraction),delta,result)),"
-                       "vec3(0.0),equal(f,vec3(fraction)));"
+            /* Measure from the closer endpoint. Near the base, computing
+             * 1 - hit/travel loses weak channels and can round past the face. */
+            "vec3 hit=max(-result,vec3(0.0)),travel=max(delta,vec3(floorDelta));"
+            "bool reverse=any(greaterThan(hit,0.5*travel));"
+            "vec3 back=mix(base,vec3(floorDelta)+result,lessThan(delta,vec3(floorDelta)));"
+            "vec3 f=(reverse?back:hit)/travel;"
+            "float fraction=reverse?min(f.r,min(f.g,f.b)):max(f.r,max(f.g,f.b));"
+            "vec3 amount=vec3(reverse?-fraction:fraction);"
+            "vec3 point=CB1_CM4_FMA(amount,delta,reverse?base:result);"
+            /* Near the upper face subtract the peak before the interpolation
+             * rounds the high channel. Its excess also controls the weak one. */
+            "excess=reverse?CB1_CM4_FMA(amount,delta,(base-peak)+tail):point-peak;"
+            "result=mix(max(vec3(0.0),point),vec3(0.0),equal(f,vec3(fraction)));"
             "}"
             "float high=max(result.r,max(result.g,result.b));"
-            "if(high>peak){"
+            "if(any(greaterThan(excess,vec3(0.0)))){"
             "vec3 delta=clamp(rgb,0.0,peak)-result;"
             "float travel=dot(abs(delta),vec3(1.0/3.0));"
             "float width=max(1e-30,sqrt((high/8192.0)*travel));"
-            "vec3 f=max(result-peak,vec3(0.0))/max(-delta,vec3(width));"
+            "vec3 distance=clamp((peak-rgb)-tail,0.0,peak)+excess;"
+            "vec3 f=max(excess,vec3(0.0))/max(distance,vec3(width));"
             "float fraction=max(f.r,max(f.g,f.b));"
             "result=min(vec3(peak),result+fraction*max(delta,vec3(0.0)));"
             "}"
