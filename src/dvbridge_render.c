@@ -473,7 +473,10 @@ static void l8_pq_init(void)
             if(k<32){
                 f[i]=l8_pq(ldexp(x[i]+1.5,k-18));
             }else{
-                const double v=pow((k-32+.5+x[i])/16.,32./2523);
+                /* The first interval has high curvature near black.
+                 * Sample it in sqrt(PQ) without changing its endpoints. */
+                const double u=.5+x[i];
+                const double v=pow((k==32 ? u*u : k-32+.5+x[i])/16.,32./2523);
                 f[i]=10000.*pow(fmax(0.,(128.*v-107.)/(2413.-2392.*v)),16384./2610);
             }
         }

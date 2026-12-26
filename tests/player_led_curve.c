@@ -814,6 +814,8 @@ static void check_l8_chroma_ramps(pl_gpu gpu)
                 y+=c.luma[k]*fmax(0,fmin(v,peak));
                 const double a=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,fmax(0,fmin(v,peak)));
                 const double b=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,fmax(0,fmin(cpu[k],peak)));
+                if(cpu[k]==0)assert(v==0);
+                if(x[0]<.1 && x[1]<.1 && x[2]<.1)assert(fabs(a-b)*3504<.05);
                 assert(fabs(a-b)*3504<1);
             }
             if(i%steps)assert(y>=last);

@@ -77,11 +77,23 @@
 "    }\n" \
 "    return y;\n" \
 "}\n" \
+"L8 l8sqrt(L8 x) {\n" \
+"    vec3 v = sqrt(x.h);\n" \
+"    precise vec3 sq = v*v;\n" \
+"    return l8sum(v,(x.h-sq-l8error(v,v,sq)+x.l)/(2.*max(v,vec3(1e-30))));\n" \
+"}\n" \
 "L8 l8linear(L8 q) {\n" \
 "    vec3 bounded=clamp(q.h,0.,1.), x=bounded*16.;\n" \
 "    ivec3 i=min(ivec3(x),ivec3(15));\n" \
 "    vec3 l=mix(vec3(0),q.l,equal(q.h,bounded));\n" \
-"    L8 n=l8poly(L8(x-(vec3(i)+.5),16.*l),32+i);\n" \
+"    L8 arg=L8(x,16.*l);\n" \
+"    bvec3 first=equal(i,ivec3(0));\n" \
+"    if(any(first)) {\n" \
+"        L8 u=l8sqrt(arg);\n" \
+"        arg=L8(mix(arg.h,u.h,first),mix(arg.l,u.l,first));\n" \
+"    }\n" \
+"    arg.h-=vec3(i)+.5;\n" \
+"    L8 n=l8poly(arg,32+i);\n" \
 "    n.h=max(n.h,vec3(0.));\n" \
 "    return n;\n" \
 "}\n" \
@@ -110,9 +122,7 @@
 "    L8 P = l8scale(l8add(l8scale(x,6610.),l8scale(y,7003.)),1./8192.);\n" \
 "    L8 T = l8scale(l8sub(l8scale(x,35866.),l8scale(y,1086.)),1./8192.);\n" \
 "    L8 sq = l8add(l8mul(P,P),l8mul(T,T));\n" \
-"    vec3 radius = sqrt(sq.h);\n" \
-"    precise vec3 sqr = radius*radius;\n" \
-"    L8 S = l8sum(radius,(sq.h-sqr-l8error(radius,radius,sqr)+sq.l)/(2.*max(radius,vec3(1e-30))));\n" \
+"    L8 S = l8sqrt(sq);\n" \
 "    if(all(equal(l8_source_rgb.rr,l8_source_rgb.gb))) S=l8s(0.);\n" \
 "    #ifdef CB1_L8_UNIT_CW\n" \
 "    L8 t=l8s(0.);\n" \
