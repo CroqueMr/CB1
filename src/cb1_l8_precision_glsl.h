@@ -105,9 +105,6 @@
 "    L8 n = l8matrix(cm4_rgb_lms,rgb), q = l8pq(n);\n" \
 "    L8 a = l8sub(l8lane(q,0),l8lane(q,1)), b = l8sub(l8lane(q,2),l8lane(q,1));\n" \
 "    L8 I = l8add(l8lane(q,1),l8div(l8add(l8scale(a,2.),b),l8s(5.)));\n" \
-"    #ifdef CB1_L8_UNIT_CW\n" \
-"    L8 t=l8s(0.);\n" \
-"    #else\n" \
 "    L8 pre = l8pq(l8matrix(l8_source_lms,l8v(l8_source_rgb)));\n" \
 "    L8 x = l8sub(l8lane(pre,0),l8lane(pre,1)), y = l8sub(l8lane(pre,2),l8lane(pre,1));\n" \
 "    L8 P = l8scale(l8add(l8scale(x,6610.),l8scale(y,7003.)),1./8192.);\n" \
@@ -117,12 +114,22 @@
 "    precise vec3 sqr = radius*radius;\n" \
 "    L8 S = l8sum(radius,(sq.h-sqr-l8error(radius,radius,sqr)+sq.l)/(2.*max(radius,vec3(1e-30))));\n" \
 "    if(all(equal(l8_source_rgb.rr,l8_source_rgb.gb))) S=l8s(0.);\n" \
+"    #ifdef CB1_L8_UNIT_CW\n" \
+"    L8 t=l8s(0.);\n" \
+"    #else\n" \
 "    L8 t = l8mul(S,L8(vec3(cm4_shape.z),vec3(cm4_tail.x)));\n" \
 "    #endif\n" \
 "    #ifdef CB1_L8_UNIT_SG\n" \
 "    L8 gain=l8s(1.);\n" \
 "    #else\n" \
 "    L8 gain = L8(vec3(cm4_tail.y),vec3(cm4_tail.z));\n" \
+"    L8 r = l8mul(S,L8(vec3(cm4_envelope.x),vec3(cm4_envelope.y)));\n" \
+"    L8 w = r.h.x>=1. ? l8s(1.) : l8mul(l8mul(r,r),r);\n" \
+"    L8 cap = L8(vec3(cm4_envelope.z),vec3(cm4_envelope.w));\n" \
+"    L8 unit = l8s(1.), rest = l8sub(unit,w);\n" \
+"    L8 end = l8sub(gain,cap).h.x>0. ? cap : gain;\n" \
+"    L8 neutral = l8sub(unit,cap).h.x>0. ? cap : unit;\n" \
+"    gain = l8div(l8add(l8mul(rest,gain),l8mul(w,end)),l8add(rest,l8mul(w,neutral)));\n" \
 "    #endif\n" \
 "    if(t.h.x < -0.125) t = l8s(-0.125);\n" \
 "    // Re-evaluate the highlight shoulder if the estimated headroom is close.\n" \

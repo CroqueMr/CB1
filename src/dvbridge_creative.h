@@ -80,6 +80,7 @@ struct dvbridge_creative_edit_report {
 /* Decoded multipliers, absolute-linear basis and bounded signed adjustments. */
 struct dvbridge_cm4_coefficients {
     double peak_nits, sop[3], chroma_base, saturation_gain, mid_exponent;
+    double saturation_radius, saturation_limit; /* Master Ct/Cp radius and display/master ratio. */
     double mid_bias; /* Signed scene-PQ derivative, interpolated before the tone LUT. */
     double clip_strength, detail_mix, secondary_gain[6], secondary_rotation[6];
     double luma[3], hue_centres[6], rgb_to_lms[9], lms_to_rgb[9];

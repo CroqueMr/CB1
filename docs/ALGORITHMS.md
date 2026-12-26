@@ -269,11 +269,23 @@ holding the nearest endpoint outside the interval. Use
 An implicit mastering endpoint contributes 2048. Equal and opposite trims
 cancel at the midpoint on the selected axis.
 
-For Chroma Weight `u`, measure `S = hypot(Ct, Cp)` from the decoded source
+For Chroma Weight `u` and Saturation Gain `v`, measure `S = hypot(Ct, Cp)` from the decoded source
 pixel before tone mapping, using the source container primaries. Apply the
 result in display IPT after tone mapping. Use `t = u * S`, scale I by `1 + 4t` and
-the two opponent components by `exp2(v) * (1 + 3t)`, where `v` is the blended
-Saturation Gain control. The colour-dependent
+the two opponent components by `g(S) * (1 + 3t)`.
+
+Measure the red primary radii of the master and display at their respective
+peaks in the same Ct/Cp coordinates. As in the target projection, use P3-D65
+for an unspecified mastering gamut and match nominal peaks at the same PQ
+code. Set `R = master radius`, `L = display radius / R` and
+`w = min(S / R, 1)^3`. With `G = 1 + v`, the relative gain is
+`g(S) = mix(G, min(G, L), w) / mix(1, min(1, L), w)`.
+
+This normalizes the trim against the neutral response on the same display.
+It preserves unity at zero trim, limits increases near a saturated primary
+and lets a wider display retain available colour headroom. It models the
+radial shape independently of the proprietary intensity curve. No display
+or hue correction factors enter the calculation. The colour-dependent
 factors follow the second stage of equations 12–17 in the
 [public display management model](https://patents.google.com/patent/US20220164931A1/en).
 The player uses its own gamut selection, PQ curve and peak protection.

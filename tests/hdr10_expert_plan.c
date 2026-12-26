@@ -270,7 +270,7 @@ static void player_led_master_grade(void)
                 struct cb1_hdr10_expert_plan plan;
                 struct dvbridge_cm4_coefficients c;
                 assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
-                assert(c.chroma_base==exp2(.0625) && c.saturation_gain==exp2(-.0625));
+                assert(c.chroma_base==exp2(.0625) && c.saturation_gain==1-.0625);
                 if(off==0)for(int delta=-1;delta<=1;delta+=2){
                     *av_dovi_get_ext(m,1+(order==1))=player_led_colour_anchor(70,2304,1792);
                     m->num_ext_blocks++;
@@ -303,7 +303,7 @@ static void player_led_colour_controls(void)
                 *av_dovi_get_ext(m,3-order)=player_led_colour_anchor(49,field?2048:3072,field?3072:2048);
                 assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
                 assert(plan.creative.cm4_weight==.5 && plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
-                assert(fabs(4096*log2(field?c.saturation_gain:c.chroma_base)+33.81)<.25);
+                assert(fabs(4096*(field?c.saturation_gain-1:log2(c.chroma_base))+33.81)<.25);
                 assert((field?c.chroma_base:c.saturation_gain)==1);
                 assert(plan.creative.l8_coverage.applied==(8u<<field) && !plan.creative.l2_coverage.applied);
                 assert(plan.tone.function==&pl_tone_map_st2094_10);
@@ -332,7 +332,7 @@ static void player_led_colour_controls(void)
         assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
         double w=1; /* BT.2020 extends beyond both P3 master and ID 49. */
         assert(fabs(log2(c.chroma_base)-w/4)<1e-12);
-        assert(fabs(log2(c.saturation_gain)+w/4)<1e-12);
+        assert(fabs(c.saturation_gain-1+w/4)<1e-12);
         assert(plan.creative.l8_coverage.applied==0x18);
         m->num_ext_blocks=4;
     }

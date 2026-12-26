@@ -205,7 +205,7 @@ static double cm4_eotf(double q);
 
 /* Opponent coordinates of the red primary relative to peak white.
  * Keep the cone cross-talk of the reconstruction, but use Ct/Cp for L8. */
-static double cm4_colour_position(const struct pl_raw_primaries *prim,double peak)
+static double cm4_colour_position(const struct pl_raw_primaries *prim,double peak,double *radius)
 {
     if(!pl_primaries_valid(prim) || !(peak>0 && peak<=10000))return NAN;
     pl_matrix3x3 matrix=pl_ipt_rgb2lms(prim);
@@ -217,6 +217,7 @@ static double cm4_colour_position(const struct pl_raw_primaries *prim,double pea
         q[i]=pq(peak*fmax(0,red))/4095;
     }
     const double a=q[0]-q[1],b=q[2]-q[1];
+    if(radius)*radius=hypot(6610*a+7003*b,35866*a-1086*b)/8192;
     return fabs(pq(peak)/4095-(q[0]+q[1])/2)+
         (fabs(6610*a+7003*b)+fabs(35866*a-1086*b))/8192;
 }
@@ -229,7 +230,7 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
     const struct pl_raw_primaries *display,const struct dvbridge_cm4_anchor *anchors,
     unsigned count,const struct dvbridge_cm4_anchor *reference)
 {
-    const double x=cm4_colour_position(display,p->policy.tv.peak_nits);
+    const double x=cm4_colour_position(display,p->policy.tv.peak_nits,NULL);
     if(!isfinite(x))return;
     /* Missing L9 uses the home P3 reference only for the neutral point.
      * It must not change the decoded BT.2020 container or tone curve. */
@@ -243,14 +244,14 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
             /* A nominal peak and its quantized PQ code name the same grade. */
             if(master_grade)break;
             v.x=p->cm4_output.max_pq==p->master_pq && cm4_same_gamut(display,master)?
-                x:cm4_colour_position(master,cm4_eotf(p->master_pq/4095));
+                x:cm4_colour_position(master,cm4_eotf(p->master_pq/4095),NULL);
         }else{
             const struct dvbridge_cm4_anchor *a=i<count?&anchors[i]:reference;
             if(!a->present)continue;
             const struct dvbridge_cm4_target *t=&a->target;
             if(t->max_pq==p->master_pq && cm4_same_gamut(master,&t->primaries))master_grade=true;
             double nits=t->preset_nits?t->preset_nits:cm4_eotf(t->max_pq/4095.);
-            v.x=cm4_colour_position(&t->primaries,nits);
+            v.x=cm4_colour_position(&t->primaries,nits,NULL);
             if(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)
                 for(int k=0;k<2;k++)v.word[k]=(int)a->controls.primary[3+k]-2048;
             /* Preserve a declared grade even if the display peak was rounded. */
@@ -528,13 +529,13 @@ static bool cm4_hdr_target(const struct dvbridge_cm4_target *target,
 
 /* The trim is signed around 2048. Blend in that domain so opposite
  * adjustments cancel before converting the result to a gain. */
-static double cm4_colour_gain(const struct dvbridge_cm4_anchor *a,
+static double cm4_colour_trim(const struct dvbridge_cm4_anchor *a,
                               const struct dvbridge_cm4_anchor *b,unsigned field,double w)
 {
     const double lo=(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)?a->controls.primary[field]:2048;
     const double hi=b->present && (b->controls.present_fields&DVBRIDGE_CM4_PRIMARY)?
         b->controls.primary[field]:2048;
-    return exp2((lo+(hi-lo)*w-2048)/4096);
+    return (lo+(hi-lo)*w-2048)/4096;
 }
 
 bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
@@ -574,10 +575,10 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
         for(int i=0;i<2;i++)
             if(!(p->cm4_colour[i]>=-2048 && p->cm4_colour[i]<=2047))return false;
         c.chroma_base=exp2(p->cm4_colour[0]/4096);
-        c.saturation_gain=exp2(p->cm4_colour[1]/4096);
-    }else if(p->player_led && w>0){
-        c.chroma_base=cm4_colour_gain(a,&p->cm4_upper,3,w);
-        c.saturation_gain=cm4_colour_gain(a,&p->cm4_upper,4,w);
+        c.saturation_gain=1+p->cm4_colour[1]/4096;
+    }else if(p->player_led){
+        c.chroma_base=exp2(cm4_colour_trim(a,&p->cm4_upper,3,w));
+        c.saturation_gain=1+cm4_colour_trim(a,&p->cm4_upper,4,w);
     }else{
         BLEND(chroma_base);BLEND(saturation_gain);
     }
@@ -593,6 +594,17 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
         display=cb1_display_primaries(&p->policy);
         if(!pl_primaries_valid(&display))return false;
         prim=&display;
+        if(c.saturation_gain!=1){
+            const struct pl_raw_primaries *master=p->mastering_primaries_present?
+                &p->mastering_primaries:pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3);
+            const double nits=lround(pq(c.peak_nits))==p->master_pq?
+                c.peak_nits:cm4_eotf(p->master_pq/4095);
+            double target=0;
+            cm4_colour_position(master,nits,&c.saturation_radius);
+            cm4_colour_position(prim,c.peak_nits,&target);
+            if(!(c.saturation_radius>0 && target>0))return false;
+            c.saturation_limit=target/c.saturation_radius;
+        }
     }
     pl_matrix3x3 forward=pl_ipt_rgb2lms(prim),inverse=pl_ipt_lms2rgb(prim),xyz=pl_get_rgb2xyz_matrix(prim);
     double sum=(double)xyz.m[1][0]+xyz.m[1][1]+xyz.m[1][2];
@@ -617,10 +629,10 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     *out=c;return true;
 }
 static void player_led_delta(const struct dvbridge_cm4_coefficients *c,
-                             const double ipt[3],double t,double rgb[3])
+                             const double ipt[3],double t,double sg,double rgb[3])
 {
-    const double gain=c->saturation_gain*(1+3*t);
-    if(c->saturation_gain!=1){
+    const double gain=sg*(1+3*t);
+    if(sg!=1){
         cm4_from_ipt(c,(double[]){ipt[0]*(1+4*t),gain*ipt[1],gain*ipt[2]},rgb);
     }else if(t!=0){
         /* Add only the change in LMS. A rounded inverse at zero weight
@@ -643,13 +655,21 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
     /* On a ray S/I = constant, d[I(1+4uS)]/dI vanishes at uS=-1/8.
      * Beyond that point stronger negative trims would reverse the ramp. */
     double t=fmax(-1./8,log2(c->chroma_base)*radius);
+    /* Compare the trimmed and neutral envelopes at the same source radius.
+     * The common gamut compression has already been applied to the pixel. */
+    double sg=c->saturation_gain;
+    if(sg!=1){
+        const double x=fmin(1,radius/c->saturation_radius),w=x*x*x;
+        const double limit=c->saturation_limit;
+        sg=((1-w)*sg+w*fmin(sg,limit))/((1-w)+w*fmin(1,limit));
+    }
     if(t>0){
         /* Join the linear response tangentially to the remaining PQ headroom.
          * A zero secondary channel must not cancel the whole trim. */
         double hi=fmax(rgb[0],fmax(rgb[1],rgb[2]));
         double base[3]={rgb[0],rgb[1],rgb[2]};
-        if(c->saturation_gain!=1){
-            player_led_delta(c,ipt,0,base);
+        if(sg!=1){
+            player_led_delta(c,ipt,0,sg,base);
             hi=fmax(hi,fmax(base[0],fmax(base[1],base[2])));
         }
         const double top=pq(fmax(0,hi))/4095;
@@ -660,7 +680,7 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
             /* Probe the end of the ray independently of the requested weight.
              * Keep the conservative shoulder when a weak channel would vanish. */
             double edge[3]={rgb[0],rgb[1],rgb[2]},k=1;
-            player_led_delta(c,ipt,room,edge);
+            player_led_delta(c,ipt,room,sg,edge);
             /* Bound the slope of the blend when the probe grazes zero. */
             double travel=0;
             for(int i=0;i<3;i++)travel+=fabs(base[i]-edge[i]);
@@ -677,7 +697,7 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
         }
     }
     const double input[3]={rgb[0],rgb[1],rgb[2]};
-    player_led_delta(c,ipt,t,rgb);
+    player_led_delta(c,ipt,t,sg,rgb);
     if(rgb[0]<0 || rgb[1]<0 || rgb[2]<0){
         /* An IPT ray can leave and re-enter the RGB volume. Move toward
          * the input chromaticity at the requested intensity gain instead.
@@ -721,6 +741,8 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
 bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *c,
     const double source[3],const double input[3],double out[3])
 {
+    if(c->player_led && c->saturation_gain!=1 &&
+       !(c->saturation_radius>0 && c->saturation_limit>0))return false;
     double rgb[3],y=0,peak=c->peak_nits;bool gray;
     for(int i=0;i<3;i++){
         if(!isfinite(input[i]))return false;
@@ -745,9 +767,7 @@ bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *
     if(colour && fmax(fmax(rgb[0],rgb[1]),rgb[2])-fmin(fmin(rgb[0],rgb[1]),rgb[2])>1e-12){
         double ipt[3];const double span=cm4_to_ipt(c,rgb,ipt);
         const double radius=hypot(ipt[1],ipt[2]);
-        if(radius>=1e-7 && c->player_led && c->chroma_base==1 && !secondary){
-            player_led_chroma(c,ipt,0,span,rgb);
-        }else if(radius>=1e-7 && c->player_led && c->chroma_base!=1){
+        if(radius>=1e-7 && c->player_led && (c->chroma_base!=1 || !secondary)){
             pl_matrix3x3 m=pl_ipt_rgb2lms(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
             double q[3];
             for(int i=0;i<3;i++){
