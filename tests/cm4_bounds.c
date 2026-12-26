@@ -30,6 +30,16 @@ int main(void)
     assert(dvbridge_cm4_wire(3, NULL, 5, out) == -1);
     assert(dvbridge_cm4_wire(3, raw, 5, NULL) == -1);
     assert(dvbridge_cm4_wire(3, raw, SIZE_MAX, out) == -1);
+    /* L11 packs the reference flag above the four-bit white point. */
+    for (unsigned byte = 0; byte < 256; ++byte) {
+        uint8_t block[] = {1, byte, 0, 0};
+        assert(dvbridge_cm4_wire(11, block, 4, out) == (byte < 32 ? 4 : -1));
+        if (byte < 32)
+            assert(!memcmp(out, block, sizeof(block)));
+    }
+    assert(dvbridge_cm4_wire(11, (uint8_t[]){16, 0, 0, 0}, 4, out) == -1);
+    assert(dvbridge_cm4_wire(11, (uint8_t[]){1, 0, 1, 0}, 4, out) == -1);
+    assert(dvbridge_cm4_wire(11, (uint8_t[]){1, 0, 0, 1}, 4, out) == -1);
     const unsigned levels[] = {3, 4, 8, 9, 10, 11, 254, 255};
     unsigned valid = 0, rejected = 0;
     for (unsigned k = 0; k < 1000000; k++) {
