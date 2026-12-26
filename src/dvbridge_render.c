@@ -724,7 +724,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float safe=room*(1.0-room/(4.0*t));t=safe+weight*max(joint-safe,0.0);}}\n"
             "#endif\n"
             "if(t!=0.0 || sg!=1.0){"
-            "vec3 base=max(rgb,vec3(0.));"
+            "vec3 base=max(rgb,vec3(0.)),tail=vec3(0.);"
             "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u,sg!=1.0);\n"
             "#ifdef CB1_L8_COMPENSATED\n"
             /* If cancellation costs over 13 mantissa bits, repeat the transform
@@ -733,9 +733,10 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             /* Work in the same precision at either face and for the
              * anchor used to bring negative components back in gamut. */
             "if(any(lessThan(result,vec3(mag/8192.0))) || (t>0.0 && peak-mag<mag/8192.0)){\n"
-            "result=l8refine(color.rgb,rgb,room,weight,base);\n"
+            "result=l8refine(color.rgb,rgb,room,weight,base,tail);\n"
             "}\n"
             "#endif\n"
+            "vec3 excess=result-peak;"
             /* Match the bounded display-linear projection in player_led_chroma. */
             "if(any(lessThan(result,vec3(0.0)))){"
             "\n#ifndef CB1_L8_COMPENSATED\n"
@@ -757,15 +758,20 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "vec3 back=mix(base,vec3(floorDelta)+result,lessThan(delta,vec3(floorDelta)));"
             "vec3 f=(reverse?back:hit)/travel;"
             "float fraction=reverse?min(f.r,min(f.g,f.b)):max(f.r,max(f.g,f.b));"
-            "vec3 point=CB1_CM4_FMA(vec3(reverse?-fraction:fraction),delta,reverse?base:result);"
+            "vec3 amount=vec3(reverse?-fraction:fraction);"
+            "vec3 point=CB1_CM4_FMA(amount,delta,reverse?base:result);"
+            /* Near the upper face subtract the peak before the interpolation
+             * rounds the high channel. Its excess also controls the weak one. */
+            "excess=reverse?CB1_CM4_FMA(amount,delta,(base-peak)+tail):point-peak;"
             "result=mix(max(vec3(0.0),point),vec3(0.0),equal(f,vec3(fraction)));"
             "}"
             "float high=max(result.r,max(result.g,result.b));"
-            "if(high>peak){"
+            "if(any(greaterThan(excess,vec3(0.0)))){"
             "vec3 delta=clamp(rgb,0.0,peak)-result;"
             "float travel=dot(abs(delta),vec3(1.0/3.0));"
             "float width=max(1e-30,sqrt((high/8192.0)*travel));"
-            "vec3 f=max(result-peak,vec3(0.0))/max(-delta,vec3(width));"
+            "vec3 distance=clamp((peak-rgb)-tail,0.0,peak)+excess;"
+            "vec3 f=max(excess,vec3(0.0))/max(distance,vec3(width));"
             "float fraction=max(f.r,max(f.g,f.b));"
             "result=min(vec3(peak),result+fraction*max(delta,vec3(0.0)));"
             "}"

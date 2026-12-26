@@ -951,6 +951,9 @@ static void check_l8_faces(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex 
         {2600,49,0,4095,{19.9642857,1996.42857,19.9642857}},
         {2000,38,2048,4095,{.000019998,1999.8,.000019998}},
         {2485,48,2304,2304,{24.772965,2477.2965,2477.2965}},
+        /* The lower face is reached before the upper face releases red. */
+        {2485,48,2304,2304,{.002485,2485,2485}},
+        {2600,49,2048,2304,{2599.74/4096,2599.74,2599.74}},
         /* Both saturation envelopes end at the same cap. */
         {2485,48,2048,2304,{2481.521,0,0}},
         {2485,48,2048,4095,{1863.75,.0000186375,.0000186375}},
@@ -999,7 +1002,7 @@ static void check_l8_faces(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex 
                     assert(cpu[k]==in[k]);
                 }
                 if(cpu[k]==0)assert(mapped[k]==0);
-                assert(fabs(wire_pq(mapped[k],peak)-wire_pq(cpu[k]/peak,peak))*3504<1);
+                assert(fabs(wire_pq(mapped[k],peak)-wire_pq(cpu[k]/peak,peak))*3504<.5);
             }
             for(unsigned x=0;x<8;x++)
                 for(unsigned k=0;k<3;k++)expected[4*x+k]=cpu[k]/peak;
