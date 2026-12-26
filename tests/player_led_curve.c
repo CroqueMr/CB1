@@ -394,15 +394,131 @@ static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
 /* BT.2020 reference values in nits, generated independently in binary64 from
  * IPT (I = 20/50/80% of PQ(1000), P = .02/.10, T = 0). Columns are neutral,
  * CW -1/16 and CW +1/16. The same radius must keep its direction across I. */
+/* Independent double precision positions of red in LMS-PQ/Ct/Cp.
+ * Order, transport and output depth must not move either colour control. */
+static void check_l8_projection(pl_gpu gpu,struct dvbridge_renderer *r,
+    const AVDOVIMetadata *meta,size_t bytes,pl_tex output,pl_tex carrier)
+{
+    static const struct {
+        unsigned peak,master;
+        double xy[6],cw,sg;
+    } targets[]={
+        {2000,0,{.68,.32,.265,.69,.15,.06},256,256},
+        {2000,2,{.708,.292,.170,.797,.131,.046},-256,256},
+        {2400,0,{.6872,.3109,.2474,.7044,.1492,.0512},-5.42,5.42},
+        {2400,2,{.6872,.3109,.2474,.7044,.1492,.0512},97,256},
+        {1320,0,{.708,.292,.170,.797,.131,.046},-160.09,160.09},
+        {2400,0,{.68,.32,.265,.69,.15,.06},171.94,171.94},
+        {2400,0,{.708,.292,.170,.797,.131,.046},-256,256},
+    };
+    AVDOVIMetadata *m=av_memdup(meta,bytes);
+    assert(m);
+    av_dovi_get_color(m)->source_max_pq=3696;
+    av_dovi_get_ext(m,0)->l1.max_pq=3696;
+    struct pl_frame src=source_frame(gpu,8,8,true);
+    for(unsigned j=0;j<sizeof(targets)/sizeof(targets[0]);j++){
+        uint8_t expected[2][32];
+        unsigned master=targets[j].master;
+        m->num_ext_blocks=4;
+        *av_dovi_get_ext(m,3)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=master},
+            .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={master}};
+        for(unsigned dv=0;dv<2;dv++)for(unsigned rev=0;rev<2;rev++){
+            struct dvbridge_policy p={.revision=1,.lldv_edid_generation=1,.lldv_edid_version=2,
+                .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+                .tv={targets[j].peak,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+            memcpy(p.lldv_primaries,targets[j].xy,sizeof(targets[j].xy));
+            *av_dovi_get_ext(m,1+rev)=player_led_colour_anchor(37,2304,2304);
+            *av_dovi_get_ext(m,2-rev)=player_led_colour_anchor(38,1792,2304);
+            struct dvbridge_creative_plan applied;
+            assert(dvbridge_render_player_led(r,&p,&src,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+            assert(applied.cm4_colour_resolved && applied.l8_coverage.applied==24);
+            assert(fabs(applied.cm4_colour[0]-targets[j].cw)<.5);
+            assert(fabs(applied.cm4_colour[1]-targets[j].sg)<.5);
+            float rgb[32];
+            reference_read(gpu,output,0,0,8,1,rgb);
+            for(unsigned k=0;k<2;k++){
+                uint8_t row[32];
+                unsigned bits=10+2*k;
+                assert(dvbridge_pack_player_led_422(r,&p,output,carrier,bits,false));
+                read_pack(gpu,carrier,row);
+                check_pack_oracle(rgb,row,bits,&p);
+                if(!dv && !rev)memcpy(expected[k],row,sizeof(row));
+                else assert(!memcmp(expected[k],row,sizeof(row)));
+            }
+        }
+    }
+    free_source(gpu,src);
+    av_free(m);
+}
+
+/* Read an uncompressed reference and a mapped reference independently.
+ * The radius must follow the first while the correction acts on the second. */
+static void check_l8_source_radius(pl_gpu gpu,struct dvbridge_renderer *r,
+    const AVDOVIMetadata *meta,size_t bytes,pl_tex output)
+{
+    AVDOVIMetadata *m=av_memdup(meta,bytes);
+    assert(m);
+    av_dovi_get_color(m)->source_max_pq=3696;
+    av_dovi_get_ext(m,0)->l1.max_pq=3696;
+    m->num_ext_blocks=2;
+    struct pl_frame src=ramp_frame(gpu,8,8,472,568,(unsigned[]){540,560,580,600,620,640,660,680});
+    for(int dv=0;dv<2;dv++){
+        struct dvbridge_policy p={.revision=1,.lldv_edid_generation=1,.lldv_edid_version=2,
+            .lldv_primaries={.708,.292,.170,.797,.131,.046},
+            .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        float rgb[4][32];
+        for(unsigned pass=0;pass<4;pass++){
+            p.tv.peak_nits=pass?1000:10000;
+            *av_dovi_get_ext(m,1)=player_led_colour_anchor(49,pass<2?2048:pass==2?3072:1024,2048);
+            struct dvbridge_creative_plan applied;
+            assert(dvbridge_render_player_led(r,&p,&src,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+            reference_read(gpu,output,0,0,8,1,rgb[pass]);
+            if(pass<2)continue;
+            struct dvbridge_cm4_coefficients c;
+            assert(dvbridge_creative_cm4_coefficients(&c,&applied));
+            double err=0,post=0;
+            for(int i=0;i<8;i++){
+                double source[3],base[3],expected[3],wrong[3];
+                for(int k=0;k<3;k++){
+                    source[k]=rgb[0][4*i+k]*10000.;
+                    base[k]=rgb[1][4*i+k]*1000.;
+                }
+                assert(dvbridge_creative_cm4_apply_source(&c,source,base,expected));
+                assert(dvbridge_creative_cm4_apply(&c,base,wrong));
+                for(int k=0;k<3;k++){
+                    double actual=wire_pq(rgb[pass][4*i+k],1000);
+                    err=fmax(err,4095*fabs(actual-wire_pq(expected[k]/1000,1000)));
+                    post=fmax(post,4095*fabs(actual-wire_pq(wrong[k]/1000,1000)));
+                }
+            }
+            assert(err<1 && post>5);
+            if(!dv){
+                const struct dvbridge_identity id={7,1,p.revision};
+                const struct dvbridge_geometry g={8,8,0,0,8,8,8,8};
+                float direct[32];
+                assert(dvbridge_render_hdr10_policy_rgb(r,&p,&id,&src,m,bytes,1,0,g));
+                reference_read(gpu,dvbridge_render_texture(r),0,0,8,1,direct);
+                for(int i=0;i<32;i++)if(i%4!=3)
+                    assert(fabs(wire_pq(rgb[pass][i],1000)-direct[i])<1.0/4095);
+                dvbridge_render_policy_cancel(r);
+            }
+        }
+    }
+    free_source(gpu,src);
+    av_free(m);
+}
+
 static void check_l8_chroma_weight(pl_gpu gpu)
 {
+    /* Binary64 BT.2020 to LMS-PQ, Ct/Cp source radius and IPT output delta. */
     static const double vectors[][3][3]={
-        {{1.254280107,0.8871755935,1.026195153}, {1.235855683,0.8742217725,1.011170402}, {1.272915928,0.9002744262,1.04139003}},
-        {{2.242440408,0.4221447253,1.097610066}, {2.080445973,0.3925348699,1.018964196}, {2.414201807,0.4532947622,1.180832477}},
-        {{28.31347518,23.09848302,25.076674}, {27.71376742,22.6153149,24.54931339}, {28.92472889,23.59076569,25.61407074}},
-        {{42.31185489,16.39184708,26.09193907}, {37.92254678,14.78150213,23.44322231}, {47.1535308,18.15246844,29.00354221}},
-        {{276.6517858,232.9708939,249.5457125}, {268.7961451,226.4521455,242.519844}, {284.7277849,239.6688995,256.7664223}},
-        {{393.8519196,176.6311911,258.0510534}, {339.7547923,153.8382944,223.5424602}, {456.2324633,202.5926846,297.6382558}},
+        {{1.254280107,0.8871755935,1.026195153}, {1.2367098337,0.87482238399,1.0118669927}, {1.2720425294,0.89966061086,1.0406779485}},
+        {{2.242440408,0.4221447253,1.097610066}, {2.0877865541,0.39388156021,1.0225312868}, {2.4059717829,0.45180782893,1.1768486272}},
+        {{28.31347518,23.09848302,25.076674}, {27.741468037,22.637636546,24.573674782}, {28.895976949,23.567614104,25.588795504}},
+        {{42.31185489,16.39184708,26.09193907}, {38.117678715,14.853395986,23.561169842}, {46.917184152,18.066885337,28.861644842}},
+        {{276.6517858,232.9708939,249.5457125}, {269.15751101,226.75208989,242.84308755}, {284.34635337,239.35263214,256.42543695}},
+        {{393.8519196,176.6311911,258.0510534}, {342.10874465,154.83596314,225.04779824}, {453.12311614,201.30615516,295.66984181}},
     };
     enum { count=sizeof(vectors)/sizeof(vectors[0]) };
     float pixels[count][4],out[count][4];
@@ -595,6 +711,7 @@ static void check_l8_display_basis(pl_gpu gpu,struct dvbridge_renderer *r,
     AVDOVIMetadata *m=av_memdup(meta,bytes);
     assert(m);
     uint8_t packed[3][2][32];
+    /* With equivalent projected controls the following invariant applies. */
     /* Changing only the L8 anchor gamut must not change any video code.
      * Check both transports and ensure the trim actually affects the ramp. */
     m->num_ext_blocks=2;
@@ -615,7 +732,9 @@ static void check_l8_display_basis(pl_gpu gpu,struct dvbridge_renderer *r,
         }
         for(unsigned depth=0;depth<2;depth++){
             assert(memcmp(packed[0][depth],packed[2][depth],32));
-            assert(!memcmp(packed[1][depth],packed[2][depth],32));
+            /* The P3 master lies below this screen in X. Only the
+             * BT.2020 trim is active, despite identical peak codes. */
+            assert(!memcmp(packed[0][depth],packed[1][depth],32));
         }
     }
     /* The direct HDR10 path has a nominal BT.2020 carrier and a P3
@@ -647,7 +766,7 @@ static void check_l8_display_basis(pl_gpu gpu,struct dvbridge_renderer *r,
     free_source(gpu,source);
 }
 
-/* Opposite trims cancel at the PQ midpoint, including after final quantization. */
+/* Equal PQ distances are not equal distances on the chroma axis. */
 static void check_l8_colour_midpoint(pl_gpu gpu,struct dvbridge_renderer *r,
     const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,
     pl_tex output,pl_tex carrier)
@@ -668,6 +787,8 @@ static void check_l8_colour_midpoint(pl_gpu gpu,struct dvbridge_renderer *r,
             struct dvbridge_creative_plan applied;
             assert(dvbridge_render_player_led(r,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
             assert(applied.cm4_weight==.5);
+            assert(fabs(applied.cm4_colour[field]-(pass==1?33.81:pass==2?-33.81:0))<.25);
+            assert(applied.cm4_colour[1-field]==0);
             float rgb[32];
             reference_read(gpu,output,0,0,8,1,rgb);
             for(unsigned depth=0;depth<2;depth++){
@@ -679,14 +800,17 @@ static void check_l8_colour_midpoint(pl_gpu gpu,struct dvbridge_renderer *r,
         }
         for(unsigned depth=0;depth<2;depth++){
             assert(memcmp(packed[0][depth],packed[1][depth],32));
-            assert(!memcmp(packed[0][depth],packed[2][depth],32));
+            assert(memcmp(packed[0][depth],packed[2][depth],32));
+            assert(memcmp(packed[1][depth],packed[2][depth],32));
         }
     }
     /* The only HDR trim is authored for BT.2020. Keep it when the target
      * is P3 and account for the display peak in the display basis. */
     policy=(struct dvbridge_policy){.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
-    m->num_ext_blocks=2;
+    m->num_ext_blocks=3;
+    *av_dovi_get_ext(m,2)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={2}};
     for(int pass=0;pass<2;pass++){
         *av_dovi_get_ext(m,1)=player_led_colour_anchor(49,pass?4095:2048,2304);
         struct dvbridge_creative_plan applied;
@@ -1784,7 +1908,9 @@ static void check_l8_lift(struct dvbridge_renderer *renderer, pl_gpu gpu,
             trim->dvbridge_original_bytes[7] = 0x90;
             const struct dvbridge_creative_plan colour_receipt =
                 render_creative_receipt(renderer, &policy, source, isolated, bytes, target, &replacement);
-            assert((colour_receipt.applied_levels & (1u << 8)) && colour_receipt.l8_coverage.applied == (1u << 4));
+            /* At 600 nits the P3 master is nearer than the BT.2020 grade. */
+            assert(!!(colour_receipt.applied_levels & (1u << 8)) == (targets[t]!=600));
+            assert(colour_receipt.l8_coverage.applied == (targets[t]==600?0:1u<<4));
             for (unsigned i = 1; i < 3; i++) {
                 assert(!memcmp(profile[0], profile[i], sizeof(profile[0])));
                 assert(fabsf(pixels[i][0] - pixels[0][0]) < 1e-6f);
@@ -1963,6 +2089,8 @@ int main(int argc,char **argv)
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     check_neutral_floor(gpu,renderer,policy,output,carrier);
+    check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
+    check_l8_source_radius(gpu,renderer,meta,bytes,output);
     check_l8_chroma_weight(gpu);
     check_l8_chroma_ramps(gpu);
     check_l8_precision(gpu,renderer,output,carrier);

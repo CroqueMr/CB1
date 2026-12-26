@@ -259,7 +259,9 @@ static void cross_gamut_gpu(pl_gpu gpu,bool reverse)
     assert(r && texture);
     size_t bytes;
     AVDOVIMetadata *m=task3_fixture(&bytes);
-    m->num_ext_blocks=1;
+    m->num_ext_blocks=2;
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={2}};
     av_dovi_get_color(m)->source_max_pq=lround(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,4000)*4095);
     *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.max_pq=av_dovi_get_color(m)->source_max_pq}};
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
@@ -268,10 +270,10 @@ static void cross_gamut_gpu(pl_gpu gpu,bool reverse)
     const struct dvbridge_geometry geometry={W,H,0,0,W,H};
     assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));
     reference_read(gpu,dvbridge_render_texture(r),0,0,W,H,neutral);
-    m->num_ext_blocks=2;
+    m->num_ext_blocks=3;
     const unsigned target=reverse?48:49;
     struct dvbridge_creative_plan trim=test_plan(0,reverse);
-    AVDOVIDmData *l8=av_dovi_get_ext(m,1);
+    AVDOVIDmData *l8=av_dovi_get_ext(m,2);
     *l8=wire_controls(&trim.cm4_lower.controls,target);
     ++id.picture;
     assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&frame,m,bytes,0,0,geometry));

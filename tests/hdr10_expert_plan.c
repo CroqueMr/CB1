@@ -248,6 +248,43 @@ static AVDOVIDmData target_l10(unsigned id,unsigned peak,unsigned minimum)
         .dvbridge_original_bytes={id,peak>>4,((peak&15)<<4)|(minimum>>8),minimum,0}};
 }
 
+static void player_led_master_grade(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    static const unsigned anchors[][2]={{27,2851},{48,3079},{37,3388}};
+    for(unsigned i=0;i<3;i++)for(unsigned route=0;route<2;route++){
+        const unsigned code=anchors[i][1];
+        av_dovi_get_color(m)->source_max_pq=code;
+        av_dovi_get_ext(m,0)->l1.max_pq=code;
+        for(int off=-1;off<=1;off++){
+            struct dvbridge_policy policy={.revision=1,
+                .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+                .tv={pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,(code+off)/4095.f),
+                     DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_P3_D65}};
+            for(int order=0;order<3;order++){
+                m->num_ext_blocks=order==2?2:3;
+                *av_dovi_get_ext(m,1+(order==1))=player_led_colour_anchor(anchors[i][0],2304,1792);
+                if(order!=2)*av_dovi_get_ext(m,2-order)=(AVDOVIDmData){.level=9,
+                    .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1};
+                struct cb1_hdr10_expert_plan plan;
+                struct dvbridge_cm4_coefficients c;
+                assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+                assert(c.chroma_base==exp2(.0625) && c.saturation_gain==exp2(-.0625));
+                if(off==0)for(int delta=-1;delta<=1;delta+=2){
+                    *av_dovi_get_ext(m,1+(order==1))=player_led_colour_anchor(70,2304,1792);
+                    m->num_ext_blocks++;
+                    *av_dovi_get_ext(m,m->num_ext_blocks-1)=target_l10(70,code+delta,0);
+                    assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+                    assert(c.chroma_base==1 && c.saturation_gain==1);
+                    m->num_ext_blocks--;
+                }
+            }
+        }
+    }
+    av_free(m);
+}
+
 static void player_led_colour_controls(void)
 {
     size_t bytes;
@@ -266,8 +303,9 @@ static void player_led_colour_controls(void)
                 *av_dovi_get_ext(m,3-order)=player_led_colour_anchor(49,field?2048:3072,field?3072:2048);
                 assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
                 assert(plan.creative.cm4_weight==.5 && plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
-                assert(c.chroma_base==1 && c.saturation_gain==1);
-                assert(!plan.creative.l8_coverage.applied && !plan.creative.l2_coverage.applied);
+                assert(fabs(4096*log2(field?c.saturation_gain:c.chroma_base)+33.81)<.25);
+                assert((field?c.chroma_base:c.saturation_gain)==1);
+                assert(plan.creative.l8_coverage.applied==(8u<<field) && !plan.creative.l2_coverage.applied);
                 assert(plan.tone.function==&pl_tone_map_st2094_10);
             }
         }
@@ -281,17 +319,18 @@ static void player_led_colour_controls(void)
             *av_dovi_get_ext(m,2)=player_led_colour_anchor(48+j,2304,2048);
             assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
             assert(plan.creative.cm4_lower.target.display_index==48+j);
-            assert(plan.creative.l8_coverage.applied==8 && c.chroma_base==exp2(.0625));
+            assert(plan.creative.l8_coverage.applied==(j?8:0));
+            assert(c.chroma_base==(j?exp2(.0625):1));
             assert(dvbridge_creative_cm4_apply(&c,cyan,result[j]));
         }
         assert(result[1][0]>0 && result[1][1]>cyan[1]);
-        for(unsigned j=0;j<3;j++)assert(fabs(result[0][j]-result[1][j])<1e-9);
+        for(unsigned j=0;j<3;j++)assert(result[0][j]==cyan[j]);
         /* Beyond the last HDR trim the ungraded master is a neutral endpoint. */
         policy.tv.peak_nits=2600;
         *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,3072,1024);
         m->num_ext_blocks=3;
         assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
-        double w=(3696.-plan.creative.cm4_output.max_pq)/(3696.-3079);
+        double w=1; /* BT.2020 extends beyond both P3 master and ID 49. */
         assert(fabs(log2(c.chroma_base)-w/4)<1e-12);
         assert(fabs(log2(c.saturation_gain)+w/4)<1e-12);
         assert(plan.creative.l8_coverage.applied==0x18);
@@ -349,7 +388,8 @@ static void player_led_low_hdr_target(void)
         struct dvbridge_cm4_coefficients c;
         assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
         assert(!plan.creative.cm4_lower.present && plan.creative.cm4_upper.target.display_index==70);
-        assert(c.chroma_base==exp2(.25));
+        /* X at P3/60 lies between BT.709/100 and custom P3/1988 PQ. */
+        assert(fabs(log2(c.chroma_base)*4096-238.93)<.25);
     }
     av_free(m);
 }
@@ -1120,6 +1160,7 @@ int main(void)
     home_display_targets();
     custom_wide_gamut_targets();
     player_led_target_groups();
+    player_led_master_grade();
     player_led_colour_controls();
     player_led_hdr_aliases();
     player_led_low_hdr_target();
