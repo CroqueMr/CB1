@@ -729,6 +729,62 @@ static AVDOVIDmData l3_offsets(unsigned minimum, unsigned maximum, unsigned aver
     };
 }
 
+static void player_led_analysis_without_l8(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3696,2081}};
+    *av_dovi_get_ext(m,2)=l3_offsets(2048,2048,2112);
+    AVDOVIDmData *version=av_dovi_get_ext(m,3);
+    *version=(AVDOVIDmData){.level=254,.l254={0,2},.dvbridge_raw_magic=0x41424456,
+        .dvbridge_original_length=2,.dvbridge_original_bytes={0,2}};
+    m->num_ext_blocks=4;
+    for(unsigned route=0;route<2;route++){
+        struct dvbridge_policy policy={.revision=1,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        struct cb1_hdr10_expert_plan p,ref;
+        struct dvbridge_cm4_coefficients c;
+        AVDOVIDmLevel2 *l2=&av_dovi_get_ext(m,1)->l2;
+        const float q=2080.f/4095;
+        for(unsigned v=2;v<=3;v++){
+            version->l254.dm_version_index=version->dvbridge_original_bytes[1]=v;
+            for(unsigned active=0;active<2;active++){
+                l2->trim_slope=active?2304:2048;
+                l2->ms_weight=active?3072:-1;
+                assert(cb1_player_led_prepare_options(&ref,&c,&policy,m,bytes,false,true));
+                assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+                assert(p.tone.function==&pl_tone_map_st2094_10 && p.tone.cb1_l3_mid==64);
+                assert(p.creative.analysis[2]==2209 && p.creative.applied_levels&(1u<<3));
+                assert(!(p.creative.applied_levels&(1u<<2)) && !p.creative.anchor_present);
+                assert(!p.creative.l2_detail.num_anchors && p.creative.preserved_levels&(1u<<2));
+                assert(pl_tone_map_sample(q,&p.tone)==pl_tone_map_sample(q,&ref.tone));
+            }
+        }
+        version->l254.dm_version_index=version->dvbridge_original_bytes[1]=1;
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY && !p.tone.cb1_l3_mid);
+        assert(p.tone_shape[0]>0 && p.creative.l2_detail.num_anchors);
+        /* Auto 2 pads a legacy source without a typed version. */
+        version->l254.dm_version_index=0;
+        version->dvbridge_original_bytes[1]=2;
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.creative.anchor_present && p.creative.l2_detail.num_anchors);
+        version->l254.dm_version_index=version->dvbridge_original_bytes[1]=2;
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,1229}};
+        *av_dovi_get_ext(m,2)=l3_offsets(2048,1007,1434);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.creative.analysis_valid && !p.creative.analysis[1] && !p.creative.analysis[2]);
+        assert(p.tone.function==&pl_tone_map_clip && !p.creative.anchor_present);
+        *av_dovi_get_ext(m,2)=l3_offsets(2048,1006,1434);
+        assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+        assert(p.creative.analysis[1]==2081 && p.creative.anchor_present);
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3696,2081}};
+        *av_dovi_get_ext(m,2)=l3_offsets(2048,2048,2112);
+    }
+    av_free(m);
+}
+
 static void player_led_l3_progression(void)
 {
     size_t bytes;
@@ -1144,6 +1200,7 @@ int main(void)
 {
     l2_preserves_authored_endpoint();
     optional_l6_mastering_range();
+    player_led_analysis_without_l8();
     player_led_l3_progression();
     player_led_l3_average_limits();
     player_led_optional_levels();

@@ -1062,6 +1062,8 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     const AVDOVIDmLevel1 *l1=NULL;
     const AVDOVIDmData *l3=NULL,*l9=NULL,*lower=NULL,*upper=NULL;
     bool l3_conflict=false;
+    unsigned versions=0;
+    bool authored_cm4=false;
     const bool player_led=display_curve && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT;
     p.player_led=player_led;
     const int target_code=player_led ? lround(p.target_pq) : -1;
@@ -1095,6 +1097,11 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             if(e->level==3){
                 unsigned values[3]={e->l3.min_pq_offset,e->l3.max_pq_offset,e->l3.avg_pq_offset};
                 for(int j=0;j<3;j++)if(values[j]!=((unsigned)wire[j*2]<<8|wire[j*2+1]))return out->status;
+            }else if(e->level==254){
+                /* Auto 2 adds a carrier block without a decoded source version. */
+                versions++;
+                authored_cm4=wire[0]==0 && e->l254.dm_mode==0 &&
+                    (wire[1]==2 || wire[1]==3) && e->l254.dm_version_index==wire[1];
             }
         }
         if(e->level!=2 || (player_led && disable_l2))continue;
@@ -1166,6 +1173,8 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         }
     }
     if(p.cm4 && !cm4_targets(m,&p,player_led))return out->status;
+    const bool cm4_analysis_only=player_led && versions==1 && authored_cm4 && l3 &&
+        p.cm4_targets==DVBRIDGE_CM4_NO_CONTROLS;
     if(l1){
         double effective[3]={l1->min_pq,l1->max_pq,l1->avg_pq};
         /* L3 is signed normalized PQ; L1 uses full-range 12-bit PQ. */
@@ -1173,6 +1182,8 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             effective[1]+=((int)l3->l3.max_pq_offset-2048)*(4095.0/2048.0);
             effective[2]+=((int)l3->l3.avg_pq_offset-2048)*(4095.0/2048.0);}
         if(display_curve && effective[0]<0)effective[0]=0;
+        /* A maximum that rounds to black is still a representable endpoint. */
+        if(cm4_analysis_only && effective[1]<0 && effective[1]>-.5)effective[1]=0;
         if(player_led && l3 && effective[1]>4095)effective[1]=4095;
         /* An extreme midtone offset can cross either valid scene bound.
          * Keep independently authored endpoints on the player-led curve. */
@@ -1192,6 +1203,10 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         p.l3_present=l3!=NULL;
         if(player_led && l3 && !invalid)p.l3_mid=(int)l3->l3.avg_pq_offset-2048;
     }
+    /* A CM4 scene can have analysis without any authored L8 target. Its
+     * legacy trims must not replace that analysis or apply it twice. */
+    if(cm4_analysis_only && p.l3_present && p.analysis_valid)
+        exact=lower=upper=NULL;
     if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
         l2_detail_resolve(&p,exact ? exact : lower,exact ? exact : upper);
         spatial=p.l2_detail.state==DVBRIDGE_DETAIL_NUMERIC ||
