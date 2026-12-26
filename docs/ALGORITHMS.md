@@ -290,11 +290,39 @@ through `3m/4`, then use `m * (1 - m/(16t - 8m))`. The two pieces meet
 with unit slope and approach the budget without a hard knee.
 Blend the two **weights** before reconstructing RGB. With SG-only colour
 `B` and probe `E`, use the smoothstep of the smallest channel ratio
-`min(B, E) / max(B, M/8192)` over [0,1] as the share of the later shoulder.
-This keeps the decision continuous at the cancellation threshold.
-The existing display
-clamp still acts on excursions outside the target gamut. The offline CM4
-reference keeps its original intensity-dependent exponent.
+`min(B, E) / max(B, width)` over [0,1] as the share of the later shoulder.
+With `e = M/8192`, use `width = max(e, sqrt(e * mean(abs(B - E))))`
+to keep the blend stable when the probe travels far and grazes zero.
+Only blend the positive excess over the conservative weight. Otherwise
+a weak channel regaining headroom can pull the highlight response down.
+
+Evaluate signed weight and saturation together before testing the lower
+RGB faces. A negative weight may bring an oversaturated pixel back into
+gamut. For a negative component in the requested display RGB vector D,
+let B be the nonnegative input RGB scaled by
+`EOTF(I * (1 + 4t)) / EOTF(I)` (unity for saturation alone).
+For negative t, contract B toward the neutral at the requested intensity
+by the same fraction `-3t` as the opponent contraction. This keeps the
+anchor from undoing a negative trim at a vanishing component. Intersect
+the segment from D towards B with the lower faces. For delta = B - D,
+take the largest `-D[i] / max(delta[i], s)` over negative channels.
+Apply this one fraction to all channels and bound residual negative
+values at zero. For grazing intersections, s is the geometric mean of
+the mean absolute displacement and the cancellation threshold
+`max(abs(B), abs(D)) / 8192` across all components. This bounds the
+movement as a channel crosses zero even when it started at zero.
+Searching for the largest admissible radius at fixed IPT hue instead
+can jump between disconnected intervals.
+
+If the resulting vector V exceeds the display peak P, release the linked
+channel reductions toward the pre-trim colour A bounded to [0,P]. For
+`d = A - V`, use the largest `(V[i] - P) / max(-d[i], s)` over channels
+above P, with the same grazing rule using A and V. Call this fraction f.
+Return `min(P, V + f * max(d, 0))`. With a flat peak, a falling secondary
+component can otherwise reverse luminance. Pulling the colour toward a
+neutral of equal luminance would bleach saturated highlights.
+
+The offline CM4 reference keeps its original intensity-dependent exponent.
 
 The player reports an applied trim family only for non-neutral controls that
 reach the selected stages. Player-led L8 coverage records active controls after interpolation

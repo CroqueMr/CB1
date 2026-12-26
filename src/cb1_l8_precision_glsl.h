@@ -140,7 +140,7 @@
 "            L8 m = l8div(gap,l8add(l8scale(top,4.),span));\n" \
 "            if(t.h.x>.75*m.h.x)\n" \
 "                t = l8mul(m,l8sub(l8s(1.),l8div(m,l8sub(l8scale(t,16.),l8scale(m,8.)))));\n" \
-"            t = l8add(safe,l8scale(l8sub(t,safe),weight));\n" \
+"            t = t.h.x>safe.h.x ? l8add(safe,l8scale(l8sub(t,safe),weight)) : safe;\n" \
 "        }\n" \
 "    }\n" \
 "    return l8decode(q,I,gain,t,n,rgb).h;\n" \
