@@ -353,12 +353,14 @@ static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
     free_source(gpu,src);
 }
 
-static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
-    unsigned bits,const struct dvbridge_policy *policy)
+static void check_pack_codes(const float rgb[32],const uint8_t row[32],
+    unsigned bits,const struct dvbridge_policy *policy,bool exact)
 {
     const struct pl_raw_primaries prim=cb1_display_primaries(policy);
-    const pl_matrix3x3 matrix=pl_get_color_mapping_matrix(&prim,
-        pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),PL_INTENT_RELATIVE_COLORIMETRIC);
+    const struct pl_raw_primaries *bt2020=pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+    /* A round trip through XYZ would put light into zero channels. */
+    const pl_matrix3x3 matrix=pl_raw_primaries_equal(&prim,bt2020) ? pl_matrix3x3_identity :
+        pl_get_color_mapping_matrix(&prim,bt2020,PL_INTENT_RELATIVE_COLORIMETRIC);
     double signal[8][3];
     for(unsigned x=0;x<8;x++){
         double pq[3]={0};
@@ -375,6 +377,7 @@ static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
     }
     unsigned separated=0;
     const int step=1u<<(12-bits);
+    const int tolerance=exact?0:step;
     for(unsigned x=0;x<8;x++){
         const unsigned even=x&~1u, left=even?even-1:0, channel=x%2+1;
         const double c=(signal[left][channel]+2*signal[even][channel]+signal[even+1][channel])/4;
@@ -382,13 +385,19 @@ static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
         const int want_c=lround((2048+3584*c)/step)*step;
         const uint8_t *p=row+4*x;
         const int got_y=(p[1]<<4)|(p[2]&15), got_c=(p[0]<<4)|(p[2]>>4);
-        if(abs(got_y-want_y)>step || abs(got_c-want_c)>step)
+        if(abs(got_y-want_y)>tolerance || abs(got_c-want_c)>tolerance)
             fprintf(stderr,"%u-bit pixel %u Y/C %d/%d expected %d/%d\n",bits,x,got_y,got_c,want_y,want_c);
-        assert(abs(got_y-want_y)<=step && abs(got_c-want_c)<=step && p[3]==255);
+        assert(abs(got_y-want_y)<=tolerance && abs(got_c-want_c)<=tolerance && p[3]==255);
         assert(!((got_y|got_c)&(step-1)));
         if(x%2)separated+=abs(got_c-((row[4*(x-1)]<<4)|(row[4*(x-1)+2]>>4)))>40;
     }
     assert(separated); // Swapping U/V now necessarily disagrees with the oracle.
+}
+
+static void check_pack_oracle(const float rgb[32],const uint8_t row[32],
+    unsigned bits,const struct dvbridge_policy *policy)
+{
+    check_pack_codes(rgb,row,bits,policy,false);
 }
 
 /* BT.2020 reference values in nits, generated independently in binary64 from
@@ -923,6 +932,79 @@ static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
     }
     av_free(m);
     pl_dispatch_destroy(&dp);
+}
+
+/* Check the same colours on both sides of the lower gamut intersection.
+ * A weak channel can be real even when its neighbour must vanish. */
+static void check_l8_faces(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex out,pl_tex carrier)
+{
+    static const struct {
+        unsigned peak,id,cw,sg;
+        double rgb[3];
+    } cases[]={
+        {2600,49,4095,4095,{55.46173063,0,0}},
+        {2600,49,4095,4095,{0,145.1237233,0}},
+        {2600,49,4095,2048,{.00259506,2595.06,.00259506}},
+        {2600,49,4095,2048,{.00259636,2596.36,.00259636}},
+        {2600,49,0,4095,{19.9642857,1996.42857,19.9642857}},
+        {2000,38,2048,4095,{.000019998,1999.8,.000019998}},
+        {2485,48,2304,2304,{24.772965,2477.2965,2477.2965}},
+    };
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    av_dovi_get_ext(m,0)->l1.max_pq=3849;
+    pl_dispatch dp=pl_dispatch_create(NULL,gpu);
+    assert(dp);
+    for(unsigned n=0;n<sizeof(cases)/sizeof(cases[0]);n++){
+        const double peak=cases[n].peak;
+        const bool p3=cases[n].id==48;
+        float patch[64][4];
+        for(unsigned x=0;x<64;x++){
+            for(unsigned k=0;k<3;k++)patch[x][k]=cases[n].rgb[k]/203.;
+            patch[x][3]=1;
+        }
+        pl_tex src=reference_texture(gpu,8,8,patch[0]);
+        *av_dovi_get_ext(m,2)=player_led_colour_anchor(cases[n].id,cases[n].cw,cases[n].sg);
+        for(unsigned dv=0;dv<2;dv++){
+            struct dvbridge_policy policy={.revision=1,
+                .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+                .tv={peak,DVBRIDGE_PANEL_OLED,p3?DVBRIDGE_GAMUT_P3_D65:DVBRIDGE_GAMUT_BT2020}};
+            struct cb1_hdr10_expert_plan plan;
+            struct dvbridge_cm4_coefficients c;
+            assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+            assert(c.player_led && (c.chroma_base!=1 || c.saturation_gain!=1));
+            const float scale=203./peak;
+            const struct pl_shader_var var={.var=pl_var_float("test_scale"),.data=&scale,.dynamic=true};
+            pl_shader sh=pl_dispatch_begin(dp);
+            assert(pl_shader_sample_nearest(sh,pl_sample_src(.tex=src)));
+            assert(dvbridge_creative_cm4_shader(sh,&c));
+            assert(pl_shader_custom(sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
+                .output=PL_SHADER_SIG_COLOR,.variables=&var,.num_variables=1,
+                .body="color.rgb*=test_scale;\n"}));
+            assert(pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=out)));
+            double in[3],cpu[3];
+            for(int k=0;k<3;k++)in[k]=patch[0][k]*203.;
+            assert(dvbridge_creative_cm4_apply(&c,in,cpu));
+            float mapped[4],expected[32]={0};
+            reference_read(gpu,out,0,0,1,1,mapped);
+            for(unsigned k=0;k<3;k++){
+                if(cpu[k]==0)assert(mapped[k]==0);
+                assert(fabs(wire_pq(mapped[k],peak)-wire_pq(cpu[k]/peak,peak))*3504<1);
+            }
+            for(unsigned x=0;x<8;x++)
+                for(unsigned k=0;k<3;k++)expected[4*x+k]=cpu[k]/peak;
+            for(unsigned bits=10;bits<=12;bits+=2){
+                uint8_t row[32];
+                assert(dvbridge_pack_player_led_422(renderer,&policy,out,carrier,bits,false));
+                read_pack(gpu,carrier,row);
+                check_pack_codes(expected,row,bits,&policy,true);
+            }
+        }
+        pl_tex_destroy(gpu,&src);
+    }
+    pl_dispatch_destroy(&dp);
+    av_free(m);
 }
 
 static void check_l8_display_basis(pl_gpu gpu,struct dvbridge_renderer *r,
@@ -2320,6 +2402,7 @@ int main(int argc,char **argv)
     check_l8_volume();
     check_l8_chroma_ramps(gpu);
     check_l8_precision(gpu,renderer,output,carrier);
+    check_l8_faces(gpu,renderer,output,carrier);
     check_l8_display_basis(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_l8_colour_midpoint(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_detail_position(renderer,gpu,&policy,false);

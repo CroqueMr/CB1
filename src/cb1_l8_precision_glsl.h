@@ -99,7 +99,7 @@
 "    int i = v.h.r>v.h.g ? 0 : 1;\n" \
 "    return l8lane(v,v.h.b>v.h[i]?2:i);\n" \
 "}\n" \
-"vec3 l8refine(vec3 source,vec3 adjusted,float approximateRoom,float weight) {\n" \
+"vec3 l8refine(vec3 source,vec3 adjusted,float approximateRoom,float weight,out vec3 anchor) {\n" \
 "    L8 rgb = l8scale(l8v(source),203.);\n" \
 "    if(any(notEqual(cm4_flags.xyz,vec3(0.)))) rgb=l8v(adjusted);\n" \
 "    L8 n = l8matrix(cm4_rgb_lms,rgb), q = l8pq(n);\n" \
@@ -150,7 +150,16 @@
 "            t = t.h.x>safe.h.x ? l8add(safe,l8scale(l8sub(t,safe),weight)) : safe;\n" \
 "        }\n" \
 "    }\n" \
-"    return l8decode(q,I,gain,t,n,rgb).h;\n" \
+"    vec3 outRGB = l8decode(q,I,gain,t,n,rgb).h;\n" \
+"    anchor = max(adjusted,vec3(0.));\n" \
+"    if(t.h.x!=0. && any(lessThan(outRGB,vec3(0.)))) {\n" \
+"        // Evaluate both anchor intensities with the same refined trim.\n" \
+"        L8 up = l8add(I,l8mul(I,l8scale(t,4.)));\n" \
+"        L8 y = l8linear(L8(vec3(up.h.x,I.h.xx),vec3(up.l.x,I.l.xx)));\n" \
+"        anchor *= y.h.x / max(y.h.y,1e-30);\n" \
+"        if(t.h.x<0.) anchor=mix(anchor,vec3(y.h.x),-3.*t.h.x);\n" \
+"    }\n" \
+"    return outRGB;\n" \
 "}\n" \
 "#endif\n"
 
