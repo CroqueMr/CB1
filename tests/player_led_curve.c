@@ -589,6 +589,107 @@ static void check_l8_weak_channel(void)
     av_free(m);
 }
 
+/* At the lower face, preserve the lift of the other components.
+ * Reference values are from the double precision display projection. */
+static void check_l8_volume(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=4;
+    av_dovi_get_ext(m,0)->l1.max_pq=3849;
+    for(int dv=0;dv<2;dv++){
+        const struct dvbridge_policy policy={.revision=1,
+            .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1320,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients c;
+        *av_dovi_get_ext(m,2)=player_led_colour_anchor(28,4095,4095);
+        *av_dovi_get_ext(m,3)=player_led_colour_anchor(49,4095,4095);
+        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        double rgb[3];
+        assert(dvbridge_creative_cm4_apply(&c,(double[]){52.8,264,52.8},rgb));
+        assert(rgb[0]>=0 && rgb[0]<.001 && fabs(rgb[1]-873.00)<.1 && fabs(rgb[2]-81.76)<.1);
+        c.saturation_gain=1;
+        c.chroma_base=exp2(64./4096);
+        assert(dvbridge_creative_cm4_apply(&c,(double[]){1,1100,840},rgb));
+        assert(rgb[0]>=0 && rgb[0]<.001 && fabs(rgb[1]-1178.84)<.1 && fabs(rgb[2]-899.93)<.1);
+        /* A zero input channel must not disable the whole trim as
+         * its requested value crosses zero between adjacent SG words. */
+        c.chroma_base=exp2(256./4096);
+        for(int sg=255;sg<=256;sg++){
+            c.saturation_gain=exp2(sg/4096.);
+            assert(dvbridge_creative_cm4_apply(&c,(double[]){0,23,910},rgb));
+            assert(rgb[0]>=0 && rgb[0]<.002 && rgb[1]>4 && rgb[1]<5);
+            assert(rgb[2]>1239 && rgb[2]<1240);
+        }
+        /* At fixed IPT angle this blue has disjoint admissible radii. */
+        c.peak_nits=4000;
+        c.chroma_base=1;
+        c.saturation_gain=exp2(2047./4096);
+        double blue_y=0;
+        for(int n=2800;n<=2900;n++){
+            assert(dvbridge_creative_cm4_apply(&c,(double[]){n*.003,n*.05,n},rgb));
+            double y=0;
+            for(int k=0;k<3;k++)y+=c.luma[k]*fmin(rgb[k],4000);
+            assert(y>=blue_y && (!blue_y || y-blue_y<1));
+            blue_y=y;
+        }
+        c.peak_nits=1320;
+        /* Positive saturation must not turn a bright yellow white. */
+        for(int gain=256;gain<=1024;gain*=4){
+            c.saturation_gain=exp2(gain/4096.);
+            assert(dvbridge_creative_cm4_apply(&c,(double[]){1320,1320,66},rgb));
+            assert(rgb[0]==1320 && rgb[1]==1320 && rgb[2]<=66+1e-9);
+        }
+        /* Negative CW must not bring saturation back as green crosses zero. */
+        c.chroma_base=exp2(-.5);
+        c.saturation_gain=exp2(.25);
+        double dark_y=0;
+        for(int i=0;i<32;i++){
+            double n=1320*(.2+.002*i);
+            assert(dvbridge_creative_cm4_apply(&c,(double[]){n*.04092,n*.00001,n},rgb));
+            double y=0;
+            for(int k=0;k<3;k++)y+=c.luma[k]*rgb[k];
+            assert(y>dark_y);
+            dark_y=y;
+        }
+        /* Once the blue channel reaches the ceiling, the simultaneous
+         * lower-face intersection must not reverse luminance. */
+        for(int pass=0;pass<3;pass++){
+            c.saturation_gain=pass==2?1:exp2(2047./4096);
+            c.chroma_base=pass==2?exp2(1024./4096):1;
+            double last=0;
+            for(int i=0;i<=400;i++){
+                double n=1320*(.2+.002*i);
+                double input[]={n*(pass==0?0:pass==1?.001:.0005),n*(pass==1?.082:.08),n};
+                assert(dvbridge_creative_cm4_apply(&c,input,rgb));
+                double y=0;
+                for(int k=0;k<3;k++){
+                    assert(rgb[k]>=0 && rgb[k]<=1320+1e-9);
+                    y+=c.luma[k]*rgb[k];
+                }
+                assert(y>=last);
+                last=y;
+            }
+        }
+        c.saturation_gain=1;
+        c.chroma_base=exp2(2047./4096);
+        double previous=0;
+        for(int i=0;i<=400;i++){
+            const double n=1320*(.2+.002*i);
+            assert(dvbridge_creative_cm4_apply(&c,(double[]){n,n,n*.0005},rgb));
+            double y=0;
+            for(int k=0;k<3;k++){
+                assert(rgb[k]>=0 && rgb[k]<=1320);
+                y+=c.luma[k]*rgb[k];
+            }
+            assert(y>=previous);
+            previous=y;
+        }
+    }
+    av_free(m);
+}
+
 /* A channel on the gamut boundary must not switch off the other two.
  * Check the same display clamp as cb1_hdr10_expert_trim on six RGB/CMY ramps. */
 static void check_l8_chroma_ramps(pl_gpu gpu)
@@ -667,6 +768,22 @@ static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
         {4095,3072,{140.36,676,611}},
         {0,4095,{811.6504626,3.527140088,1345.125223}},
         {2048,3072,{47.4203383,1261.156395,1532.60435}},
+        /* Full and partial intersections with the 2600 nit upper face. */
+        {2048,3072,{2600,2600,130}},
+        {2048,4095,{0,208,2600}},
+        {2048,4095,{0,166.4,2080}},
+        {2048,3072,{1320,1320,66}},
+        {2048,4095,{0,77.5104,968.88}},
+        {2048,4095,{0,105.6,1320}},
+        {3072,2048,{.1452,23.232,290.4}},
+        {0,3072,{.04092*300.96,.00001*300.96,300.96}},
+        {0,3072,{.04092*316.8,.00001*316.8,316.8}},
+        {2304,2303,{0,23,910}},
+        {2304,2304,{0,23,910}},
+        {2112,2048,{1,1100,840}},
+        {4095,4095,{52.8,264,52.8}},
+        {4095,4023,{50,264,52.8}},
+        {4095,4024,{50,264,52.8}},
         /* Cover pure saturation and large PQ steps at the colour axes. */
         {2048,4095,{0,0,1800}},
         {2048,0,{1800,0,0}},
@@ -2124,6 +2241,7 @@ int main(int argc,char **argv)
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
     check_l8_chroma_weight(gpu);
     check_l8_weak_channel();
+    check_l8_volume();
     check_l8_chroma_ramps(gpu);
     check_l8_precision(gpu,renderer,output,carrier);
     check_l8_display_basis(gpu,renderer,&policy,meta,bytes,output,carrier);

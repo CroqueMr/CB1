@@ -661,19 +661,61 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
              * Keep the conservative shoulder when a weak channel would vanish. */
             double edge[3]={rgb[0],rgb[1],rgb[2]},k=1;
             player_led_delta(c,ipt,room,edge);
-            /* Fade the extra response out through the same cancellation
-             * interval used by the compensated shader. */
+            /* Bound the slope of the blend when the probe grazes zero. */
+            double travel=0;
+            for(int i=0;i<3;i++)travel+=fabs(base[i]-edge[i]);
+            double width=fmax(hi/8192,sqrt((hi/8192)*(travel/3)));
             for(int i=0;i<3;i++)
-                k=fmin(k,bound(fmin(base[i],edge[i])/fmax(base[i],hi/8192)));
+                k=fmin(k,bound(fmin(base[i],edge[i])/fmax(base[i],width)));
             const double safe=room*(1-room/(4*t));
             /* I grows by 4t, opponents by 3t. Reserve the differential
              * over the cone span and join the two slopes continuously. */
             const double m=gap/(4*top+span);
             const double joint=t<=.75*m?t:m*(1-m/(16*t-8*m));
-            t=safe+k*k*(3-2*k)*(joint-safe);
+            /* A rising weak channel must not subtract headroom. */
+            t=safe+k*k*(3-2*k)*fmax(0,joint-safe);
         }
     }
+    const double input[3]={rgb[0],rgb[1],rgb[2]};
     player_led_delta(c,ipt,t,rgb);
+    if(rgb[0]<0 || rgb[1]<0 || rgb[2]<0){
+        /* An IPT ray can leave and re-enter the RGB volume. Move toward
+         * the input chromaticity at the requested intensity gain instead.
+         * Regularize grazing intersections at the geometric mean of the
+         * displacement and the shader's cancellation threshold. */
+        const double neutral=t==0?0:cm4_eotf(ipt[0]*(1+4*t));
+        const double scale=t==0?1:neutral/fmax(cm4_eotf(ipt[0]),1e-30);
+        double delta[3],distance=0,mag=0,fraction=0;
+        for(int i=0;i<3;i++){
+            double base=fmax(0,input[i])*scale;
+            /* Keep negative CW's contraction on the anchor too. Otherwise
+             * a grazing component can restore the original saturation. */
+            if(t<0)base+=(-3*t)*(neutral-base);
+            delta[i]=base-rgb[i];
+            mag=fmax(mag,fmax(base,fabs(rgb[i])));
+            distance+=fabs(delta[i]);
+        }
+        const double floor_delta=sqrt((mag/8192)*(distance/3));
+        for(int i=0;i<3;i++)
+            if(rgb[i]<0)fraction=fmax(fraction,-rgb[i]/fmax(delta[i],floor_delta));
+        for(int i=0;i<3;i++)rgb[i]=fmax(0,rgb[i]+fraction*delta[i]);
+    }
+    /* When an increase hits the peak, release the linked reductions
+     * toward the untrimmed colour. A neutral anchor can bleach yellow. */
+    const double high=fmax(rgb[0],fmax(rgb[1],rgb[2]));
+    if(high>c->peak_nits){
+        double delta[3],travel=0,fraction=0;
+        for(int i=0;i<3;i++){
+            delta[i]=fmin(c->peak_nits,fmax(0,input[i]))-rgb[i];
+            travel+=fabs(delta[i]);
+        }
+        const double width=sqrt((high/8192)*(travel/3));
+        for(int i=0;i<3;i++)
+            if(rgb[i]>c->peak_nits)
+                fraction=fmax(fraction,(rgb[i]-c->peak_nits)/fmax(-delta[i],width));
+        for(int i=0;i<3;i++)
+            rgb[i]=fmin(c->peak_nits,rgb[i]+fraction*fmax(0,delta[i]));
+    }
 }
 
 bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *c,
@@ -697,12 +739,15 @@ bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *
         double x=bound(y/peak),t=bound((x-.5)/.5),mapped=peak*bound(x+c->clip_strength*x*t*t*(3-2*t));
         for(int i=0;i<3;i++)rgb[i]=gray?mapped:rgb[i]*mapped/y;
     }
-    bool colour=c->chroma_base!=1 || c->saturation_gain!=1;
-    for(int i=0;i<6;i++)colour|=c->secondary_gain[i]!=1 || c->secondary_rotation[i]!=0;
+    bool secondary=false;
+    for(int i=0;i<6;i++)secondary|=c->secondary_gain[i]!=1 || c->secondary_rotation[i]!=0;
+    const bool colour=secondary || c->chroma_base!=1 || c->saturation_gain!=1;
     if(colour && fmax(fmax(rgb[0],rgb[1]),rgb[2])-fmin(fmin(rgb[0],rgb[1]),rgb[2])>1e-12){
         double ipt[3];const double span=cm4_to_ipt(c,rgb,ipt);
         const double radius=hypot(ipt[1],ipt[2]);
-        if(radius>=1e-7 && c->player_led && c->chroma_base!=1){
+        if(radius>=1e-7 && c->player_led && c->chroma_base==1 && !secondary){
+            player_led_chroma(c,ipt,0,span,rgb);
+        }else if(radius>=1e-7 && c->player_led && c->chroma_base!=1){
             pl_matrix3x3 m=pl_ipt_rgb2lms(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
             double q[3];
             for(int i=0;i<3;i++){
