@@ -949,6 +949,9 @@ static void check_l8_faces(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex 
         {2600,49,0,4095,{19.9642857,1996.42857,19.9642857}},
         {2000,38,2048,4095,{.000019998,1999.8,.000019998}},
         {2485,48,2304,2304,{24.772965,2477.2965,2477.2965}},
+        /* Both saturation envelopes end at the same cap. */
+        {2485,48,2048,2304,{2481.521,0,0}},
+        {2485,48,2048,4095,{1863.75,.0000186375,.0000186375}},
     };
     size_t bytes;
     AVDOVIMetadata *m=expert_fixture(&bytes,false);
@@ -989,6 +992,10 @@ static void check_l8_faces(pl_gpu gpu,struct dvbridge_renderer *renderer,pl_tex 
             float mapped[4],expected[32]={0};
             reference_read(gpu,out,0,0,1,1,mapped);
             for(unsigned k=0;k<3;k++){
+                if(p3 && cases[n].cw==2048){
+                    assert(c.saturation_gain>1 && c.saturation_limit<1);
+                    assert(cpu[k]==in[k]);
+                }
                 if(cpu[k]==0)assert(mapped[k]==0);
                 assert(fabs(wire_pq(mapped[k],peak)-wire_pq(cpu[k]/peak,peak))*3504<1);
             }

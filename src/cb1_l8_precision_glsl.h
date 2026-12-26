@@ -129,7 +129,9 @@
 "    L8 unit = l8s(1.), rest = l8sub(unit,w);\n" \
 "    L8 end = l8sub(gain,cap).h.x>0. ? cap : gain;\n" \
 "    L8 neutral = l8sub(unit,cap).h.x>0. ? cap : unit;\n" \
-"    gain = l8div(l8add(l8mul(rest,gain),l8mul(w,end)),l8add(rest,l8mul(w,neutral)));\n" \
+"    L8 num = l8add(l8mul(rest,gain),l8mul(w,end));\n" \
+"    L8 den = l8add(rest,l8mul(w,neutral));\n" \
+"    gain = num.h.x==den.h.x && num.l.x==den.l.x ? unit : l8div(num,den);\n" \
 "    #endif\n" \
 "    if(t.h.x < -0.125) t = l8s(-0.125);\n" \
 "    // Re-evaluate the highlight shoulder if the estimated headroom is close.\n" \

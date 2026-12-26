@@ -694,8 +694,11 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "const float sg=1.0;\n"
             "#else\n"
             "float radial=min(1.,S*cm4_envelope.x),w=radial*radial*radial;"
-            "float sg=mix(cm4_tail.y,min(cm4_tail.y,cm4_envelope.z),w)/"
-                "mix(1.,min(1.,cm4_envelope.z),w);\n"
+            /* At the common saturation cap the gain is exactly neutral.
+             * Even one bit of error enables a full IPT reconstruction. */
+            "vec2 g=vec2(cm4_tail.y,1.0);"
+            "vec2 envelope=mix(g,min(g,vec2(cm4_envelope.z)),w);"
+            "float sg=envelope.x==envelope.y?1.0:envelope.x/envelope.y;\n"
             "#endif\n"
             "float room=0.0,weight=0.0;\n"
             "#ifndef CB1_L8_UNIT_CW\n"
