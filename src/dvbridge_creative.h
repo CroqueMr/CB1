@@ -43,6 +43,7 @@ enum dvbridge_cm4_presence {
 struct dvbridge_cm4_target {
     uint8_t display_index;
     uint16_t min_pq, max_pq;
+    uint16_t preset_nits; /* Avoid a 12-bit PQ round trip for nominal grades. */
     struct pl_raw_primaries primaries;
     enum pl_color_transfer transfer;
     enum dvbridge_cm4_target_origin origin;
@@ -120,6 +121,8 @@ struct dvbridge_creative_plan {
     struct dvbridge_cm4_target cm4_output;
     enum dvbridge_cm4_target_status cm4_targets;
     double cm4_weight; /* Bounded PQ distance between matching target anchors. */
+    double cm4_colour[2]; /* Signed L8 Chroma Weight and Saturation Gain, independent of SOP. */
+    bool cm4_colour_resolved;
     struct dvbridge_creative_coverage l2_coverage, l8_coverage;
     struct dvbridge_l2_detail l2_detail; /* Expert only; other modes retain zero. */
     enum cb1_cmv40_status cmv40_status; /* Offline player-led metadata decision. */
@@ -140,6 +143,9 @@ bool dvbridge_creative_trim_rgb(const struct dvbridge_creative_plan *plan,
 bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     const struct dvbridge_creative_plan *plan);
 /* Internal decoded-coefficient sampler; coefficients come from the resolver. */
+/* Linear nits, BT.2020 before mapping and display RGB after mapping. */
+bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *,
+    const double source[3],const double input[3],double out[3]);
 bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *, const double[3], double[3]);
 bool dvbridge_hdr10plus_trims_neutral(const void *metadata,size_t bytes);
 bool dvbridge_creative_cm4_trim_rgb(const struct dvbridge_creative_plan *plan,

@@ -237,23 +237,38 @@ signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
 A measured L1 average of zero remains distinct from missing scene analysis. A player-led L3 maximum above full scale
 saturates at 4095 before the average is bounded. Crossed endpoints retain the L1 fallback.
 
-CB1 interpolates decoded controls between eligible targets in PQ. Above
+CB1 interpolates luminance controls between eligible targets in PQ. Above
 the highest eligible trim the other endpoint is neutral at the mastering
 peak, if higher. Adding an unrelated 100-nit home reference cannot change
 the weight of a lower HDR anchor already selected. An exact HDR
 match wins. The SDR transfer, secondary vectors and reference spatial detail
 are excluded from the HDR display curve.
 
-For player-led L8 Chroma Weight and Saturation Gain, blend the signed trim
-values before converting them to gains. Use
+For player-led L8 Chroma Weight and Saturation Gain, project each eligible
+HDR target, the reported display and the master separately. Transform the
+red primary at its peak through the white-normalized LMS matrix and PQ.
+For `a = L' - M'` and `b = S' - M'`, use
+`Ct = (6610a + 7003b) / 8192` and `Cp = (35866a - 1086b) / 8192`.
+The interpolation coordinate is
+`X = |PQ(peak) - (L' + M')/2| + |Ct| + |Cp|`.
+
+Include the home reference when present. The neutral master uses L9
+primaries, with P3-D65 as a fallback for this point only. An explicit grade
+at the same primaries and peak PQ code replaces the neutral point. Use
+nominal peaks for known grades and preserve exact target matches across
+PQ rounding. With no HDR anchor or a BT.709 output, keep the PQ fallback.
+
+Blend the signed controls between points bracketing the display on X,
+holding the nearest endpoint outside the interval. Use
 `((1 - w) * (lo - 2048) + w * (hi - 2048)) / 4096` for each control.
 An implicit mastering endpoint contributes 2048. Equal and opposite trims
-therefore cancel at the PQ midpoint. Saturation Gain uses `exp2(v)` for the
-interpolated value `v`.
+cancel at the midpoint on the selected axis.
 
-For Chroma Weight `u`, measure `S = hypot(P, T)` in IPT using the display primaries
-after the player-led tone curve. Use `t = u * S`, scale I by `1 + 4t` and
-the two opponent components by `exp2(v) * (1 + 3t)`. The colour-dependent
+For Chroma Weight `u`, measure `S = hypot(Ct, Cp)` from the decoded source
+pixel before tone mapping, using the source container primaries. Apply the
+result in display IPT after tone mapping. Use `t = u * S`, scale I by `1 + 4t` and
+the two opponent components by `exp2(v) * (1 + 3t)`, where `v` is the blended
+Saturation Gain control. The colour-dependent
 factors follow the second stage of equations 12–17 in the
 [public display management model](https://patents.google.com/patent/US20220164931A1/en).
 The player uses its own gamut selection, PQ curve and peak protection.

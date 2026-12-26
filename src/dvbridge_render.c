@@ -492,6 +492,27 @@ static void l8_pq_init(void)
     }
 }
 
+/* Retain the decoded source in the same shader invocation. L9 describes
+ * the master, not the RGB container used by the decoder. */
+static bool l8_source(pl_shader sh,const struct dvbridge_cm4_coefficients *c,
+                      const struct pl_raw_primaries *source,bool linear)
+{
+    if(!c || !c->player_led || c->chroma_base==1)return true;
+    pl_matrix3x3 matrix=pl_ipt_rgb2lms(source);
+    float m[9];
+    for(int i=0;i<3;i++)for(int j=0;j<3;j++)
+        m[3*j+i]=matrix.m[i][j];
+    const struct pl_shader_var var={.var=pl_var_mat3("l8_source_lms"),.data=m};
+    return pl_shader_custom(sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .variables=&var,.num_variables=1,
+        .header="vec3 l8_source_rgb;\n",
+        .body=linear?"l8_source_rgb=color.rgb*203.0;\n":
+            "vec3 v=pow(clamp(color.rgb,0.,1.),vec3(32./2523.));"
+            "l8_source_rgb=10000.*pow(max(v-3424./4096.,0.)/(2413./128.-2392./128.*v),"
+            "vec3(16384./2610.));\n"});
+}
+
 static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c,
     const struct pl_raw_primaries *working,const struct pl_raw_primaries *authored,
     bool colour_only)
@@ -654,7 +675,11 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "#ifdef CB1_L8_UNIT_CW\n"
             "const float t=0.0;\n"
             "#else\n"
-            "float t=max(-0.125,cm4_shape.z*radius);\n"
+            "vec3 src=cb1_cm4_pq(l8_source_lms*l8_source_rgb);"
+            "vec2 d=src.rb-src.gg;"
+            "vec2 chroma=vec2(dot(d,vec2(6610.,7003.)),dot(d,vec2(35866.,-1086.)))/8192.;"
+            "float S=all(equal(l8_source_rgb.rr,l8_source_rgb.gb))?0.:length(chroma);"
+            "float t=max(-0.125,cm4_shape.z*S);\n"
             "#endif\n"
             "#ifdef CB1_L8_UNIT_SG\n"
             "const float sg=1.0;\n"
@@ -707,7 +732,8 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
 
 bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficients *c)
 {
-    return creative_cm4_shader(sh,c,NULL,NULL,false);
+    return sh && c && l8_source(sh,c,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),true) &&
+        creative_cm4_shader(sh,c,NULL,NULL,false);
 }
 
 /* Use the mapped film texture for a local detail adjustment, before output
@@ -903,6 +929,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             }
             const float *sample_area=h->detail ? h->detail_area : h->rect;
             pl_shader_cb1_sample_source_peak(p->sh,h->studio_peak,&args.src,args.prelinearized,sample_area);
+            h->failed|=!l8_source(p->sh,h->cm4,pl_raw_primaries_get(args.src.primaries),args.prelinearized);
             if (replace)
                 pl_shader_color_map_cb1_curve_peak(p->sh, &h->creative_mapper, &args,
                     &authored, NULL, pl_cb1_dynamic_mapping(authored.hdr_mapping.mode) ?
@@ -3339,6 +3366,9 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,.variables=&floor_var,.num_variables=1,
         .header="bool player_led_at_floor;\n",
         .body="player_led_at_floor=color.r<=player_led_floor && color.r==color.g && color.r==color.b;\n"}))
+        return (struct pl_hook_res){.failed=true};
+    if(plan->creative.backend==DVBRIDGE_CREATIVE_CM4 &&
+       !l8_source(p->sh,&render->cm4,pl_raw_primaries_get(args.src.primaries),args.prelinearized))
         return (struct pl_hook_res){.failed=true};
     if (replace) {
         args.dst.hdr.min_luma = plan->creative.policy.expert_black_nits;

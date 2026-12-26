@@ -107,7 +107,7 @@ static bool cm4_preset(unsigned index,struct dvbridge_cm4_target *out)
         {49,1000,PL_COLOR_PRIM_BT_2020,PL_COLOR_TRC_PQ}
     };
     for(size_t i=0;i<sizeof(targets)/sizeof(targets[0]);i++)if(index==targets[i].index){
-        *out=(struct dvbridge_cm4_target){.display_index=index,
+        *out=(struct dvbridge_cm4_target){.display_index=index,.preset_nits=targets[i].nits,
             .max_pq=(uint16_t)floor(pq(targets[i].nits)+.5),
             .primaries=*pl_raw_primaries_get(targets[i].prim),
             .transfer=targets[i].trc,.origin=DVBRIDGE_CM4_PRESET};
@@ -201,6 +201,73 @@ static const struct pl_raw_primaries *l9_primaries(unsigned index)
     return index<sizeof(prim)/sizeof(prim[0])?pl_raw_primaries_get(prim[index]):NULL;
 }
 
+static double cm4_eotf(double q);
+
+/* Opponent coordinates of the red primary relative to peak white.
+ * Keep the cone cross-talk of the reconstruction, but use Ct/Cp for L8. */
+static double cm4_colour_position(const struct pl_raw_primaries *prim,double peak)
+{
+    if(!pl_primaries_valid(prim) || !(peak>0 && peak<=10000))return NAN;
+    pl_matrix3x3 matrix=pl_ipt_rgb2lms(prim);
+    double q[3];
+    for(int i=0;i<3;i++){
+        const float *row=matrix.m[i];
+        double red=row[0]/((double)row[0]+row[1]+row[2]);
+        if(!isfinite(red))return NAN;
+        q[i]=pq(peak*fmax(0,red))/4095;
+    }
+    const double a=q[0]-q[1],b=q[2]-q[1];
+    return fabs(pq(peak)/4095-(q[0]+q[1])/2)+
+        (fabs(6610*a+7003*b)+fabs(35866*a-1086*b))/8192;
+}
+
+struct colour_point {
+    double x,word[2];
+};
+
+static void cm4_project_colour(struct dvbridge_creative_plan *p,
+    const struct pl_raw_primaries *display,const struct dvbridge_cm4_anchor *anchors,
+    unsigned count,const struct dvbridge_cm4_anchor *reference)
+{
+    const double x=cm4_colour_position(display,p->policy.tv.peak_nits);
+    if(!isfinite(x))return;
+    /* Missing L9 uses the home P3 reference only for the neutral point.
+     * It must not change the decoded BT.2020 container or tone curve. */
+    const struct pl_raw_primaries *master=p->mastering_primaries_present?
+        &p->mastering_primaries:pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3);
+    bool master_grade=false;
+    struct colour_point lo={.x=-INFINITY},hi={.x=INFINITY};
+    for(unsigned i=0;i<count+2;i++){
+        struct colour_point v={0};
+        if(i==count+1){
+            /* A nominal peak and its quantized PQ code name the same grade. */
+            if(master_grade)break;
+            v.x=p->cm4_output.max_pq==p->master_pq && cm4_same_gamut(display,master)?
+                x:cm4_colour_position(master,cm4_eotf(p->master_pq/4095));
+        }else{
+            const struct dvbridge_cm4_anchor *a=i<count?&anchors[i]:reference;
+            if(!a->present)continue;
+            const struct dvbridge_cm4_target *t=&a->target;
+            if(t->max_pq==p->master_pq && cm4_same_gamut(master,&t->primaries))master_grade=true;
+            double nits=t->preset_nits?t->preset_nits:cm4_eotf(t->max_pq/4095.);
+            v.x=cm4_colour_position(&t->primaries,nits);
+            if(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)
+                for(int k=0;k<2;k++)v.word[k]=(int)a->controls.primary[3+k]-2048;
+            /* Preserve a declared grade even if the display peak was rounded. */
+            if(t->max_pq==p->cm4_output.max_pq && cm4_same_gamut(display,&t->primaries))
+                v.x=x;
+        }
+        if(!isfinite(v.x))return;
+        if(v.x<=x && v.x>lo.x)lo=v;
+        if(v.x>=x && v.x<hi.x)hi=v;
+    }
+    if(!isfinite(lo.x))lo=hi;
+    if(!isfinite(hi.x))hi=lo;
+    double w=hi.x>lo.x?(x-lo.x)/(hi.x-lo.x):0;
+    for(int k=0;k<2;k++)p->cm4_colour[k]=lo.word[k]+w*(hi.word[k]-lo.word[k]);
+    p->cm4_colour_resolved=true;
+}
+
 static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p,bool player_led)
 {
     bool seen8[256]={0},seen10[256]={0},invalid10[256]={0},unknown=false,has_controls=false;
@@ -274,7 +341,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         }
         /* Older streams can define these IDs explicitly in L10. */
         if(player_led && !seen10[id] && (id==24 || id==25)){
-            a.target=(struct dvbridge_cm4_target){.display_index=id,.max_pq=lround(pq(300)),
+            a.target=(struct dvbridge_cm4_target){.display_index=id,.preset_nits=300,.max_pq=lround(pq(300)),
                 .primaries=*pl_raw_primaries_get(id==24?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020),
                 .transfer=PL_COLOR_TRC_PQ,.origin=DVBRIDGE_CM4_PRESET};
             resolved=true;
@@ -335,7 +402,6 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     if(player_led){
         for(unsigned i=0;i<count;i++){
             const struct dvbridge_cm4_anchor *a=&eligible[i];
-            if((int)ranks[i]<best_gamut)continue;
             bool ambiguous=false;
             for(unsigned j=0;j<count;j++){
                 const struct dvbridge_cm4_anchor *b=&eligible[j];
@@ -346,7 +412,8 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
                     break;
                 }
             }
-            if(ambiguous)continue;
+            if(ambiguous){eligible[i].present=false;continue;}
+            if((int)ranks[i]<best_gamut)continue;
             if((int)ranks[i]>best_gamut){
                 best_gamut=ranks[i];
                 p->cm4_lower=p->cm4_upper=(struct dvbridge_cm4_anchor){0};
@@ -361,6 +428,8 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
                 (a->target.max_pq==high->target.max_pq && a->target.display_index<high->target.display_index)))
                 *high=*a;
         }
+        if(!player_led_bt709 && (p->cm4_lower.present || p->cm4_upper.present))
+            cm4_project_colour(p,has_reported?&reported:&display,eligible,count,&reference);
         if(p->cm4_lower.present || p->cm4_upper.present)
             p->cm4_output.primaries=(p->cm4_lower.present?p->cm4_lower:p->cm4_upper).target.primaries;
     }
@@ -500,7 +569,12 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     }
 #define BLEND(field) c.field+=(d.field-c.field)*w
     for(int i=0;i<3;i++)BLEND(sop[i]);
-    if(p->player_led && w>0){
+    if(p->player_led && p->cm4_colour_resolved){
+        for(int i=0;i<2;i++)
+            if(!(p->cm4_colour[i]>=-2048 && p->cm4_colour[i]<=2047))return false;
+        c.chroma_base=exp2(p->cm4_colour[0]/4096);
+        c.saturation_gain=exp2(p->cm4_colour[1]/4096);
+    }else if(p->player_led && w>0){
         c.chroma_base=cm4_colour_gain(a,&p->cm4_upper,3,w);
         c.saturation_gain=cm4_colour_gain(a,&p->cm4_upper,4,w);
     }else{
@@ -579,7 +653,8 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
     }
 }
 
-bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *c,const double input[3],double out[3])
+bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *c,
+    const double source[3],const double input[3],double out[3])
 {
     double rgb[3],y=0,peak=c->peak_nits;bool gray;
     for(int i=0;i<3;i++){
@@ -605,7 +680,18 @@ bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *c,const
         double ipt[3];cm4_to_ipt(c,rgb,ipt);
         const double radius=hypot(ipt[1],ipt[2]);
         if(radius>=1e-7 && c->player_led && c->chroma_base!=1){
-            player_led_chroma(c,ipt,radius,rgb);
+            pl_matrix3x3 m=pl_ipt_rgb2lms(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
+            double q[3];
+            for(int i=0;i<3;i++){
+                double v=0;
+                for(int j=0;j<3;j++)v+=m.m[i][j]*source[j];
+                if(!isfinite(v))return false;
+                q[i]=pq(fmax(0,v))/4095;
+            }
+            double a=q[0]-q[1],b=q[2]-q[1];
+            double s=source[0]==source[1] && source[1]==source[2]?0:
+                hypot(6610*a+7003*b,35866*a-1086*b)/8192;
+            player_led_chroma(c,ipt,s,rgb);
         }else if(radius>=1e-7){
             double z=bound(ipt[0]/(pq(peak)/4095));
             double gain=c->saturation_gain*pow(c->chroma_base,2*z-1);
@@ -620,6 +706,11 @@ bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *c,const
     }
     for(int i=0;i<3;i++)if(!isfinite(rgb[i]))return false;
     memcpy(out,rgb,sizeof(rgb));return true;
+}
+
+bool dvbridge_creative_cm4_apply(const struct dvbridge_cm4_coefficients *c,const double input[3],double out[3])
+{
+    return dvbridge_creative_cm4_apply_source(c,input,input,out);
 }
 bool dvbridge_creative_cm4_trim_rgb(const struct dvbridge_creative_plan *p,const double input[3],double out[3])
 {
@@ -963,7 +1054,6 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
     }
     if(player_led)l1=dvbridge_scene_l1(m);
     if(l3_conflict)l3=NULL;
-    if(p.cm4 && !cm4_targets(m,&p,player_led))return out->status;
     if(l9){
         unsigned index=l9->dvbridge_original_bytes[0];
         if(index!=l9->l9.source_primary_index)return out->status;
@@ -1007,6 +1097,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             *out=p;return p.status;
         }
     }
+    if(p.cm4 && !cm4_targets(m,&p,player_led))return out->status;
     if(l1){
         double effective[3]={l1->min_pq,l1->max_pq,l1->avg_pq};
         /* L3 is signed normalized PQ; L1 uses full-range 12-bit PQ. */

@@ -108,12 +108,15 @@
 "    #ifdef CB1_L8_UNIT_CW\n" \
 "    L8 t=l8s(0.);\n" \
 "    #else\n" \
-"    L8 P = l8div(l8add(l8scale(a,4455.),l8scale(b,396.)),l8s(1000.));\n" \
-"    L8 T = l8div(l8sub(l8scale(a,8056.),l8scale(b,11628.)),l8s(10000.));\n" \
+"    L8 pre = l8pq(l8matrix(l8_source_lms,l8v(l8_source_rgb)));\n" \
+"    L8 x = l8sub(l8lane(pre,0),l8lane(pre,1)), y = l8sub(l8lane(pre,2),l8lane(pre,1));\n" \
+"    L8 P = l8scale(l8add(l8scale(x,6610.),l8scale(y,7003.)),1./8192.);\n" \
+"    L8 T = l8scale(l8sub(l8scale(x,35866.),l8scale(y,1086.)),1./8192.);\n" \
 "    L8 sq = l8add(l8mul(P,P),l8mul(T,T));\n" \
 "    vec3 radius = sqrt(sq.h);\n" \
 "    precise vec3 sqr = radius*radius;\n" \
 "    L8 S = l8sum(radius,(sq.h-sqr-l8error(radius,radius,sqr)+sq.l)/(2.*max(radius,vec3(1e-30))));\n" \
+"    if(all(equal(l8_source_rgb.rr,l8_source_rgb.gb))) S=l8s(0.);\n" \
 "    L8 t = l8mul(S,L8(vec3(cm4_shape.z),vec3(cm4_tail.x)));\n" \
 "    #endif\n" \
 "    #ifdef CB1_L8_UNIT_SG\n" \
