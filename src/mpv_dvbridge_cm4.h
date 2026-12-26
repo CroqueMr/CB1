@@ -50,7 +50,8 @@ static int dvbridge_cm4_wire(unsigned level, const uint8_t *raw, size_t length, 
             return -1;
         widths = l10; fields = length == 21 ? 12 : 4; break;
     case 11:
-        if (length != 4 || raw[0] > 15 || (raw[1] & 7) || raw[2] || raw[3])
+        /* Reference mode is bit 4, white point is the low nibble. */
+        if (length != 4 || raw[0] > 15 || (raw[1] & 0xe0) || raw[2] || raw[3])
             return -1;
         widths = bytes; fields = 4; break;
     case 254:

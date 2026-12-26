@@ -20,7 +20,19 @@ static unsigned accepted, rejected;
 static void compare(unsigned level, const uint8_t *raw, size_t size)
 {
     unsigned char expected[32] = {0}, actual[32] = {0};
-    int a = beta5_wire(level, raw, size, expected);
+    /* Compare the same fields against the historical L11 bit layout. */
+    uint8_t legacy[4];
+    const uint8_t *input = raw;
+    if (level == 11 && raw && size == sizeof(legacy)) {
+        memcpy(legacy, raw, size);
+        legacy[1] = ((raw[1] & 15) << 4) | ((raw[1] & 16) >> 1) | (raw[1] >> 5);
+        input = legacy;
+    }
+    int a = beta5_wire(level, input, size, expected);
+    if (input == legacy && a >= 0) {
+        assert(a == 4 && expected[1] == legacy[1]);
+        expected[1] = raw[1];
+    }
     int b = dvbridge_cm4_wire(level, raw, size, actual);
     assert(a == b);
     if (a >= 0) {

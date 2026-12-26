@@ -11,9 +11,9 @@
     "upstream_tag_object": "ce8f11b9fac4cd7ccfb41ca7c01bc17f5cda8cc3",
     "inherited_notice_revision": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
     "source_authority": "The pinned source fork archive selects the exact compiled sources. The inherited 9.0 release archive divergence remains documented in the RC3 source inventory.",
-    "source_url": "https://github.com/CroqueMr/FFmpeg/archive/189ee04ca4af58b4dce084dc3828d119aedc862d.tar.gz",
-    "archive": "FFmpeg-189ee04ca4af58b4dce084dc3828d119aedc862d.tar.gz",
-    "archive_sha256": "24c8ffd682a93bd76ca2bb5f13c5a0ea570928f794af12719e567de579181fc8",
+    "source_url": "https://github.com/CroqueMr/FFmpeg/archive/b9a797fe67999d0151fe052e7188485feceb4467.tar.gz",
+    "archive": "FFmpeg-b9a797fe67999d0151fe052e7188485feceb4467.tar.gz",
+    "archive_sha256": "144dd54800f007aeaa4448d10c237c4d055a4dac5d220f9f10bbb94d137df841",
     "modified": true,
     "interfaces": [
       "AVDOVIDmData.dvbridge_raw_magic",
@@ -23,7 +23,7 @@
       "ff_dovi_attach_side_data"
     ],
     "compatibility": "Matched pinned modified headers and producer/consumer only; arbitrary binary mixes unsupported",
-    "fork_revision": "189ee04ca4af58b4dce084dc3828d119aedc862d"
+    "fork_revision": "b9a797fe67999d0151fe052e7188485feceb4467"
   },
   "libplacebo": {
     "version": "7.387.0",
