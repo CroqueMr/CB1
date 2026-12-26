@@ -519,6 +519,10 @@ static void check_l8_chroma_weight(pl_gpu gpu)
         {{42.31185489,16.39184708,26.09193907}, {38.117678715,14.853395986,23.561169842}, {46.917184152,18.066885337,28.861644842}},
         {{276.6517858,232.9708939,249.5457125}, {269.15751101,226.75208989,242.84308755}, {284.34635337,239.35263214,256.42543695}},
         {{393.8519196,176.6311911,258.0510534}, {342.10874465,154.83596314,225.04779824}, {453.12311614,201.30615516,295.66984181}},
+        /* Full response, shoulder, and an already saturated primary. */
+        {{500,80,75}, {348.4248774,59.2220208,54.6773025}, {714.3334915,106.9010507,102.0692288}},
+        {{600,100,98}, {416.6375768,73.7335450,71.1414295}, {858.3726615,133.9564554,133.7166376}},
+        {{1000,20,20}, {529.4709831,18.9298430,13.0061947}, {1000,20,20}},
     };
     enum { count=sizeof(vectors)/sizeof(vectors[0]) };
     float pixels[count][4],out[count][4];
@@ -561,6 +565,28 @@ static void check_l8_chroma_weight(pl_gpu gpu)
     pl_dispatch_destroy(&dp);
     pl_tex_destroy(gpu,&src);
     pl_tex_destroy(gpu,&dst);
+}
+
+/* A brighter positive trim must not discard the red channel of a cyan
+ * patch. Test before the output clamp, including non-unit saturation. */
+static void check_l8_weak_channel(void)
+{
+    const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=3;
+    for(int pass=0;pass<2;pass++){
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients c;
+        *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,4095,pass?3072:2048);
+        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        const double input[]={pass?44.75:17,260,235};
+        double result[3];
+        assert(dvbridge_creative_cm4_apply(&c,input,result));
+        assert(result[0]>.2 && result[0]<.4 && result[1]>700 && result[1]<800);
+    }
+    av_free(m);
 }
 
 /* A channel on the gamut boundary must not switch off the other two.
@@ -634,6 +660,11 @@ static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
         {3072,2048,{36.11490421,1349.61684084,192.86534005}},
         {4095,3072,{811.6504626,48.28370941,1345.125223}},
         {4095,3072,{1552.742872,1873.912542,36.41836576}},
+        {2304,2048,{1560,260,254.8}},
+        {4095,2048,{49.38,676,611}},
+        {4095,3072,{121.02,676,611}},
+        {4095,2048,{69.02,676,611}},
+        {4095,3072,{140.36,676,611}},
         {0,4095,{811.6504626,3.527140088,1345.125223}},
         {2048,3072,{47.4203383,1261.156395,1532.60435}},
         /* Cover pure saturation and large PQ steps at the colour axes. */
@@ -2092,6 +2123,7 @@ int main(int argc,char **argv)
     check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
     check_l8_chroma_weight(gpu);
+    check_l8_weak_channel();
     check_l8_chroma_ramps(gpu);
     check_l8_precision(gpu,renderer,output,carrier);
     check_l8_display_basis(gpu,renderer,&policy,meta,bytes,output,carrier);

@@ -99,7 +99,7 @@
 "    int i = v.h.r>v.h.g ? 0 : 1;\n" \
 "    return l8lane(v,v.h.b>v.h[i]?2:i);\n" \
 "}\n" \
-"vec3 l8refine(vec3 source,vec3 adjusted,float approximateRoom) {\n" \
+"vec3 l8refine(vec3 source,vec3 adjusted,float approximateRoom,float weight) {\n" \
 "    L8 rgb = l8scale(l8v(source),203.);\n" \
 "    if(any(notEqual(cm4_flags.xyz,vec3(0.)))) rgb=l8v(adjusted);\n" \
 "    L8 n = l8matrix(cm4_rgb_lms,rgb), q = l8pq(n);\n" \
@@ -128,12 +128,20 @@
 "    // Re-evaluate the highlight shoulder if the estimated headroom is close.\n" \
 "    if(t.h.x>0. && t.h.x>0.45*approximateRoom) {\n" \
 "        L8 boosted = rgb;\n" \
-"        if(gain.h.x>1.) boosted = l8decode(q,I,gain,l8s(0.),n,rgb);\n" \
+"        if(gain.h.x!=1. || gain.l.x!=0.) boosted = l8decode(q,I,gain,l8s(0.),n,rgb);\n" \
 "        L8 m = l8top(rgb), v = l8top(boosted);\n" \
 "        L8 top = l8pq(m.h.x>v.h.x ? m : v);\n" \
-"        L8 room = l8div(l8sub(L8(vec3(cm4_peak_pq.x),vec3(cm4_peak_pq.y)),top),l8scale(top,4.));\n" \
+"        L8 gap = l8sub(L8(vec3(cm4_peak_pq.x),vec3(cm4_peak_pq.y)),top);\n" \
+"        L8 room = l8div(gap,l8scale(top,4.));\n" \
 "        if(room.h.x<=0.) t = l8s(0.);\n" \
-"        else if(t.h.x>room.h.x*.5) t = l8mul(room,l8sub(l8s(1.),l8div(room,l8scale(t,4.))));\n" \
+"        else if(t.h.x>room.h.x*.5) {\n" \
+"            L8 safe = l8mul(room,l8sub(l8s(1.),l8div(room,l8scale(t,4.))));\n" \
+"            L8 span = l8add(l8top(q),l8top(L8(-q.h,-q.l)));\n" \
+"            L8 m = l8div(gap,l8add(l8scale(top,4.),span));\n" \
+"            if(t.h.x>.75*m.h.x)\n" \
+"                t = l8mul(m,l8sub(l8s(1.),l8div(m,l8sub(l8scale(t,16.),l8scale(m,8.)))));\n" \
+"            t = l8add(safe,l8scale(l8sub(t,safe),weight));\n" \
+"        }\n" \
 "    }\n" \
 "    return l8decode(q,I,gain,t,n,rgb).h;\n" \
 "}\n" \

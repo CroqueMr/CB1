@@ -472,11 +472,12 @@ static double cm4_eotf(double q)
 /* Public IPTPQc4 matrices from pinned libplacebo colorspace.c. */
 static const double cm4_ipt[9]={.4,.4,.2,4.455,-4.851,.396,.8056,.3572,-1.1628};
 static const double cm4_ipt_inverse[9]={1,.0975689,.205226,1,-.113876,.133217,1,.0326151,-.676887};
-static void cm4_to_ipt(const struct dvbridge_cm4_coefficients *c,const double rgb[3],double ipt[3])
+static double cm4_to_ipt(const struct dvbridge_cm4_coefficients *c,const double rgb[3],double ipt[3])
 {
     double lms[3];matrix_rgb(c->rgb_to_lms,rgb,lms);
     for(int i=0;i<3;i++)lms[i]=pq(fmax(0,lms[i]))/4095;
     matrix_rgb(cm4_ipt,lms,ipt);
+    return fmax(lms[0],fmax(lms[1],lms[2]))-fmin(lms[0],fmin(lms[1],lms[2]));
 }
 static void cm4_from_ipt(const struct dvbridge_cm4_coefficients *c,const double ipt[3],double rgb[3])
 {
@@ -615,28 +616,9 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     }
     *out=c;return true;
 }
-/* L8 Chroma Weight acts on the chromatic radius. The signed trim
- * changes intensity and chroma together, independently of Saturation Gain. */
-static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
-                              const double ipt[3],double radius,double rgb[3])
+static void player_led_delta(const struct dvbridge_cm4_coefficients *c,
+                             const double ipt[3],double t,double rgb[3])
 {
-    /* On a ray S/I = constant, d[I(1+4uS)]/dI vanishes at uS=-1/8.
-     * Beyond that point stronger negative trims would reverse the ramp. */
-    double t=fmax(-1./8,log2(c->chroma_base)*radius);
-    if(t>0){
-        /* Join the linear response tangentially to the remaining PQ headroom.
-         * A zero secondary channel must not cancel the whole trim. */
-        double hi=fmax(rgb[0],fmax(rgb[1],rgb[2]));
-        if(c->saturation_gain>1){
-            const double sg=c->saturation_gain;
-            double base[3];
-            cm4_from_ipt(c,(double[]){ipt[0],sg*ipt[1],sg*ipt[2]},base);
-            hi=fmax(hi,fmax(base[0],fmax(base[1],base[2])));
-        }
-        const double top=pq(fmax(0,hi));
-        const double room=fmax(0,(pq(c->peak_nits)-top)/(4*top));
-        if(t>room/2)t=room*(1-room/(4*t));
-    }
     const double gain=c->saturation_gain*(1+3*t);
     if(c->saturation_gain!=1){
         cm4_from_ipt(c,(double[]){ipt[0]*(1+4*t),gain*ipt[1],gain*ipt[2]},rgb);
@@ -651,6 +633,47 @@ static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
         matrix_rgb(c->lms_to_rgb,delta,delta);
         for(int i=0;i<3;i++)rgb[i]+=delta[i];
     }
+}
+
+/* L8 Chroma Weight acts on the chromatic radius. The signed trim
+ * changes intensity and chroma together, independently of Saturation Gain. */
+static void player_led_chroma(const struct dvbridge_cm4_coefficients *c,
+                              const double ipt[3],double radius,double span,double rgb[3])
+{
+    /* On a ray S/I = constant, d[I(1+4uS)]/dI vanishes at uS=-1/8.
+     * Beyond that point stronger negative trims would reverse the ramp. */
+    double t=fmax(-1./8,log2(c->chroma_base)*radius);
+    if(t>0){
+        /* Join the linear response tangentially to the remaining PQ headroom.
+         * A zero secondary channel must not cancel the whole trim. */
+        double hi=fmax(rgb[0],fmax(rgb[1],rgb[2]));
+        double base[3]={rgb[0],rgb[1],rgb[2]};
+        if(c->saturation_gain!=1){
+            player_led_delta(c,ipt,0,base);
+            hi=fmax(hi,fmax(base[0],fmax(base[1],base[2])));
+        }
+        const double top=pq(fmax(0,hi))/4095;
+        const double gap=pq(c->peak_nits)/4095-top;
+        const double room=gap/(4*top);
+        if(gap<=0)t=0;
+        else if(hi>0 && t>room/2){
+            /* Probe the end of the ray independently of the requested weight.
+             * Keep the conservative shoulder when a weak channel would vanish. */
+            double edge[3]={rgb[0],rgb[1],rgb[2]},k=1;
+            player_led_delta(c,ipt,room,edge);
+            /* Fade the extra response out through the same cancellation
+             * interval used by the compensated shader. */
+            for(int i=0;i<3;i++)
+                k=fmin(k,bound(fmin(base[i],edge[i])/fmax(base[i],hi/8192)));
+            const double safe=room*(1-room/(4*t));
+            /* I grows by 4t, opponents by 3t. Reserve the differential
+             * over the cone span and join the two slopes continuously. */
+            const double m=gap/(4*top+span);
+            const double joint=t<=.75*m?t:m*(1-m/(16*t-8*m));
+            t=safe+k*k*(3-2*k)*(joint-safe);
+        }
+    }
+    player_led_delta(c,ipt,t,rgb);
 }
 
 bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *c,
@@ -677,7 +700,7 @@ bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *
     bool colour=c->chroma_base!=1 || c->saturation_gain!=1;
     for(int i=0;i<6;i++)colour|=c->secondary_gain[i]!=1 || c->secondary_rotation[i]!=0;
     if(colour && fmax(fmax(rgb[0],rgb[1]),rgb[2])-fmin(fmin(rgb[0],rgb[1]),rgb[2])>1e-12){
-        double ipt[3];cm4_to_ipt(c,rgb,ipt);
+        double ipt[3];const double span=cm4_to_ipt(c,rgb,ipt);
         const double radius=hypot(ipt[1],ipt[2]);
         if(radius>=1e-7 && c->player_led && c->chroma_base!=1){
             pl_matrix3x3 m=pl_ipt_rgb2lms(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
@@ -691,7 +714,7 @@ bool dvbridge_creative_cm4_apply_source(const struct dvbridge_cm4_coefficients *
             double a=q[0]-q[1],b=q[2]-q[1];
             double s=source[0]==source[1] && source[1]==source[2]?0:
                 hypot(6610*a+7003*b,35866*a-1086*b)/8192;
-            player_led_chroma(c,ipt,s,rgb);
+            player_led_chroma(c,ipt,s,span,rgb);
         }else if(radius>=1e-7){
             double z=bound(ipt[0]/(pq(peak)/4095));
             double gain=c->saturation_gain*pow(c->chroma_base,2*z-1);
