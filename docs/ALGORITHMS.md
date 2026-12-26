@@ -235,7 +235,12 @@ The grading primaries identify the selected trim. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. On CM4, a
 signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
 A measured L1 average of zero remains distinct from missing scene analysis. A player-led L3 maximum above full scale
-saturates at 4095 before the average is bounded. Crossed endpoints retain the L1 fallback.
+saturates at 4095 before the average is bounded. A maximum within half a
+code below black rounds to zero. Crossed endpoints retain the L1 fallback.
+For a decoded CM4 scene (L254 mode 0, version 2 or 3) with valid L3 and
+no L8, both player-led outputs retain the analysis and skip compatibility
+L2 including spatial detail. Appended carrier defaults keep the source
+L2 behavior. An unresolved L8 still follows the compatibility path.
 
 CB1 interpolates luminance controls between eligible targets in PQ. Above
 the highest eligible trim the other endpoint is neutral at the mastering
