@@ -277,9 +277,22 @@ The neutral axis bypasses these colour adjustments.
 For negative weights, limit `t` to at least `-1/8`, where intensity along
 a ray of constant S/I would start to reverse. For positive weights, let M
 be the highest display component, including any larger value from Saturation
-Gain alone. With `h = max(0, (PQ(peak) - PQ(M)) / (4 * PQ(M)))`, retain the
-linear adjustment up to `h/2` and use `h * (1 - h/(4t))` above it. This joins
-with unit slope and leaves zero headroom at the peak. The existing display
+Gain alone. At the peak, positive weight has no remaining headroom.
+With `h = max(0, (PQ(peak) - PQ(M)) / (4 * PQ(M)))`, retain the linear
+adjustment up to `h/2`. Above that, probe the trim at `h`, independently of
+the requested weight. A weak channel approaching zero in that probe
+calls for the conservative shoulder `h * (1 - h/(4t))`.
+
+Otherwise reserve the differential between the intensity and opponent
+slopes (4 minus 3) across the mapped LMS-PQ span `D = max(q) - min(q)`.
+For `m = (PQ(peak) - PQ(M)) / (4 * PQ(M) + D)`, keep the requested weight
+through `3m/4`, then use `m * (1 - m/(16t - 8m))`. The two pieces meet
+with unit slope and approach the budget without a hard knee.
+Blend the two **weights** before reconstructing RGB. With SG-only colour
+`B` and probe `E`, use the smoothstep of the smallest channel ratio
+`min(B, E) / max(B, M/8192)` over [0,1] as the share of the later shoulder.
+This keeps the decision continuous at the cancellation threshold.
+The existing display
 clamp still acts on excursions outside the target gamut. The offline CM4
 reference keeps its original intensity-dependent exponent.
 
