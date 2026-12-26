@@ -567,6 +567,77 @@ static void check_l8_chroma_weight(pl_gpu gpu)
     pl_tex_destroy(gpu,&dst);
 }
 
+/* A reproducible interior colour with no clipping or peak protection.
+ * The expected codes use the signed SG response and a cubic approach
+ * to the neutral envelope at the mastering primary. */
+static void check_l8_saturation(pl_gpu gpu,struct dvbridge_renderer *r,pl_tex output,pl_tex carrier)
+{
+    static const struct { int cw,sg,code[2][3]; } samples[]={
+        {0, 256,{{582,479,470},{2327,1918,1879}}},
+        {0,-256,{{582,483,476},{2328,1932,1903}}},
+        {-256,256,{{570,480,471},{2280,1920,1882}}},
+        {256,256,{{593,479,469},{2374,1916,1875}}},
+    };
+    const double patch[]={120,300,120};
+    float pixels[64][4];
+    for(unsigned i=0;i<64;i++){
+        for(unsigned j=0;j<3;j++)pixels[i][j]=patch[j]/203.;
+        pixels[i][3]=1;
+    }
+    pl_tex src=reference_texture(gpu,8,8,pixels[0]);
+    pl_dispatch dp=pl_dispatch_create(NULL,gpu);
+    assert(dp);
+    const struct pl_custom_shader scale={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .body="color.rgb*=203./1000.;\n"};
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    av_dovi_get_color(m)->source_max_pq=av_dovi_get_ext(m,0)->l1.max_pq=3079;
+    *av_dovi_get_ext(m,2)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={2}};
+    m->num_ext_blocks=3;
+    for(unsigned dv=0;dv<2;dv++)for(unsigned j=0;j<sizeof(samples)/sizeof(*samples);j++){
+        struct dvbridge_policy policy={.revision=1,
+            .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients c;
+        *av_dovi_get_ext(m,1)=player_led_colour_anchor(49,2048+samples[j].cw,2048+samples[j].sg);
+        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        double rgb[3];
+        pl_shader sh=pl_dispatch_begin(dp);
+        assert(pl_shader_sample_nearest(sh,pl_sample_src(.tex=src)));
+        assert(dvbridge_creative_cm4_shader(sh,&c));
+        assert(pl_shader_custom(sh,&scale));
+        assert(pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=output)));
+        assert(dvbridge_creative_cm4_apply(&c,patch,rgb));
+        for(int i=0;i<3;i++)rgb[i]=wire_pq(rgb[i]/1000,1000);
+        double y=.2627*rgb[0]+.678*rgb[1]+.0593*rgb[2];
+        for(int k=0;k<2;k++){
+            int step=k?1:4;
+            assert(lround((256+3504*y)/step)==samples[j].code[k][0]);
+            assert(lround((2048+3584*(rgb[2]-y)/1.8814)/step)==samples[j].code[k][1]);
+            assert(lround((2048+3584*(rgb[0]-y)/1.4746)/step)==samples[j].code[k][2]);
+            uint8_t row[32];
+            assert(dvbridge_pack_player_led_422(r,&policy,output,carrier,k?12:10,false));
+            read_pack(gpu,carrier,row);
+            for(int x=0;x<8;x++){
+                const uint8_t *b=row+4*x;
+                assert(((b[1]<<4)|(b[2]&15))==step*samples[j].code[k][0]);
+                assert(((b[0]<<4)|(b[2]>>4))==step*samples[j].code[k][1+x%2]);
+            }
+        }
+        /* A source at the mastering primary has no extra saturation
+         * headroom here. Use an interior display pixel to avoid clipping. */
+        if(!samples[j].cw && samples[j].sg>0){
+            assert(dvbridge_creative_cm4_apply_source(&c,(double[]){1000,0,0},patch,rgb));
+            for(int i=0;i<3;i++)assert(fabs(rgb[i]-patch[i])<1e-8);
+        }
+    }
+    pl_tex_destroy(gpu,&src);
+    pl_dispatch_destroy(&dp);
+    av_free(m);
+}
+
 /* A brighter positive trim must not discard the red channel of a cyan
  * patch. Test before the output clamp, including non-unit saturation. */
 static void check_l8_weak_channel(void)
@@ -581,7 +652,7 @@ static void check_l8_weak_channel(void)
         struct dvbridge_cm4_coefficients c;
         *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,4095,pass?3072:2048);
         assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
-        const double input[]={pass?44.75:17,260,235};
+        const double input[]={pass?51.95:17,260,235};
         double result[3];
         assert(dvbridge_creative_cm4_apply(&c,input,result));
         assert(result[0]>.2 && result[0]<.4 && result[1]>700 && result[1]<800);
@@ -608,7 +679,7 @@ static void check_l8_volume(void)
         assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
         double rgb[3];
         assert(dvbridge_creative_cm4_apply(&c,(double[]){52.8,264,52.8},rgb));
-        assert(rgb[0]>=0 && rgb[0]<.001 && fabs(rgb[1]-873.00)<.1 && fabs(rgb[2]-81.76)<.1);
+        assert(rgb[0]>=0 && rgb[0]<.001 && fabs(rgb[1]-856.71)<.1 && fabs(rgb[2]-82.12)<.1);
         c.saturation_gain=1;
         c.chroma_base=exp2(64./4096);
         assert(dvbridge_creative_cm4_apply(&c,(double[]){1,1100,840},rgb));
@@ -616,16 +687,16 @@ static void check_l8_volume(void)
         /* A zero input channel must not disable the whole trim as
          * its requested value crosses zero between adjacent SG words. */
         c.chroma_base=exp2(256./4096);
-        for(int sg=255;sg<=256;sg++){
-            c.saturation_gain=exp2(sg/4096.);
+        for(int sg=180;sg<=181;sg++){
+            c.saturation_gain=1+sg/4096.;
             assert(dvbridge_creative_cm4_apply(&c,(double[]){0,23,910},rgb));
-            assert(rgb[0]>=0 && rgb[0]<.002 && rgb[1]>4 && rgb[1]<5);
+            assert(fabs(rgb[0]-(sg==180?.002113:0))<.00001 && rgb[1]>4 && rgb[1]<5);
             assert(rgb[2]>1239 && rgb[2]<1240);
         }
         /* At fixed IPT angle this blue has disjoint admissible radii. */
         c.peak_nits=4000;
         c.chroma_base=1;
-        c.saturation_gain=exp2(2047./4096);
+        c.saturation_gain=1+2047./4096;
         double blue_y=0;
         for(int n=2800;n<=2900;n++){
             assert(dvbridge_creative_cm4_apply(&c,(double[]){n*.003,n*.05,n},rgb));
@@ -637,13 +708,13 @@ static void check_l8_volume(void)
         c.peak_nits=1320;
         /* Positive saturation must not turn a bright yellow white. */
         for(int gain=256;gain<=1024;gain*=4){
-            c.saturation_gain=exp2(gain/4096.);
+            c.saturation_gain=1+gain/4096.;
             assert(dvbridge_creative_cm4_apply(&c,(double[]){1320,1320,66},rgb));
             assert(rgb[0]==1320 && rgb[1]==1320 && rgb[2]<=66+1e-9);
         }
         /* Negative CW must not bring saturation back as green crosses zero. */
         c.chroma_base=exp2(-.5);
-        c.saturation_gain=exp2(.25);
+        c.saturation_gain=1.25;
         double dark_y=0;
         for(int i=0;i<32;i++){
             double n=1320*(.2+.002*i);
@@ -656,7 +727,7 @@ static void check_l8_volume(void)
         /* Once the blue channel reaches the ceiling, the simultaneous
          * lower-face intersection must not reverse luminance. */
         for(int pass=0;pass<3;pass++){
-            c.saturation_gain=pass==2?1:exp2(2047./4096);
+            c.saturation_gain=pass==2?1:1+2047./4096;
             c.chroma_base=pass==2?exp2(1024./4096):1;
             double last=0;
             for(int i=0;i<=400;i++){
@@ -780,6 +851,10 @@ static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
         {0,3072,{.04092*316.8,.00001*316.8,316.8}},
         {2304,2303,{0,23,910}},
         {2304,2304,{0,23,910}},
+        {2304,2228,{0,23,910}},
+        {2304,2229,{0,23,910}},
+        {4095,3072,{44.75,260,235}},
+        {4095,3072,{51.95,260,235}},
         {2112,2048,{1,1100,840}},
         {4095,4095,{52.8,264,52.8}},
         {4095,4023,{50,264,52.8}},
@@ -2240,6 +2315,7 @@ int main(int argc,char **argv)
     check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
     check_l8_chroma_weight(gpu);
+    check_l8_saturation(gpu,renderer,output,carrier);
     check_l8_weak_channel();
     check_l8_volume();
     check_l8_chroma_ramps(gpu);

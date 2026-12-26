@@ -497,7 +497,7 @@ static void l8_pq_init(void)
 static bool l8_source(pl_shader sh,const struct dvbridge_cm4_coefficients *c,
                       const struct pl_raw_primaries *source,bool linear)
 {
-    if(!c || !c->player_led || c->chroma_base==1)return true;
+    if(!c || !c->player_led || (c->chroma_base==1 && c->saturation_gain==1))return true;
     pl_matrix3x3 matrix=pl_ipt_rgb2lms(source);
     float m[9];
     for(int i=0;i<3;i++)for(int j=0;j<3;j++)
@@ -554,6 +554,14 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
     const float pq_hi=pq,sg=c->saturation_gain;
     float peak_pq[2]={pq_hi,pq-pq_hi};
     float tail[3]={cw-shape[2],sg,c->saturation_gain-sg};
+    const bool radial=weight && c->saturation_gain!=1;
+    float envelope[4]={0};
+    if(radial){
+        if(!(c->saturation_radius>0 && c->saturation_limit>0))return false;
+        const double inv=1/c->saturation_radius;
+        envelope[0]=inv;envelope[1]=inv-envelope[0];
+        envelope[2]=c->saturation_limit;envelope[3]=c->saturation_limit-envelope[2];
+    }
     if(weight)pthread_once(&l8_pq_once,l8_pq_init);
     struct pl_shader_var vars[]={
         {.var=pl_var_vec4("cm4_sop"),.data=sop,.dynamic=true},
@@ -573,14 +581,15 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
         {.var=pl_var_vec3("cm4_tail"),.data=tail,.dynamic=true},
         {.var=pl_var_vec2("cm4_peak_pq"),.data=peak_pq,.dynamic=true},
         {.var={.name="cm4_pq_table",.type=PL_VAR_FLOAT,.dim_v=4,.dim_m=1,
-            .dim_a=sizeof(l8_pq_table)/(4*sizeof(float))},.data=l8_pq_table}};
+            .dim_a=sizeof(l8_pq_table)/(4*sizeof(float))},.data=l8_pq_table},
+        {.var=pl_var_vec4("cm4_envelope"),.data=envelope,.dynamic=true}};
     char prelude[128];
     snprintf(prelude,sizeof(prelude),"%s%s%s",convert?"#define CB1_CROSS_GAMUT_TRIM\n":"",
         weight?"#define CB1_L8_CW\n":"",
         weight && c->saturation_gain==1?"#define CB1_L8_UNIT_SG\n":
         weight && c->chroma_base==1?"#define CB1_L8_UNIT_CW\n":"");
     const struct pl_custom_shader trim={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .variables=vars,.num_variables=weight?17:14,.description="Independent CB1 CM4 linear-nits controls",
+        .variables=vars,.num_variables=weight?17+radial:14,.description="Independent CB1 CM4 linear-nits controls",
         .prelude=prelude,
         /* Relative ST.2084 evaluation retains small chromatic differences. */
         .header="#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 320)\n#define CB1_CM4_FMA fma\n#else\n#define CB1_CM4_FMA(a,b,c) ((a)*(b)+(c))\n#endif\n"
@@ -631,7 +640,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "vec3 delta=g*cb1_cm4_expm1((2523.0/32.0)*cb1_cm4_log1p((vec3(u.g)-u)/(1.0-u.g)));"
             "q=vec3(g)+delta;return vec3(g+0.4*delta.r+0.2*delta.b,4.455*delta.r+0.396*delta.b,0.8056*delta.r-1.1628*delta.b);}\n"
             /* Apply the colour delta around the input, not a large neutral RGB sum. */
-            "vec3 cb1_cm4_rgb(vec3 rgb,vec2 change,float di,vec3 n,vec3 q,vec3 w){"
+            "vec3 cb1_cm4_rgb(vec3 rgb,vec2 change,float di,vec3 n,vec3 q,vec3 w,bool residual){"
             "vec3 d=vec3(dot(change,vec2(0.0975689,0.205226)),dot(change,vec2(-0.113876,0.133217)),dot(change,vec2(0.0326151,-0.676887)));\n"
             /* Keep the small basis residual ordered across shader variants. */
             "#if defined(CB1_L8_COMPENSATED) && !defined(CB1_L8_UNIT_SG)\n"
@@ -640,7 +649,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "vec3 base=rgb;\n"
             "#endif\n"
             "#ifndef CB1_L8_UNIT_SG\n"
-            "{base+=cm4_basis_residual*rgb;"
+            "if(residual){base+=cm4_basis_residual*rgb;"
             "d+=vec3(dot(q,vec3(-4.849e-7,-6.7e-9,4.916e-7)),dot(q,vec3(2.0352e-6,-2.4116e-6,3.764e-7)),dot(q,vec3(1.033e-7,1.135e-7,-2.168e-7)));}\n"
             "#endif\n"
             "d=clamp(d+vec3(di),vec3(1e-30)-q,vec3(1.0)-q);\n"
@@ -672,31 +681,33 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float radius=length(authored);if(radius>=1e-7){\n"
             "#ifdef CB1_L8_CW\n"
             /* Same pre-quantization L8 response as player_led_chroma. */
-            "#ifdef CB1_L8_UNIT_CW\n"
-            "const float t=0.0;\n"
-            "#else\n"
             "vec3 src=cb1_cm4_pq(l8_source_lms*l8_source_rgb);"
             "vec2 d=src.rb-src.gg;"
             "vec2 chroma=vec2(dot(d,vec2(6610.,7003.)),dot(d,vec2(35866.,-1086.)))/8192.;"
-            "float S=all(equal(l8_source_rgb.rr,l8_source_rgb.gb))?0.:length(chroma);"
+            "float S=all(equal(l8_source_rgb.rr,l8_source_rgb.gb))?0.:length(chroma);\n"
+            "#ifdef CB1_L8_UNIT_CW\n"
+            "const float t=0.0;\n"
+            "#else\n"
             "float t=max(-0.125,cm4_shape.z*S);\n"
             "#endif\n"
             "#ifdef CB1_L8_UNIT_SG\n"
             "const float sg=1.0;\n"
             "#else\n"
-            "float sg=cm4_tail.y;\n"
+            "float radial=min(1.,S*cm4_envelope.x),w=radial*radial*radial;"
+            "float sg=mix(cm4_tail.y,min(cm4_tail.y,cm4_envelope.z),w)/"
+                "mix(1.,min(1.,cm4_envelope.z),w);\n"
             "#endif\n"
             "float room=0.0,weight=0.0;\n"
             "#ifndef CB1_L8_UNIT_CW\n"
             "if(t>0.0){vec3 boosted=rgb;"
-            "if(sg!=1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u);\n"
+            "if(sg!=1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u,true);\n"
             "vec3 display=max(rgb,boosted);"
             "float top=max(display.r,max(display.g,display.b));"
             "float hi=cb1_cm4_pq(vec3(top)).x,gap=cm4_peak_pq.x-hi;"
             "room=max(0.0,gap/(4.0*hi));"
             "if(top>=peak || room==0.0)t=0.0;"
             "else if(top>0.0 && t>0.5*room){"
-            "vec3 edge=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*room),4.0*room*ipt.x,lms,q,u);"
+            "vec3 edge=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*room),4.0*room*ipt.x,lms,q,u,sg!=1.0);"
             "float travel=dot(abs(boosted-edge),vec3(1.0/3.0));"
             "float width=max(top/8192.0,sqrt((top/8192.0)*travel));"
             "vec3 k=min(edge,boosted)/max(boosted,vec3(width));"
@@ -706,8 +717,8 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float joint=t<=0.75*m?t:m*(1.0-m/(16.0*t-8.0*m));"
             "float safe=room*(1.0-room/(4.0*t));t=safe+weight*max(joint-safe,0.0);}}\n"
             "#endif\n"
-            "if(t!=0.0 || cm4_shape.w!=0.0){"
-            "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u);\n"
+            "if(t!=0.0 || sg!=1.0){"
+            "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u,sg!=1.0);\n"
             "#ifdef CB1_L8_COMPENSATED\n"
             /* If cancellation costs over 13 mantissa bits, repeat the transform
              * with compensated arithmetic. Never floor or bias the channel. */
@@ -756,7 +767,7 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float gm=cb1_cm4_expm1(vec3(primary_log+g)).x,scale=gm+1.0;"
             "float sn=scale*sin(turn),half_sin=sin(turn*0.5),cc=CB1_CM4_FMA(scale,-2.0*half_sin*half_sin,gm);"
             "vec2 change=vec2(CB1_CM4_FMA(cc,authored.x,-sn*authored.y),CB1_CM4_FMA(cc,authored.y,sn*authored.x));\n"
-            "rgb=cb1_cm4_rgb(rgb,change,0.0,lms,q,u);\n"
+            "rgb=cb1_cm4_rgb(rgb,change,0.0,lms,q,u,true);\n"
             "#endif\n"
             "}}\n"
             "#ifdef CB1_CROSS_GAMUT_TRIM\n"
