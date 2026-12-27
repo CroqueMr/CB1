@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
+#include "dvbridge_policy.h"
 #include <libavutil/dovi_meta.h>
 #include <libavutil/mem.h>
 #include <libplacebo/cb1_processing.h>
@@ -67,6 +68,45 @@ static inline AVDOVIDmData player_led_colour_anchor(unsigned id,unsigned cw,unsi
     return e;
 }
 
+
+/* Two identical colour anchors keep the requested gain fixed as L1 changes. */
+static inline AVDOVIMetadata *player_led_saturation_fixture(size_t *bytes)
+{
+    AVDOVIMetadata *m=expert_fixture(bytes,false);
+    av_dovi_get_color(m)->source_max_pq=3696;
+    av_dovi_get_color(m)->source_min_pq=0;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3696,2081}};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=3,.l3={2048,2048,2048},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
+        .dvbridge_original_bytes={0x80,8,0,0x80,0}};
+    *av_dovi_get_ext(m,2)=player_led_colour_anchor(1,2048,1792);
+    *av_dovi_get_ext(m,3)=player_led_colour_anchor(49,2048,1792);
+    *av_dovi_get_ext(m,4)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={2}};
+    *av_dovi_get_ext(m,5)=(AVDOVIDmData){.level=254,.l254={0,2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=2,.dvbridge_original_bytes={0,2}};
+    m->num_ext_blocks=6;
+    return m;
+}
+
+static inline void player_led_saturation_shape(AVDOVIMetadata *m,unsigned field)
+{
+    for(int k=2;k<4;k++){
+        AVDOVIDmData *a=av_dovi_get_ext(m,k);
+        if(field&1){a->l8.trim_slope=2304;a->dvbridge_original_bytes[1]=0x90;}
+        if(field&2){a->l8.trim_offset=1792;a->dvbridge_original_bytes[2]=7;}
+        if(field&4){a->l8.trim_power=2304;a->dvbridge_original_bytes[4]=0x90;}
+        if(field&8){a->l8.target_mid_contrast=2560;a->dvbridge_original_bytes[10]=0xa0;}
+    }
+}
+
+static inline struct dvbridge_policy player_led_saturation_target(bool dv)
+{
+    return (struct dvbridge_policy){.revision=1,.lldv_edid_generation=1,.lldv_edid_version=2,
+        .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},
+        .lldv_primaries={.70703125,.29296875,.171875,.796875,.1328125,.046875}};
+}
 
 /* Analytic test oracle in absolute nits, independent of the GPU LUT grid. */
 static inline double quick_nits_reference(const struct pl_cb1_quick_tone *q, double nits)

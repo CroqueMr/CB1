@@ -2262,9 +2262,11 @@ static struct pl_hook_res raw_studio_peak(void *priv,const struct pl_hook_params
 
 static bool player_led_options(struct cb1_hdr10_expert_plan *plan,
     struct dvbridge_cm4_coefficients *cm4,const struct dvbridge_renderer *r,
-    const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired)
+    const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired,
+    const struct pl_cb1_luminance_curve *curve)
 {
-    if(!cb1_player_led_prepare_options(plan,cm4,policy,metadata,bytes,paired,r->l2_trims_disabled))
+    const bool replace=curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping);
+    if(!cb1_player_led_prepare_options(plan,cm4,policy,metadata,bytes,paired,r->l2_trims_disabled,replace))
         return false;
     if(!r->cmv40.mode)return true;
     struct cb1_cmv40_options options=r->cmv40;
@@ -2276,7 +2278,7 @@ static bool player_led_options(struct cb1_hdr10_expert_plan *plan,
     enum cb1_cmv40_status decision;
     bool ok=cb1_cmv40_output(&options,metadata,bytes,false,true,&effective,&effective_bytes,&decision);
     if(ok && effective)
-        ok=cb1_player_led_prepare_options(plan,cm4,policy,effective,effective_bytes,paired,r->l2_trims_disabled);
+        ok=cb1_player_led_prepare_options(plan,cm4,policy,effective,effective_bytes,paired,r->l2_trims_disabled,replace);
     av_free(effective);
     plan->creative.source_hash=source_hash;
     plan->creative.source_bytes=bytes;
@@ -2360,7 +2362,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if (policy) {
         paired = source->enhancement_layer && pts == el_pts;
         if(policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
-            if(!player_led_options(&expert,&cm4,r,policy,metadata,bytes,paired))return false;
+            if(!player_led_options(&expert,&cm4,r,policy,metadata,bytes,paired,curve))return false;
             mapped=expert.source;mapped.repr.dovi=&mapped.dovi;
             nominal=expert.target;signal=expert.signal;creative=expert.creative;
         }else{
@@ -3553,7 +3555,7 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const bool paired=source->enhancement_layer && pts==el_pts;
     const int w=target->params.w,h=target->params.h;
     const struct dvbridge_geometry geometry={w,h,0,0,w,h,w,h};
-    if(!player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired) ||
+    if(!player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired,render.curve) ||
        !reference_area(render.area,metadata,geometry,true))
         return CB1_MASTER_INVALID;
     render.plan.source.dovi.cb1_canonical_rgb = dvbridge_dv_source_matches_output(metadata);

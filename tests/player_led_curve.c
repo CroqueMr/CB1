@@ -576,6 +576,68 @@ static void check_l8_chroma_weight(pl_gpu gpu)
     pl_tex_destroy(gpu,&dst);
 }
 
+/* Under the target both scenes use the same Clip curve. Only SG may respond. */
+static void check_l8_scene_limit(pl_gpu gpu,struct dvbridge_renderer *r,
+    const AVDOVIMetadata *meta,pl_tex output,pl_tex carrier)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=player_led_saturation_fixture(&bytes);
+    *av_dovi_get_header(m)=*av_dovi_get_header(meta);
+    *av_dovi_get_color(m)=*av_dovi_get_color(meta);
+    av_dovi_get_color(m)->source_min_pq=0;
+    av_dovi_get_color(m)->source_max_pq=3696;
+    struct pl_frame src=ramp_frame(gpu,8,8,440,610,(unsigned[]){360,380,400,420,440,460,480,500});
+    for(int dv=0;dv<2;dv++)for(int sg=0;sg<=256;sg+=256){
+        const struct dvbridge_policy policy=player_led_saturation_target(dv);
+        uint8_t first[2][32];
+        for(unsigned pass=0;pass<5;pass++){
+            *av_dovi_get_ext(m,2)=player_led_colour_anchor(1,2048,2048+sg);
+            *av_dovi_get_ext(m,3)=player_led_colour_anchor(49,2048,2048+sg);
+            av_dovi_get_ext(m,0)->l1.max_pq=pass==1?2800:pass==3?3696:2200;
+            if(pass==3)player_led_saturation_shape(m,15);
+            struct dvbridge_creative_plan applied;
+            assert(dvbridge_render_player_led(r,&policy,&src,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+            struct dvbridge_cm4_coefficients c;
+            assert(dvbridge_creative_cm4_coefficients(&c,&applied));
+            assert(c.saturation_gain==1+sg/4096.);
+            if(sg){
+                double limit=pass==1?1.0013105163:pass==3?.9805072957:1.1246111661;
+                assert(fabs(c.saturation_limit-limit)<1e-6);
+            }else assert(applied.cm4_scene_radius==0);
+            float rgb[32];
+            reference_read(gpu,output,0,0,8,1,rgb);
+            for(unsigned k=0;k<2;k++){
+                const unsigned bits=k?12:10;
+                uint8_t row[32];
+                assert(dvbridge_pack_player_led_422(r,&policy,output,carrier,bits,false));
+                read_pack(gpu,carrier,row);
+                check_pack_codes(rgb,row,bits,&policy,true);
+                if(!pass)memcpy(first[k],row,sizeof(row));
+                else if((sg && pass==1) || pass==3)assert(memcmp(row,first[k],sizeof(row))!=0);
+                else assert(memcmp(row,first[k],sizeof(row))==0);
+            }
+            if(!dv){
+                const struct dvbridge_identity id={7,1,policy.revision};
+                const struct dvbridge_geometry g={8,8,0,0,8,8,8,8};
+                float direct[32];
+                assert(dvbridge_render_hdr10_policy_rgb(r,&policy,&id,&src,m,bytes,1,0,g));
+                reference_read(gpu,dvbridge_render_texture(r),0,0,8,1,direct);
+                const struct pl_raw_primaries edid=cb1_display_primaries(&policy);
+                const pl_matrix3x3 matrix=pl_get_color_mapping_matrix(&edid,
+                    pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),PL_INTENT_RELATIVE_COLORIMETRIC);
+                for(int x=0;x<8;x++)for(int j=0;j<3;j++){
+                    double linear=0;
+                    for(int i=0;i<3;i++)linear+=matrix.m[j][i]*rgb[4*x+i];
+                    assert(fabs(wire_pq(linear,600)-direct[4*x+j])<1.0/4095);
+                }
+                dvbridge_render_policy_cancel(r);
+            }
+        }
+    }
+    free_source(gpu,src);
+    av_free(m);
+}
+
 /* A reproducible interior colour with no clipping or peak protection.
  * The expected codes use the signed SG response and a cubic approach
  * to the neutral envelope at the mastering primary. */
@@ -660,11 +722,20 @@ static void check_l8_weak_channel(void)
         struct cb1_hdr10_expert_plan plan;
         struct dvbridge_cm4_coefficients c;
         *av_dovi_get_ext(m,2)=player_led_colour_anchor(49,4095,pass?3072:2048);
-        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        assert(cb1_player_led_prepare_options(&plan,&c,&policy,m,bytes,false,false,pass!=0));
         const double input[]={pass?51.95:17,260,235};
         double result[3];
         assert(dvbridge_creative_cm4_apply(&c,input,result));
         assert(result[0]>.2 && result[0]<.4 && result[1]>700 && result[1]<800);
+        if(pass){
+            /* The native scene has more headroom than the replacement base.
+             * Check the two sides of the resulting lower face. */
+            assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+            assert(dvbridge_creative_cm4_apply(&c,input,result));
+            assert(result[0]==0 && fabs(result[1]-719.9282)<.01 && fabs(result[2]-635.9004)<.01);
+            assert(dvbridge_creative_cm4_apply(&c,(double[]){52.07,260,235},result));
+            assert(fabs(result[0]-.28454)<.0001 && fabs(result[1]-719.8003)<.01);
+        }
     }
     av_free(m);
 }
@@ -685,10 +756,13 @@ static void check_l8_volume(void)
         struct dvbridge_cm4_coefficients c;
         *av_dovi_get_ext(m,2)=player_led_colour_anchor(28,4095,4095);
         *av_dovi_get_ext(m,3)=player_led_colour_anchor(49,4095,4095);
-        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        assert(cb1_player_led_prepare_options(&plan,&c,&policy,m,bytes,false,false,true));
         double rgb[3];
         assert(dvbridge_creative_cm4_apply(&c,(double[]){52.8,264,52.8},rgb));
         assert(rgb[0]>=0 && rgb[0]<.001 && fabs(rgb[1]-856.71)<.1 && fabs(rgb[2]-82.12)<.1);
+        assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
+        assert(dvbridge_creative_cm4_apply(&c,(double[]){52.8,264,52.8},rgb));
+        assert(rgb[0]==0 && fabs(rgb[1]-856.5094)<.01 && fabs(rgb[2]-82.1247)<.01);
         c.saturation_gain=1;
         c.chroma_base=exp2(64./4096);
         assert(dvbridge_creative_cm4_apply(&c,(double[]){1,1100,840},rgb));
@@ -866,6 +940,7 @@ static void check_l8_precision(pl_gpu gpu,struct dvbridge_renderer *r,
         {2304,2229,{0,23,910}},
         {4095,3072,{44.75,260,235}},
         {4095,3072,{51.95,260,235}},
+        {4095,3072,{52.07,260,235}},
         {2112,2048,{1,1100,840}},
         {4095,4095,{52.8,264,52.8}},
         {4095,4023,{50,264,52.8}},
@@ -2408,6 +2483,7 @@ int main(int argc,char **argv)
     check_neutral_floor(gpu,renderer,policy,output,carrier);
     check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
+    check_l8_scene_limit(gpu,renderer,meta,output,carrier);
     check_l8_chroma_weight(gpu);
     check_l8_saturation(gpu,renderer,output,carrier);
     check_l8_weak_channel();

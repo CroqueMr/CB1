@@ -127,6 +127,7 @@ struct dvbridge_creative_plan {
     struct dvbridge_creative_coverage l2_coverage, l8_coverage;
     struct dvbridge_l2_detail l2_detail; /* Expert only; other modes retain zero. */
     enum cb1_cmv40_status cmv40_status; /* Offline player-led metadata decision. */
+    double cm4_scene_radius,cm4_scene_limit; /* Native CM4 scene, zero before tone planning. */
 };
 enum dvbridge_creative_status dvbridge_creative_resolve(struct dvbridge_creative_plan *out,
     const void *metadata, size_t bytes, const struct dvbridge_policy *policy);
