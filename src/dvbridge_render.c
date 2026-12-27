@@ -693,26 +693,26 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float t=max(-0.125,cm4_shape.z*S);\n"
             "#endif\n"
             "#ifdef CB1_L8_UNIT_SG\n"
-            "const float sg=1.0;\n"
+            "const float dg=0.0,sg=1.0;\n"
             "#else\n"
             "float radial=min(1.,S*cm4_envelope.x),w=radial*radial*radial;"
-            /* At the common saturation cap the gain is exactly neutral.
-             * Even one bit of error enables a full IPT reconstruction. */
-            "vec2 g=vec2(cm4_tail.y,1.0);"
-            "vec2 envelope=mix(g,min(g,vec2(cm4_envelope.z)),w);"
-            "float sg=envelope.x==envelope.y?1.0:envelope.x/envelope.y;\n"
+            /* Interpolate the gain difference before adding unity so that
+             * a weak channel survives even if 1 + dg rounds to one. */
+            "vec2 end=min(vec2(cm4_tail.y,1.0),vec2(cm4_envelope.z));"
+            "float dg=mix(cm4_tail.y-1.0,end.x-end.y,w)/mix(1.0,end.y,w);"
+            "float sg=1.0+dg;\n"
             "#endif\n"
             "float room=0.0,weight=0.0;\n"
             "#ifndef CB1_L8_UNIT_CW\n"
             "if(t>0.0){vec3 boosted=rgb;"
-            "if(sg!=1.0)boosted=cb1_cm4_rgb(rgb,authored*(sg-1.0),0.0,lms,q,u,true);\n"
+            "if(dg!=0.0)boosted=cb1_cm4_rgb(rgb,authored*dg,0.0,lms,q,u,false);\n"
             "vec3 display=max(rgb,boosted);"
             "float top=max(display.r,max(display.g,display.b));"
             "float hi=cb1_cm4_pq(vec3(top)).x,gap=cm4_peak_pq.x-hi;"
             "room=max(0.0,gap/(4.0*hi));"
             "if(top>=peak || room==0.0)t=0.0;"
             "else if(top>0.0 && t>0.5*room){"
-            "vec3 edge=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*room),4.0*room*ipt.x,lms,q,u,sg!=1.0);"
+            "vec3 edge=cb1_cm4_rgb(rgb,authored*(dg+sg*3.0*room),4.0*room*ipt.x,lms,q,u,false);"
             "float travel=dot(abs(boosted-edge),vec3(1.0/3.0));"
             "float width=max(top/8192.0,sqrt((top/8192.0)*travel));"
             "vec3 k=min(edge,boosted)/max(boosted,vec3(width));"
@@ -722,9 +722,13 @@ static bool creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coefficie
             "float joint=t<=0.75*m?t:m*(1.0-m/(16.0*t-8.0*m));"
             "float safe=room*(1.0-room/(4.0*t));t=safe+weight*max(joint-safe,0.0);}}\n"
             "#endif\n"
-            "if(t!=0.0 || sg!=1.0){"
+            /* Only omit the refinement when the authored gain is neutral. */
+            "#ifdef CB1_L8_UNIT_SG\n"
+            "if(t!=0.0)\n"
+            "#endif\n"
+            "{"
             "vec3 base=max(rgb,vec3(0.)),tail=vec3(0.);"
-            "vec3 result=cb1_cm4_rgb(rgb,authored*((sg-1.0)+sg*3.0*t),4.0*t*ipt.x,lms,q,u,sg!=1.0);\n"
+            "vec3 result=cb1_cm4_rgb(rgb,authored*(dg+sg*3.0*t),4.0*t*ipt.x,lms,q,u,false);\n"
             "#ifdef CB1_L8_COMPENSATED\n"
             /* If cancellation costs over 13 mantissa bits, repeat the transform
              * with compensated arithmetic. Never floor or bias the channel. */
@@ -1005,6 +1009,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             if (replace)
                 args.dst.hdr.min_luma = h->creative_plan.policy.expert_black_nits;
             else {
+                args.cb1_tone_black_nits=h->creative_plan.policy.expert_black_nits;
                 if (h->expert_tone.function==&pl_tone_map_clip &&
                     h->creative_plan.policy.expert_black_nits>0)
                     args.dst.hdr.min_luma=h->creative_plan.policy.expert_black_nits;
@@ -3450,6 +3455,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping};
         pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
     } else {
+        args.cb1_tone_black_nits=floor_nits;
         if (plan->tone.function==&pl_tone_map_clip && floor_nits>0)
             args.dst.hdr.min_luma=floor_nits;
         args.cb1_cm4 = plan->scene;
@@ -3854,17 +3860,28 @@ pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
     return render_image(r,&image,&target,&params,&mask,NULL,false,NULL)?*fitted:NULL;
 }
 
+/* Keep Y' centered on half PQ until rounding, as in the CPU packer.
+ * Filtering R'-G' and B'-G' preserves the 1-2-1 phase and neutral chroma. */
 #define PLAYER_LED_COLOR_GLSL \
     CB1_CARRIER_GLSL \
-    "const vec3 lldv_luma=vec3(.2627,.6780,.0593);\n" \
+    "float lldv_luma(vec3 rgb){\n" \
+    "    return dot(rgb,vec3(.2627,.6780,.0593))-.5;\n" \
+    "}\n" \
     "vec2 lldv_chroma(vec3 left,vec3 center,vec3 right){\n" \
-    "    vec3 rgb=(left+2.0*center+right)*.25;\n" \
-    "    float y=dot(rgb,lldv_luma);\n" \
-    "    return vec2((rgb.b-y)/1.8814,(rgb.r-y)/1.4746);\n" \
+    "    vec2 d=((left.rb-left.gg)+2.0*(center.rb-center.gg)+(right.rb-right.gg))*.25;\n" \
+    "    return .5*d.yx-vec2(.2627/1.8814,.0593/1.4746)*d;\n" \
     "}\n" \
     "vec4 lldv_code(float y,float c,uint padding){\n" \
-    "    vec2 limited=vec2(256.0+3504.0*clamp(y,0.0,1.0),2048.0+3584.0*clamp(c,-.5,.5));\n" \
-    "    return cb1_carrier(uvec2(floor(limited/float(1u<<padding)+.5))<<padding);\n" \
+    "    vec2 v=clamp(vec2(y,c),-.5,.5)*(vec2(3504.0,3584.0)/float(1u<<padding));\n" \
+    "    return cb1_carrier(uvec2(ivec2(2008,2048)+(ivec2(floor(v+.5))<<int(padding))));\n" \
+    "}\n"
+
+#define PLAYER_LED_SAMPLE_GLSL(sample) \
+    PLAYER_LED_COLOR_GLSL \
+    "ivec2 lldv_pos; int lldv_even; vec3 lldv_left, lldv_center;\n" \
+    "vec3 lldv_sample(int x){\n" \
+    "    vec3 rgb=texelFetch(lldv_input,ivec2(x,lldv_pos.y),0).rgb;\n" \
+    "    return clamp(" sample ",0.0,1.0)*lldv_scale;\n" \
     "}\n"
 
 static bool player_led_pq(pl_shader sh)
@@ -3926,8 +3943,8 @@ static bool player_led_compute_init(struct player_led_compute *c, pl_gpu gpu)
         "    }\n"
         "    left=lldv_encode(left);center=lldv_encode(center);right=lldv_encode(right);\n"
         "    vec2 c=lldv_chroma(left,center,right);\n"
-        "    imageStore(lldv_output,out_pos,lldv_code(dot(center,lldv_luma),c.x,lldv_padding));\n"
-        "    imageStore(lldv_output,out_pos+ivec2(1,0),lldv_code(dot(right,lldv_luma),c.y,lldv_padding));\n"
+        "    imageStore(lldv_output,out_pos,lldv_code(lldv_luma(center),c.x,lldv_padding));\n"
+        "    imageStore(lldv_output,out_pos+ivec2(1,0),lldv_code(lldv_luma(right),c.y,lldv_padding));\n"
         "}\n",
     };
     GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
@@ -4108,12 +4125,8 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
         .output_w=src->w, .output_h=src->h,
         .descriptors=&input, .num_descriptors=1, .variables=vars, .num_variables=4,
         .description="HDMI 4:2:2 carrier",
-        .header=PLAYER_LED_COLOR_GLSL
-            "ivec2 lldv_pos; int lldv_even; vec3 lldv_left, lldv_center;\n"
-            "vec3 lldv_sample(int x){\n"
-            "    vec3 rgb=texelFetch(lldv_input,ivec2(x,lldv_pos.y),0).rgb;\n"
-            "    return clamp(lldv_matrix*rgb,0.0,1.0)*lldv_scale;\n"
-            "}\n",
+        .header=pl_raw_primaries_equal(&prim,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)) ?
+            PLAYER_LED_SAMPLE_GLSL("rgb") : PLAYER_LED_SAMPLE_GLSL("lldv_matrix*rgb"),
         .body=
             "lldv_pos=ivec2(gl_FragCoord.xy);\n"
             "if(lldv_flip!=0)lldv_pos.y=textureSize(lldv_input,0).y-1-lldv_pos.y;\n"
@@ -4127,7 +4140,7 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
         "lldv_left=color.rgb; color.rgb=lldv_sample(lldv_even);\n",
         "lldv_center=color.rgb; color.rgb=lldv_sample(lldv_even+1);\n",
         "bool odd=(lldv_pos.x&1)!=0;\n"
-        "float y=dot(odd?color.rgb:lldv_center,lldv_luma);\n"
+        "float y=lldv_luma(odd?color.rgb:lldv_center);\n"
         "vec2 c=lldv_chroma(lldv_left,lldv_center,color.rgb);\n"
         "color=lldv_code(y,odd?c.y:c.x,lldv_padding);\n",
     };
@@ -4235,6 +4248,7 @@ bool dvbridge_resolve_player_led_rgb10(struct dvbridge_renderer *r,
     return ok;
 }
 
+#undef PLAYER_LED_SAMPLE_GLSL
 #undef PLAYER_LED_COLOR_GLSL
 
 pl_tex dvbridge_render_texture(const struct dvbridge_renderer *r)

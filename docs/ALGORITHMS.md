@@ -135,6 +135,9 @@ For uncropped, one-to-one FEL pictures with supported enhancement grids, both
 player-led outputs reconstruct the authored codes before linear decoding.
 HDR10 keeps its own target, trim selection and single mapping stage. Its
 4:2:2 packer receives BT.2020 PQ and skips the linear-to-PQ conversion.
+Both outputs filter R′−G′ and B′−G′ at the same 1–2–1 phase before deriving
+Cb and Cr. Equal components give zero chroma exactly. Center luma around
+half PQ and add integer range offsets after rounding at the selected depth.
 Disable L2 excludes L2 from either plan without suppressing authored L8.
 
 Peak `T` (50–10000 nits), black floor `B` and gamut are independent from other
@@ -198,7 +201,11 @@ The native ST2094-10 curve compresses when the scene exceeds `T`; otherwise nati
 clip avoids inverse expansion. Both use the display-adapted range `PQ(B)..PQ(T)`.
 FP32 tone LUTs have 1024 entries for compression or 4096 for shaped clip.
 Unshaped clip with matching bounds preserves neutral linear light directly
-within the display limits. Both player-led outputs use the same analytic
+within the display limits. Under unshaped ST 2094-10 compression, compare
+neutral input light with the source ceiling before restoring the display
+peak. An input at the lower display peak still goes through compression.
+The physical black floor is independent of the gamut LUT's signal minimum.
+Both player-led outputs use the same analytic
 ST 2084 encoder, with the 203-nit normalization in the log domain. The
 Dolby Vision transport uses the same peak scale for normalization and
 packing. This keeps fractional FEL values intact until code rounding.
@@ -319,6 +326,10 @@ uncapped. If Studio replaces the base curve, keep the master radius and
 `L = D / R` so bypassed native adjustments cannot influence the result.
 For `w = min(S / R, 1)^3` and `G = 1 + v`, the relative gain is
 `g(S) = mix(G, min(G, L), w) / mix(1, min(1, L), w)`.
+
+The shader interpolates the numerator difference before adding unity.
+Apply the resulting change in LMS to the original RGB. This preserves a
+zero channel at unity and a small nonzero response under a weak trim.
 
 This normalizes the trim against the neutral response on the same display.
 It preserves unity at zero trim, limits increases near a saturated primary
