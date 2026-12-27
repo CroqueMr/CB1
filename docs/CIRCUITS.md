@@ -1,6 +1,6 @@
 # Engine and circuits
 
-**CB1 2.5** is the engine for [LibreELEC × CB1 R2.3.1](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.1).
+**CB1 2.6** is the engine for [LibreELEC × CB1 R2.3.2](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.2).
 Use the source format and the active circuit in Player Info to find its identifier.
 Kodi displays the same legacy circuit name for Dolby Vision modes 4 and 6.
 
@@ -10,8 +10,8 @@ Kodi displays the same legacy circuit name for Dolby Vision modes 4 and 6.
 | Dolby Vision | Dolby Vision Master Reference (YCbCr) | `CB1-DVDVMR.1.2` |
 | Dolby Vision | Dolby Vision Master Reference (IPT-PQc2) | `CB1-DVDVMRI.1.3` |
 | Dolby Vision | HDR10 Rendering | `CB1-DVHDR10B.1.1` |
-| Dolby Vision | HDR10 LLDV Reference | `CB1-DVHDR10X.1.7` |
-| Dolby Vision | Dolby Vision LLDV Reference | `CB1-DVLLDV.1.7` |
+| Dolby Vision | HDR10 LLDV Reference | `CB1-DVHDR10X.1.8` |
+| Dolby Vision | Dolby Vision LLDV Reference | `CB1-DVLLDV.1.8` |
 | Dolby Vision | HDR10+ Conversion | `CB1-DVHDR10P.1.1` |
 | Dolby Vision | SDR Conversion | `CB1-DVSDR.1.0` |
 | Dolby Vision | Dolby Vision Adaptive HDR Mapping (Legacy), mode 4 | `CB1-DVDVA.1.0` |

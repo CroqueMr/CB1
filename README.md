@@ -1,14 +1,20 @@
 ![CB1 Engine — Dolby Vision Master Reference, HDR10+, LLDV and HDR to Dolby Vision](docs/images/cb1-engine-banner.svg)
 
-# CB1 v2.5
+# CB1 v2.6
 
 CB1 reconstructs Dolby Vision pictures, converts between SDR and HDR formats
 and prepares output metadata. The player links `dvbridge_core`, a C11 static
 library, directly into its render path.
 
-**CB1 2.5** is the engine for [LibreELEC × CB1 R2.3.1](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.1).
-The previous [R2.3.0](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.0) ships CB1 2.4 from [commit `ae84f13`](https://github.com/CroqueMr/CB1/tree/ae84f1361b85356af8ea18fb46f244723da0f602).
+**CB1 2.6** is the engine for [LibreELEC × CB1 R2.3.2](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.2).
+The previous [R2.3.1](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.1) ships CB1 2.5 from [commit `3767ed4`](https://github.com/CroqueMr/CB1/tree/3767ed44a3d330e6fdafdf7370ae186d1f2372a8).
 Player Info shows the engine version and a separate [version for the active circuit](docs/CIRCUITS.md).
+
+## What's new in R2.3.2
+
+- **Dolby Vision LLDV Reference** and **HDR10 LLDV Reference** (1.8) improve
+  CMv4.0 trim precision, display target selection and highlight handling.
+- Profiles protect detected black bars independently of L5 signalling.
 
 ## What's new in R2.3.1
 
