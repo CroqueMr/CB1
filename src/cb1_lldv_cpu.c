@@ -10,15 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { W=3840, H=2160, LUT=1024*61, CHUNK=128, MAX_WORKERS=4 };
+enum { W=3840, H=2160, LUT=1024*60+1, CHUNK=128, MAX_WORKERS=4 };
 
 struct cb1_lldv_cpu {
     pthread_mutex_t lock;
     pthread_cond_t wake;
     pthread_t workers[MAX_WORKERS];
     struct cb1_lldv_cpu_frame frame;
-    // Each entry stores the 22-bit PQ value and a 10-bit delta to the next sample.
-    uint32_t words[LUT];
+    // Center PQ before the first float rounding. One extra value for x=1.
+    float table[LUT+1];
     float matrix[9];
     float peak_scale;
     unsigned threads, generation, running;
@@ -27,6 +27,13 @@ struct cb1_lldv_cpu {
 };
 
 #define CB1_AVX2 __attribute__((target("avx2,fma")))
+static inline int64_t pq_pair(const float *p)
+{
+    int64_t pair;
+    memcpy(&pair,p,sizeof(pair));
+    return pair;
+}
+
 static inline CB1_AVX2 __m256 pq(const struct cb1_lldv_cpu *cpu, __m256 x)
 {
     // Index 10 mantissa bits per float exponent; interpolate over the other 13.
@@ -37,15 +44,16 @@ static inline CB1_AVX2 __m256 pq(const struct cb1_lldv_cpu *cpu, __m256 x)
     // Independent loads avoid the latency of a vector gather on this hot LUT.
     uint32_t lane[8];
     _mm256_storeu_si256((__m256i *)lane,idx);
-    const uint32_t *table=cpu->words;
-    __m256i entry=_mm256_setr_epi32(table[lane[0]],table[lane[1]],table[lane[2]],table[lane[3]],
-                                   table[lane[4]],table[lane[5]],table[lane[6]],table[lane[7]]);
-    __m256 l=_mm256_cvtepi32_ps(_mm256_and_si256(entry,_mm256_set1_epi32((1<<22)-1)));
-    __m256 delta=_mm256_cvtepi32_ps(_mm256_srli_epi32(entry,22));
+    const float *t=cpu->table;
+    // Load both endpoints together. Each shuffle works within a 128-bit lane.
+    __m256 a=_mm256_castsi256_ps(_mm256_setr_epi64x(pq_pair(t+lane[0]),pq_pair(t+lane[1]),
+                                                   pq_pair(t+lane[4]),pq_pair(t+lane[5])));
+    __m256 b=_mm256_castsi256_ps(_mm256_setr_epi64x(pq_pair(t+lane[2]),pq_pair(t+lane[3]),
+                                                   pq_pair(t+lane[6]),pq_pair(t+lane[7])));
+    __m256 lo=_mm256_shuffle_ps(a,b,0x88),hi=_mm256_shuffle_ps(a,b,0xdd);
     __m256 f=_mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_and_si256(u,_mm256_set1_epi32(8191))),_mm256_set1_ps(1.0f/8192));
-    __m256 v=_mm256_mul_ps(_mm256_fmadd_ps(f,delta,l),_mm256_set1_ps(1.0f/4194304));
-    return _mm256_blendv_ps(v,_mm256_set1_ps(7.309559e-7f),
-        _mm256_cmp_ps(x,_mm256_setzero_ps(),_CMP_EQ_OQ));
+    return _mm256_blendv_ps(_mm256_fmadd_ps(f,_mm256_sub_ps(hi,lo),lo),
+        _mm256_set1_ps(7.309559e-7f-.5f),_mm256_cmp_ps(x,_mm256_setzero_ps(),_CMP_EQ_OQ));
 }
 static inline CB1_AVX2 __m256 range(__m256 x,float low,float high)
 {
@@ -57,10 +65,11 @@ static inline CB1_AVX2 __m256 weighted(const float *p)
     __m256 value=_mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(a,_mm256_add_ps(b,b)),c),_mm256_set1_ps(.25f));
     return _mm256_permutevar8x32_ps(value,_mm256_setr_epi32(0,0,2,2,4,4,6,6));
 }
-static inline CB1_AVX2 __m256 luminance(__m256 r,__m256 g,__m256 b)
+static inline CB1_AVX2 __m256i quantize(__m256 x, __m256 scale, __m128i pad, int center)
 {
-    return _mm256_fmadd_ps(r,_mm256_set1_ps(.2627f),
-           _mm256_fmadd_ps(g,_mm256_set1_ps(.6780f),_mm256_mul_ps(b,_mm256_set1_ps(.0593f))));
+    // A float range offset can turn a value just below a tie into a tie.
+    __m256 v=_mm256_floor_ps(_mm256_fmadd_ps(x,scale,_mm256_set1_ps(.5f)));
+    return _mm256_add_epi32(_mm256_sll_epi32(_mm256_cvttps_epi32(v),pad),_mm256_set1_epi32(center));
 }
 static inline CB1_AVX2 __m256 matrix_row(const float *m, __m256 r, __m256 g, __m256 b)
 {
@@ -73,9 +82,9 @@ static CB1_AVX2 void pack_rows(struct cb1_lldv_cpu *cpu)
     const struct cb1_lldv_cpu_frame *frame=&cpu->frame;
     unsigned padding=12-frame->bits;
     const __m128i pad=_mm_cvtsi32_si128(padding);
-    const __m256 scale=_mm256_set1_ps(1.0f/(1u<<padding));
-    const __m256 half=_mm256_set1_ps(.5f);
-    float rline[CHUNK+2],gline[CHUNK+2],bline[CHUNK+2];
+    const __m256 yscale=_mm256_set1_ps(3504.0f/(1u<<padding));
+    const __m256 cscale=_mm256_set1_ps(3584.0f/(1u<<padding));
+    float dr[CHUNK+2],db[CHUNK+2],luma[CHUNK];
     // Share row groups so a decoder or GUI wakeup cannot strand one core's rows.
     enum { ROW_BATCH=16 };
     for(unsigned begin=atomic_fetch_add_explicit(&cpu->next_row,ROW_BATCH,memory_order_relaxed);
@@ -114,21 +123,23 @@ static CB1_AVX2 void pack_rows(struct cb1_lldv_cpu *cpu)
                 const int grey=_mm256_movemask_ps(_mm256_and_ps(_mm256_cmp_ps(r,g,_CMP_EQ_OQ),_mm256_cmp_ps(r,b,_CMP_EQ_OQ)));
                 r=pq(cpu,r);
                 if(grey==255){g=r;b=r;}else{g=pq(cpu,g);b=pq(cpu,b);}
-                _mm256_storeu_ps(rline+1+k,r);_mm256_storeu_ps(gline+1+k,g);_mm256_storeu_ps(bline+1+k,b);
+                // Relative to green, a neutral has exactly zero chroma and Y'=G'.
+                r=_mm256_sub_ps(r,g);
+                b=_mm256_sub_ps(b,g);
+                _mm256_storeu_ps(dr+1+k,r);
+                _mm256_storeu_ps(db+1+k,b);
+                _mm256_storeu_ps(luma+k,_mm256_fmadd_ps(r,_mm256_set1_ps(.2627f),
+                    _mm256_fmadd_ps(b,_mm256_set1_ps(.0593f),g)));
             }
-            if(!x){rline[0]=rline[1];gline[0]=gline[1];bline[0]=bline[1];}
+            if(!x){dr[0]=dr[1];db[0]=db[1];}
             // Each chroma pair is cosited at its even pixel; the rightmost halo is unused.
-            rline[CHUNK+1]=rline[CHUNK];gline[CHUNK+1]=gline[CHUNK];bline[CHUNK+1]=bline[CHUNK];
+            dr[CHUNK+1]=dr[CHUNK];db[CHUNK+1]=db[CHUNK];
             for(int k=0;k<CHUNK;k+=8){
-                __m256 r=_mm256_loadu_ps(rline+1+k),g=_mm256_loadu_ps(gline+1+k),b=_mm256_loadu_ps(bline+1+k);
-                __m256 yv=_mm256_fmadd_ps(range(luminance(r,g,b),0,1),_mm256_set1_ps(3504),_mm256_set1_ps(256));
-                __m256 rw=weighted(rline+1+k),gw=weighted(gline+1+k),bw=weighted(bline+1+k);
-                __m256 lw=luminance(rw,gw,bw);
-                __m256 cb=_mm256_mul_ps(_mm256_sub_ps(bw,lw),_mm256_set1_ps(1.0f/1.8814f));
-                __m256 cr=_mm256_mul_ps(_mm256_sub_ps(rw,lw),_mm256_set1_ps(1.0f/1.4746f));
-                __m256 cv=_mm256_fmadd_ps(range(_mm256_blend_ps(cb,cr,0xaa),-.5,.5),_mm256_set1_ps(3584),_mm256_set1_ps(2048));
-                __m256i Y=_mm256_sll_epi32(_mm256_cvttps_epi32(_mm256_fmadd_ps(yv,scale,half)),pad);
-                __m256i C=_mm256_sll_epi32(_mm256_cvttps_epi32(_mm256_fmadd_ps(cv,scale,half)),pad);
+                __m256 rw=weighted(dr+1+k),bw=weighted(db+1+k);
+                __m256 cb=_mm256_fmadd_ps(rw,_mm256_set1_ps(-.2627/1.8814),_mm256_mul_ps(bw,_mm256_set1_ps(.5f)));
+                __m256 cr=_mm256_fmadd_ps(bw,_mm256_set1_ps(-.0593/1.4746),_mm256_mul_ps(rw,_mm256_set1_ps(.5f)));
+                __m256i Y=quantize(range(_mm256_loadu_ps(luma+k),-.5,.5),yscale,pad,256+3504/2);
+                __m256i C=quantize(range(_mm256_blend_ps(cb,cr,0xaa),-.5,.5),cscale,pad,2048);
                 // Assemble the selected byte order once, including both low nibbles.
                 const __m256i nibble=_mm256_set1_epi32(15);
                 const __m256i low=_mm256_or_si256(
@@ -141,7 +152,7 @@ static CB1_AVX2 void pack_rows(struct cb1_lldv_cpu *cpu)
                 const __m256i alpha_y=_mm256_or_si256(high_y,_mm256_set1_epi32(0xff000000));
                 _mm256_stream_si256((void*)(out+x+k),_mm256_or_si256(red_blue,alpha_y));
             }
-            rline[0]=rline[CHUNK];gline[0]=gline[CHUNK];bline[0]=bline[CHUNK];
+            dr[0]=dr[CHUNK];db[0]=db[CHUNK];
         }
     }
     _mm_sfence();
@@ -168,19 +179,13 @@ static void *worker(void *opaque)
 
 static bool make_pq_table(struct cb1_lldv_cpu *cpu)
 {
-    uint32_t last=0;
     for(unsigned i=0;i<=LUT;i++){
         uint32_t u=(67u<<23)+(i<<13);
         float f;
         memcpy(&f,&u,sizeof(f));
         double v=pow(fmin(1,f),.1593017578125);
-        unsigned value=fmin((1u<<22)-1,lround(pow((.8359375+18.8515625*v)/
-            (1+18.6875*v),78.84375)*(1u<<22)));
-        if(i){
-            if(value<last || value-last>=1024)return false;
-            cpu->words[i-1]=last|((value-last)<<22);
-        }
-        last=value;
+        cpu->table[i]=pow((.8359375+18.8515625*v)/(1+18.6875*v),78.84375)-.5;
+        if(i && cpu->table[i]<cpu->table[i-1])return false;
     }
     return true;
 }

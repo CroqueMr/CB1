@@ -98,14 +98,14 @@
 "    return n;\n" \
 "}\n" \
 "L8 l8decode(L8 q, L8 I, L8 gain, L8 t, L8 n, L8 rgb) {\n" \
-"    bool sg = gain.h.x!=1. || gain.l.x!=0.;\n" \
+"    if (t.h.x==0. && gain.h.x==1. && gain.l.x==0.) return rgb;\n" \
 "    L8 k = l8mul(gain,l8add(l8s(1.),l8scale(t,3.)));\n" \
 "    L8 d = l8sub(k,l8s(1.));\n" \
 "    L8 change = l8add(l8mul(d,l8sub(q,I)),l8mul(l8scale(t,4.),I));\n" \
 "    // IPT inverse times forward minus identity, including the authored rounding.\n" \
 "    vec3 err = mat3(-4.849e-7,2.0352e-6,1.033e-7,-6.7e-9,-2.4116e-6,1.135e-7,4.916e-7,3.764e-7,-2.168e-7)*q.h;\n" \
-"    L8 v = l8linear(l8add(q,l8add(change,l8v(err*(sg?k.h:d.h)))));\n" \
-"    return sg ? l8matrix(cm4_lms_rgb,v) : l8add(rgb,l8matrix(cm4_lms_rgb,l8sub(v,n)));\n" \
+"    L8 v = l8linear(l8add(q,l8add(change,l8v(err*d.h))));\n" \
+"    return l8add(rgb,l8matrix(cm4_lms_rgb,l8sub(v,n)));\n" \
 "}\n" \
 "L8 l8top(L8 v) {\n" \
 "    int i = v.h.r>v.h.g ? 0 : 1;\n" \
@@ -134,7 +134,7 @@
 "    #else\n" \
 "    L8 gain = L8(vec3(cm4_tail.y),vec3(cm4_tail.z));\n" \
 "    L8 r = l8mul(S,L8(vec3(cm4_envelope.x),vec3(cm4_envelope.y)));\n" \
-"    L8 w = r.h.x>=1. ? l8s(1.) : l8mul(l8mul(r,r),r);\n" \
+"    L8 w = (r.h.x>1. || (r.h.x==1. && r.l.x>=0.)) ? l8s(1.) : l8mul(l8mul(r,r),r);\n" \
 "    L8 cap = L8(vec3(cm4_envelope.z),vec3(cm4_envelope.w));\n" \
 "    L8 unit = l8s(1.), rest = l8sub(unit,w);\n" \
 "    L8 end = l8sub(gain,cap).h.x>0. ? cap : gain;\n" \

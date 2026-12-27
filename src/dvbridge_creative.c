@@ -679,15 +679,13 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
 static void player_led_delta(const struct dvbridge_cm4_coefficients *c,
                              const double ipt[3],double t,double sg,double rgb[3])
 {
-    const double gain=sg*(1+3*t);
-    if(sg!=1){
-        cm4_from_ipt(c,(double[]){ipt[0]*(1+4*t),gain*ipt[1],gain*ipt[2]},rgb);
-    }else if(t!=0){
+    if(t!=0 || sg!=1){
+        const double change=(sg-1)+sg*3*t;
         /* Add only the change in LMS. A rounded inverse at zero weight
          * would introduce a visible code step on a dark channel at the peak. */
         double lms[3],delta[3];
         matrix_rgb(c->rgb_to_lms,rgb,lms);
-        matrix_rgb(cm4_ipt_inverse,(double[]){4*t*ipt[0],3*t*ipt[1],3*t*ipt[2]},delta);
+        matrix_rgb(cm4_ipt_inverse,(double[]){4*t*ipt[0],change*ipt[1],change*ipt[2]},delta);
         for(int i=0;i<3;i++)
             delta[i]=cm4_eotf(pq(fmax(0,lms[i]))/4095+delta[i])-lms[i];
         matrix_rgb(c->lms_to_rgb,delta,delta);

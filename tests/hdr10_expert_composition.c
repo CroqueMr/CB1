@@ -150,7 +150,7 @@ static void check_neutral_ramp(pl_gpu gpu, const struct pl_frame *base,
  * phase. Check the packed output against the RPU, with a single rounding. */
 static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
                                AVDOVIMetadata *m, size_t bytes, pl_tex linear,
-                               struct dvbridge_policy ll)
+                               struct dvbridge_policy ll, bool compressed)
 {
     av_dovi_get_header(m)->coef_log2_denom=23;
     AVDOVIDataMapping *map=av_dovi_get_mapping(m);
@@ -158,8 +158,9 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
         map->curves[c].poly_coef[0][1]=1<<23;
         map->nlq[c]=(AVDOVINLQParams){.vdr_in_max=1<<20,.nlq_offset=512,.linear_deadzone_slope=2048};
     }
-    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,1229}};
-    *av_dovi_get_ext(m,1)=l3_offsets(2048,1007,1434);
+    *av_dovi_get_ext(m,0)=compressed ? (AVDOVIDmData){.level=1,.l1={12,3849,2290}} :
+                                      (AVDOVIDmData){.level=1,.l1={0,2081,1229}};
+    *av_dovi_get_ext(m,1)=compressed ? l3_offsets(2219,2048,2048) : l3_offsets(2048,1007,1434);
     m->num_ext_blocks=2;
     struct pl_frame bl=*base,el=*base;
     uint16_t y[64],residual[64];
@@ -187,7 +188,7 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
     /* Include display limits on either side of a transport half-step. */
     const struct { double peak, black; } targets[]={
         {50,0}, {300,0}, {440,0}, {600,0}, {700,0}, {932,0}, {1000,0},
-        {2145,0}, {2600,0}, {2622,0}, {1000,.1437}, {1000,.1493},
+        {1795,0}, {1894,0}, {2145,0}, {2600,0}, {2622,0}, {1000,.1437}, {1000,.1493},
         {1000,.2512}, {1000,.283},
     };
     struct dvbridge_identity id={9,0,1};
@@ -229,7 +230,11 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
                 const int code=4*((x==7?940:base_code[zone])-64)+x;
                 const double signal=code*(9574.0/8192)/4096;
                 const int value=lround(fmax(pq(targets[t].black),signal)*3504/step);
-                assert(16*row[4*x+1]+(row[4*x+2]&15)==256+step*(value<cap?value:cap));
+                const int packed=16*row[4*x+1]+(row[4*x+2]&15);
+                /* Only the endpoints are invariant under compression. */
+                if (!compressed || code==0 || x==7)
+                    assert(packed==256+step*(value<cap?value:cap));
+                assert(packed>=256 && packed<=256+step*cap);
                 assert(16*row[4*x]+(row[4*x+2]>>4)==2048);
             }
         }
@@ -296,7 +301,8 @@ static void limited_dolby_gray(pl_gpu gpu)
     }
     check_neutral_ramp(gpu,&frame,paired,bytes,policy);
     check_neutral_ramp(gpu,&frame,paired,bytes,ll);
-    check_fel_rounding(gpu,&frame,paired,bytes,output,ll);
+    check_fel_rounding(gpu,&frame,paired,bytes,output,ll,false);
+    check_fel_rounding(gpu,&frame,paired,bytes,output,ll,true);
     av_free(paired);
     *c = original;
     for(unsigned variant=0;variant<4;variant++){
