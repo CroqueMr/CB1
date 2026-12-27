@@ -486,9 +486,37 @@ static void player_led_l10_edid_cell(void)
             assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
             assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
             m->num_ext_blocks=9;
+            /* An alias for the same HDR grade is not an ambiguous neighbour. */
+            xy[0]=red-1;
+            *av_dovi_get_ext(m,8-order)=l10_xy(71,peak,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+            *av_dovi_get_ext(m,6-order)=player_led_colour_anchor(71,2048,2432);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4 && !plan.creative.l2_coverage.applied);
+            assert(plan.creative.cm4_lower.target.display_index==70 &&
+                   plan.creative.cm4_upper.target.display_index==70);
+            assert((c.saturation_gain-1)*4096==384 && plan.tone.input_avg==1628.f/4095);
+
+            AVDOVIDmData *alias=av_dovi_get_ext(m,6-order);
+            alias->l8.saturation_vector_field[0]=alias->dvbridge_original_bytes[13]=255;
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.cm4_lower.target.display_index==70 && (c.saturation_gain-1)*4096==384);
+            *alias=player_led_colour_anchor(71,2048,2432);
+
+            AVDOVIDmData *other=av_dovi_get_ext(m,8-order);
+            other->l10.target_min_pq=other->dvbridge_original_bytes[3]=1;
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+            *other=l10_xy(71,peak+1,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
             /* Distinct conflicting grades in the same EDID cell cannot elect one another. */
             xy[0]=red-2;
-            *av_dovi_get_ext(m,8-order)=l10_xy(71,peak,xy);
+            *other=l10_xy(71,peak,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+            *av_dovi_get_ext(m,6-order)=player_led_colour_anchor(71,2048,1920);
             assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
             assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
         }
