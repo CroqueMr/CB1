@@ -160,6 +160,20 @@ static bool cm4_same_gamut(const struct pl_raw_primaries *a,const struct pl_raw_
     return true;
 }
 
+/* VSVDB v1/v2 report RGB on a 1/256 grid. Require the white point at
+ * full metadata precision. */
+static bool cm4_matches_edid_cell(const struct pl_raw_primaries *target,
+                                  const struct pl_raw_primaries *reported)
+{
+    const struct pl_cie_xy rgb[]={target->red,target->green,target->blue};
+    const struct pl_cie_xy edid[]={reported->red,reported->green,reported->blue};
+    for(unsigned i=0;i<3;i++)
+        if(lround(rgb[i].x*256)!=edid[i].x*256 || lround(rgb[i].y*256)!=edid[i].y*256)
+            return false;
+    return lround(target->white.x*32767)==lround(reported->white.x*32767) &&
+           lround(target->white.y*32767)==lround(reported->white.y*32767);
+}
+
 static bool cm4_same_target(const struct dvbridge_cm4_target *a,const struct dvbridge_cm4_target *b)
 {
     return a->max_pq==b->max_pq && a->min_pq==b->min_pq &&
@@ -236,7 +250,8 @@ static bool cm4_prefer_tied_point(const struct colour_point *a,const struct colo
 
 static void cm4_project_colour(struct dvbridge_creative_plan *p,
     const struct pl_raw_primaries *display,const struct dvbridge_cm4_anchor *anchors,
-    const unsigned *ranks,unsigned count,const struct dvbridge_cm4_anchor *reference)
+    const unsigned *ranks,unsigned count,const struct dvbridge_cm4_anchor *reference,
+    const struct dvbridge_cm4_anchor *edid_match)
 {
     const double x=cm4_colour_position(display,p->policy.tv.peak_nits,NULL,NULL);
     if(!isfinite(x))return;
@@ -269,7 +284,8 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
             if(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)
                 for(int k=0;k<2;k++)v.word[k]=(int)a->controls.primary[3+k]-2048;
             /* Preserve a declared grade even if the display peak was rounded. */
-            if(t->max_pq==p->cm4_output.max_pq && cm4_same_gamut(display,&t->primaries))
+            if(t->max_pq==p->cm4_output.max_pq &&
+               (a==edid_match || cm4_same_gamut(display,&t->primaries)))
                 v.x=x;
         }
         if(!isfinite(v.x))return;
@@ -290,6 +306,9 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     unsigned ranks[AV_DOVI_MAX_EXT_BLOCKS], count=0;
     bool lower_ambiguous=false,upper_ambiguous=false,rejected_gamut=false;
     struct dvbridge_cm4_anchor reference={0};
+    struct dvbridge_cm4_anchor neighbor={0};
+    const struct dvbridge_cm4_anchor *edid_match=NULL;
+    bool ambiguous_neighbor=false;
     static const enum pl_color_primaries output_prim[]={
         [DVBRIDGE_GAMUT_BT709]=PL_COLOR_PRIM_BT_709,
         [DVBRIDGE_GAMUT_P3_D65]=PL_COLOR_PRIM_DISPLAY_P3,
@@ -346,7 +365,10 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
                 if(!cm4_controls(other,&controls))return false;
                 conflict|=!cm4_same_controls(&a.controls,&controls);
             }
-            if(conflict)continue;
+            if(conflict){
+                ambiguous_neighbor=true;
+                continue;
+            }
         }
         bool resolved=!(player_led && invalid10[id]) && cm4_preset(id,&a.target);
         if(!resolved && !invalid10[id])for(int j=0;j<m->num_ext_blocks;j++){
@@ -401,7 +423,15 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             if(cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)))gamut=2;
             else if(cm4_same_gamut(&a.target.primaries,pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)))gamut=1;
         }
-        if(!gamut)continue;
+        if(!gamut){
+            if(player_led && has_reported && p->policy.lldv_edid_version<=2 &&
+               a.target.origin==DVBRIDGE_CM4_CUSTOM &&
+               cm4_matches_edid_cell(&a.target.primaries,&reported)){
+                ambiguous_neighbor|=neighbor.present;
+                neighbor=a;
+            }
+            continue;
+        }
         if(player_led){
             eligible[count]=a;
             ranks[count++]=gamut;
@@ -426,6 +456,13 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         }
     }
     if(player_led){
+        /* A quantized match can only rescue an otherwise unresolved grade.
+         * It must never enter the colour axis alongside an eligible target. */
+        if(!count && neighbor.present && !ambiguous_neighbor && !unknown){
+            eligible[count]=neighbor;
+            edid_match=&eligible[count];
+            ranks[count++]=1;
+        }
         for(unsigned i=0;i<count;i++){
             const struct dvbridge_cm4_anchor *a=&eligible[i];
             bool ambiguous=false,has_preset=false;
@@ -490,7 +527,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     }
     /* A sole home trim also has a colour axis against the neutral master. */
     if(player_led && !player_led_bt709 && p->cm4_targets==DVBRIDGE_CM4_TARGETS_RESOLVED)
-        cm4_project_colour(p,has_reported?&reported:&display,eligible,ranks,count,&reference);
+        cm4_project_colour(p,has_reported?&reported:&display,eligible,ranks,count,&reference,edid_match);
     return true;
 }
 
