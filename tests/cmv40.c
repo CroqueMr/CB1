@@ -122,7 +122,7 @@ static void player_led_preserves_source_gamut(void)
             av_dovi_get_ext(m,0)->l1.max_pq=i==1 ? 3161 : 3160;
             assert(cb1_player_led_prepare(&plan,&cm4,&policy,m,bytes,false));
             uint64_t hash=plan.creative.source_hash;
-            assert(player_led_options(&plan,&cm4,&renderer,&policy,m,bytes,false));
+            assert(player_led_options(&plan,&cm4,&renderer,&policy,m,bytes,false,NULL));
             assert(plan.creative.cmv40_status==CB1_CMV40_APPEND);
             assert(plan.creative.source_hash==hash);
             assert(!plan.creative.mastering_primaries_present);

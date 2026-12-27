@@ -205,7 +205,7 @@ static double cm4_eotf(double q);
 
 /* Opponent coordinates of the red primary relative to peak white.
  * Keep the cone cross-talk of the reconstruction, but use Ct/Cp for L8. */
-static double cm4_colour_position(const struct pl_raw_primaries *prim,double peak,double *radius)
+static double cm4_colour_position(const struct pl_raw_primaries *prim,double peak,double *radius,double *intensity)
 {
     if(!pl_primaries_valid(prim) || !(peak>0 && peak<=10000))return NAN;
     pl_matrix3x3 matrix=pl_ipt_rgb2lms(prim);
@@ -217,6 +217,7 @@ static double cm4_colour_position(const struct pl_raw_primaries *prim,double pea
         q[i]=pq(peak*fmax(0,red))/4095;
     }
     const double a=q[0]-q[1],b=q[2]-q[1];
+    if(intensity)*intensity=.4*q[0]+.4*q[1]+.2*q[2];
     if(radius)*radius=hypot(6610*a+7003*b,35866*a-1086*b)/8192;
     return fabs(pq(peak)/4095-(q[0]+q[1])/2)+
         (fabs(6610*a+7003*b)+fabs(35866*a-1086*b))/8192;
@@ -230,7 +231,7 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
     const struct pl_raw_primaries *display,const struct dvbridge_cm4_anchor *anchors,
     unsigned count,const struct dvbridge_cm4_anchor *reference)
 {
-    const double x=cm4_colour_position(display,p->policy.tv.peak_nits,NULL);
+    const double x=cm4_colour_position(display,p->policy.tv.peak_nits,NULL,NULL);
     if(!isfinite(x))return;
     /* Missing L9 uses the home P3 reference only for the neutral point.
      * It must not change the decoded BT.2020 container or tone curve. */
@@ -244,14 +245,14 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
             /* A nominal peak and its quantized PQ code name the same grade. */
             if(master_grade)break;
             v.x=p->cm4_output.max_pq==p->master_pq && cm4_same_gamut(display,master)?
-                x:cm4_colour_position(master,cm4_eotf(p->master_pq/4095),NULL);
+                x:cm4_colour_position(master,cm4_eotf(p->master_pq/4095),NULL,NULL);
         }else{
             const struct dvbridge_cm4_anchor *a=i<count?&anchors[i]:reference;
             if(!a->present)continue;
             const struct dvbridge_cm4_target *t=&a->target;
             if(t->max_pq==p->master_pq && cm4_same_gamut(master,&t->primaries))master_grade=true;
             double nits=t->preset_nits?t->preset_nits:cm4_eotf(t->max_pq/4095.);
-            v.x=cm4_colour_position(&t->primaries,nits,NULL);
+            v.x=cm4_colour_position(&t->primaries,nits,NULL,NULL);
             if(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)
                 for(int k=0;k<2;k++)v.word[k]=(int)a->controls.primary[3+k]-2048;
             /* Preserve a declared grade even if the display peak was rounded. */
@@ -538,6 +539,50 @@ static double cm4_colour_trim(const struct dvbridge_cm4_anchor *a,
     return (lo+(hi-lo)*w-2048)/4096;
 }
 
+/* Evaluate 1 - (1 - I)^3 without cancellation near black. */
+static double cm4_volume(double i)
+{
+    return i*(3+i*(i-3));
+}
+
+bool cb1_player_led_scene_saturation(struct cb1_hdr10_expert_plan *plan,
+    struct dvbridge_cm4_coefficients *c)
+{
+    struct dvbridge_creative_plan *p=&plan->creative;
+    const unsigned peak=plan->scene.max_pq;
+    const struct pl_raw_primaries *master=p->mastering_primaries_present?
+        &p->mastering_primaries:pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3);
+    /* A black scene has no chromatic volume. Keep the requested gain finite. */
+    double radius=c->saturation_radius,limit=fmax(1,c->saturation_gain);
+    if(peak){
+        const bool same_peak=lround(pq(c->peak_nits))==peak;
+        const double nits=same_peak?c->peak_nits:cm4_eotf(peak/4095.);
+        double i=0;
+        cm4_colour_position(master,nits,&radius,&i);
+        if(!(radius>0 && i>0))return false;
+        struct pl_color_map_args args={.cb1_tone_map=&plan->tone,.cb1_cm4=plan->scene};
+        memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
+        /* A shared PQ code cannot provide extra headroom through rounding
+         * alone (e.g. code 3079 decodes to 1000.6 nits on a 1000-nit target). */
+        const bool identity=(same_peak || plan->tone.function==&pl_tone_map_clip) &&
+            i>=plan->tone.output_min && i<=plan->tone.output_max && !plan->tone.cb1_l3_mid &&
+            !plan->shadow_offset && !plan->mid_contrast_bias &&
+            !plan->tone_shape[0] && !plan->tone_shape[1] && !plan->tone_shape[2];
+        const double j=identity?i:
+            pl_cb1_cm4_tone_sample(&args,plan->shadow_offset,plan->mid_contrast_bias,i);
+        if(!isfinite(j) || j<0)return false;
+        /* The peak changes the source radius, never the display or the anchors. */
+        double target=0;
+        cm4_colour_position(&plan->target.hdr.prim,c->peak_nits,&target,NULL);
+        if(!(target>0))return false;
+        if(j>0)limit=target/radius*cm4_volume(i)/cm4_volume(j);
+    }
+    if(!isfinite(limit) || limit<=0)return false;
+    c->saturation_radius=p->cm4_scene_radius=radius;
+    c->saturation_limit=p->cm4_scene_limit=limit;
+    return true;
+}
+
 bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
     const struct dvbridge_creative_plan *p)
 {
@@ -594,14 +639,17 @@ bool dvbridge_creative_cm4_coefficients(struct dvbridge_cm4_coefficients *out,
         display=cb1_display_primaries(&p->policy);
         if(!pl_primaries_valid(&display))return false;
         prim=&display;
-        if(c.saturation_gain!=1){
+        if(c.saturation_gain!=1 && p->cm4_scene_radius>0){
+            c.saturation_radius=p->cm4_scene_radius;
+            c.saturation_limit=p->cm4_scene_limit;
+        }else if(c.saturation_gain!=1){
             const struct pl_raw_primaries *master=p->mastering_primaries_present?
                 &p->mastering_primaries:pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3);
             const double nits=lround(pq(c.peak_nits))==p->master_pq?
                 c.peak_nits:cm4_eotf(p->master_pq/4095);
             double target=0;
-            cm4_colour_position(master,nits,&c.saturation_radius);
-            cm4_colour_position(prim,c.peak_nits,&target);
+            cm4_colour_position(master,nits,&c.saturation_radius,NULL);
+            cm4_colour_position(prim,c.peak_nits,&target,NULL);
             if(!(c.saturation_radius>0 && target>0))return false;
             c.saturation_limit=target/c.saturation_radius;
         }

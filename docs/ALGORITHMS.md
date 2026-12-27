@@ -274,11 +274,21 @@ pixel before tone mapping, using the source container primaries. Apply the
 result in display IPT after tone mapping. Use `t = u * S`, scale I by `1 + 4t` and
 the two opponent components by `g(S) * (1 + 3t)`.
 
-Measure the red primary radii of the master and display at their respective
-peaks in the same Ct/Cp coordinates. As in the target projection, use P3-D65
-for an unspecified mastering gamut and match nominal peaks at the same PQ
-code. Set `R = master radius`, `L = display radius / R` and
-`w = min(S / R, 1)^3`. With `G = 1 + v`, the relative gain is
+Keep the authored master for anchor selection. For the native player-led
+curve, measure the red primary radius `R` in the mastering gamut (P3-D65 if
+unspecified) at the effective scene peak after L1, L3 and L8 Clip. Missing
+or unusable analysis falls back to the source peak. Measure the display
+radius `D` at its target peak. Both radii use the same Ct/Cp coordinates.
+
+Project that scene red onto the tone mapper's intensity axis,
+`I = 0.4 L' + 0.4 M' + 0.2 S'`, and sample its native PQ LUT at `I` to get
+`J`. This includes the native shadow, slope, offset, power and midpoint
+controls before user corrections. With `F(x) = 1 - (1 - x)^3`, the ceiling
+is `L = (D / R) * F(I) / F(J)`. Unshaped matching PQ peaks keep unity
+compensation. A black scene or a zero mapped intensity leaves the gain
+uncapped. If Studio replaces the base curve, keep the master radius and
+`L = D / R` so bypassed native adjustments cannot influence the result.
+For `w = min(S / R, 1)^3` and `G = 1 + v`, the relative gain is
 `g(S) = mix(G, min(G, L), w) / mix(1, min(1, L), w)`.
 
 This normalizes the trim against the neutral response on the same display.
