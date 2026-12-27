@@ -315,13 +315,13 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
     av_dovi_get_color(m)->source_max_pq=3696;
     struct dvbridge_identity id={123,0,p.revision};
     enum { CHROMA, L2_WHITE, REJECT, RECOVER, STEEP_BLACK, STEEP_WHITE, FLAT_BLACK,
-           LCD_KNEE, OLED_KNEE, PLATEAU };
-    for(int test=CHROMA;test<=PLATEAU;test++){
+           LCD_KNEE, OLED_KNEE, PLATEAU, LIFT, OFFSET, LIMITED };
+    for(int test=CHROMA;test<=LIMITED;test++){
         /* A 4:2:0 average of Cb 512 and 820 drives B' above 1 on the
          * bright sample. Both original 4:4:4 colours fit below 1000 nits. */
         const unsigned edge[]={721,150,721,150,150,721,150,721};
         const unsigned ramp[]={64,99,171,256,380,512,786,940};
-        const unsigned last=test==LCD_KNEE?258:test==OLED_KNEE?136:71;
+        const unsigned last=test==LCD_KNEE?258:test==OLED_KNEE?136:test==LIMITED?940:71;
         const unsigned shadow[]={64,65,66,67,68,69,last-1,last};
         const bool segment=test>=LCD_KNEE;
         struct pl_frame src=ramp_frame(gpu,8,8,test==CHROMA?666:512,512,
@@ -348,6 +348,23 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
             curve.points[1]=test==STEEP_BLACK?(struct dvbridge_curve_point){.004,1.5}:
                 (struct dvbridge_curve_point){9800,1700};
             curve.points[2].output_nits=p.tv.peak_nits;
+        }else if(test==LIFT || test==OFFSET){
+            curve.num_points=0;
+            curve.processing.quick=(struct pl_cb1_quick_tone){
+                .white_nits=203,.peak_nits=1000,.domain_nits=1000,.range_count=1};
+            if(test==OFFSET)
+                *av_dovi_get_ext(m,m->num_ext_blocks++)=(AVDOVIDmData){.level=5,.l5={.right_offset=2}};
+            curve.processing.quick.ranges[0]=test==LIFT?
+                (struct pl_cb1_tonal_range){.kind=PL_CB1_TONAL_SHADOW_LIFT,.left=2,.parameter=.1f}:
+                (struct pl_cb1_tonal_range){.kind=PL_CB1_TONAL_OFFSET,.gain_stops=.1f};
+        }else if(test==LIMITED){
+            curve.num_points=0;
+            curve.hdr_mapping=(struct pl_cb1_hdr_mapping){
+                .mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=500,.expansion_start=.1f,
+                .dynamic={.strength=1,.fallback_peak=4000,.adaptation_speed=1,.limit_highlights=true}};
+            curve.processing.mask=PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_EXPOSURE)|PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_GAMMA);
+            curve.processing.values[PL_CB1_TWEAK_EXPOSURE]=.25f;
+            curve.processing.values[PL_CB1_TWEAK_GAMMA]=.9f;
         }else if(segment){
             /* Sample immediately above a black plateau and across a flat
              * interior segment whose gain varies rapidly near zero. */
@@ -366,10 +383,18 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
             curve.points[2]=(struct dvbridge_curve_point){test==REJECT?4001:4052,855};
             curve.points[3]=(struct dvbridge_curve_point){10000,1000};
         }
+        if(test>=LIFT){
+            curve.gamut=p.tv.gamut;
+            curve.profile_id=curve.processing.profile_id=1;
+            curve.profile_revision=curve.processing.profile_revision=p.revision;
+            assert(dvbridge_curve_controls_validate(&curve));
+        }
         const struct dvbridge_curve_config *profile=test==CHROMA?NULL:&curve;
         for(int dv=0;dv<=1;dv++)
         for(int bits=10;bits<=12;bits+=2){
             p.mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+            struct dvbridge_identity studio={123,1+id.picture,p.revision};
+            if(test==OFFSET)dvbridge_renderer_begin_studio_peak(r,&studio);
             if(dv){
                 enum cb1_master_status status=dvbridge_render_player_led_curve(
                     r,&p,&src,m,bytes,1,NAN,output,NULL,profile);
@@ -388,6 +413,13 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
             }
             uint8_t row[32];
             read_pack(gpu,carrier,row);
+            if(test==OFFSET){
+                float measured;
+                glFinish();
+                assert(dvbridge_renderer_read_studio_output_peak(r,&studio,&measured));
+                assert(fabsf(measured-.1f)<.001f);
+                dvbridge_renderer_begin_studio_peak(r,NULL);
+            }
             const int step=1<<(12-bits);
             const double white=3504*wire_pq(1,test==L2_WHITE?800:p.tv.peak_nits)/step;
             const double black=3504*wire_pq(1,p.expert_black_nits)/step;
@@ -399,7 +431,13 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
                     if(edge[i]==721)assert(y==(bits==10?639*4:2558));
                 }else{
                     assert(c==2048);
-                    if(segment){
+                    if(test==LIFT || test==OFFSET){
+                        if(i<2)assert(y==256+step*lround(3504*wire_pq(1,.1)/step));
+                        if(test==OFFSET && i>=6)assert(y==256);
+                    }else if(test==LIMITED){
+                        /* Limit after exposure, before gamma on the 1,000 nit domain. */
+                        if(i==7)assert(y==256+step*lround(3504*wire_pq(pow(.5,1/.9),1000)/step));
+                    }else if(segment){
                         const double light=profile_segment_nits(&curve,shadow[i]);
                         assert(y==256+step*lround(3504*wire_pq(1,light)/step));
                     }else if(test==FLAT_BLACK || (test==STEEP_BLACK && i<2))
