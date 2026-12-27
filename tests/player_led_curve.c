@@ -289,15 +289,18 @@ static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
         struct pl_frame src=ramp_frame(gpu,8,8,512,512,ramp);
         src.repr.levels=PL_COLOR_LEVELS_LIMITED;
         policy.expert_black_nits=cases[j].nits;
-        for(int profile=0;profile<3;profile++){
+        for(int profile=0;profile<4;profile++){
             ++policy.revision;
-            meta->num_ext_blocks=profile==2?2:1;
+            *av_dovi_get_ext(meta,0)=(AVDOVIDmData){.level=1,
+                .l1={profile==3?600:0,profile==3?3696:3079,1500}};
+            meta->num_ext_blocks=profile>=2?2:1;
+            if(profile==3)*av_dovi_get_ext(meta,1)=player_led_colour_anchor(49,2048,2048);
             if(profile==2)*av_dovi_get_ext(meta,1)=player_led_colour_anchor(49,3072,2048);
             const struct dvbridge_curve_config curve={.revision=policy.revision,.source_hdr=true,
                 .output_hdr10=true,.target_nits=1000,.sdr_white_nits=203,.black_nits=cases[j].nits,
                 .num_points=3,.points={{0,0},{200,80},{10000,1000}}};
             assert(dvbridge_render_player_led_curve(renderer,&policy,&src,meta,bytes,1,NAN,output,
-                NULL,profile?&curve:NULL)==CB1_MASTER_READY);
+                NULL,profile==1 || profile==2?&curve:NULL)==CB1_MASTER_READY);
             float rgb[32];
             reference_read(gpu,output,0,0,8,1,rgb);
             for(unsigned i=0;i<8;i++){
@@ -318,6 +321,7 @@ static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
         }
         free_source(gpu,src);
     }
+    *av_dovi_get_ext(meta,0)=(AVDOVIDmData){.level=1,.l1={0,3079,1500}};
     meta->num_ext_blocks=1;
     const unsigned ramp[]={64,65,78,79,80,81,82,83};
     struct pl_frame src=ramp_frame(gpu,8,8,512,512,ramp);
@@ -602,7 +606,7 @@ static void check_l8_scene_limit(pl_gpu gpu,struct dvbridge_renderer *r,
             assert(dvbridge_creative_cm4_coefficients(&c,&applied));
             assert(c.saturation_gain==1+sg/4096.);
             if(sg){
-                double limit=pass==1?1.0013105163:pass==3?.9805072957:1.1246111661;
+                double limit=pass==1?1.0013105163:pass==3?.9826161696:1.1246111661;
                 assert(fabs(c.saturation_limit-limit)<1e-6);
             }else assert(applied.cm4_scene_radius==0);
             float rgb[32];
@@ -2338,45 +2342,170 @@ static void check_l8_lift(struct dvbridge_renderer *renderer, pl_gpu gpu,
     av_free(isolated);
 }
 
+static void check_l3_scene_codes(pl_gpu gpu,struct dvbridge_renderer *renderer,
+    const AVDOVIMetadata *meta,size_t bytes,pl_tex target,pl_tex carrier)
+{
+    AVDOVIMetadata *m=av_memdup(meta,bytes);
+    assert(m);
+    const unsigned ramp[]={0,64,80,120,160,256,512,924};
+    for(unsigned colour=0;colour<2;colour++){
+        struct pl_frame src=ramp_frame(gpu,8,8,colour?472:512,colour?568:512,ramp);
+        uint8_t expected[2][32];
+        for(unsigned dv=0;dv<2;dv++){
+            struct dvbridge_policy policy={.revision=1,
+                .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+                .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+            float control[32],hdr_reference[32];
+            for(int i=0;i<5;i++){
+                /* Vary the encoding of the minimum and mean independently. */
+                const int lo=(int[]){0,0,128,-128,0}[i];
+                const int mid=(int[]){0,0,0,128,-128}[i];
+                *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,
+                    .l1={i?354-2*lo:0,3696,2081-2*mid}};
+                *av_dovi_get_ext(m,1)=l3_offsets(2048+lo,2048,2048+mid);
+                m->num_ext_blocks=2;
+                struct dvbridge_creative_plan cp;
+                assert(dvbridge_render_player_led(renderer,&policy,&src,m,bytes,1,NAN,target,&cp)==CB1_MASTER_READY);
+                assert(cp.analysis[0]==(i?354:0) && cp.analysis[2]==2081);
+                float rgb[32];
+                reference_read(gpu,target,0,0,8,1,rgb);
+                if(!i)memcpy(control,rgb,sizeof(control));
+                if(i && !colour){
+                    assert(4095*(wire_pq(control[8],1000)-wire_pq(rgb[8],1000))>4);
+                    assert(rgb[0]==control[0]);
+                    for(int x=5;x<8;x++)assert(rgb[4*x]==control[4*x]);
+                }
+                for(unsigned depth=0;depth<2;depth++){
+                    const unsigned bits=10+2*depth;
+                    uint8_t row[32];
+                    assert(dvbridge_pack_player_led_422(renderer,&policy,target,carrier,bits,false));
+                    read_pack(gpu,carrier,row);
+                    if(colour)check_pack_oracle(rgb,row,bits,&policy);
+                    if(!dv && i==1)memcpy(expected[depth],row,32);
+                    if(i)assert(!memcmp(row,expected[depth],32));
+                }
+                if(!dv){
+                    float hdr[32];
+                    render_creative_receipt(renderer,&policy,&src,m,bytes,target,NULL);
+                    reference_read(gpu,dvbridge_render_texture(renderer),0,0,8,1,hdr);
+                    if(!i)memcpy(hdr_reference,hdr,sizeof(hdr));
+                    if(i==1){
+                        if(!colour)assert((hdr_reference[8]-hdr[8])*4095>4);
+                        memcpy(hdr_reference,hdr,sizeof(hdr));
+                    }
+                    if(i>1)assert(!memcmp(hdr_reference,hdr,sizeof(hdr)));
+                }
+            }
+            /* A compatibility carrier alone cannot activate CM4 shadows. */
+            m->num_ext_blocks=1;
+            *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={354,3696,2081}};
+            const enum cb1_cmv40_mode modes[]={CB1_CMV40_DISABLED,CB1_CMV40_AUTO2,
+                CB1_CMV40_ALWAYS,CB1_CMV40_DISABLED};
+            for(unsigned i=0;i<4;i++){
+                dvbridge_renderer_set_cmv40(renderer,&(struct cb1_cmv40_options){.mode=modes[i]});
+                struct dvbridge_creative_plan cp;
+                assert(dvbridge_render_player_led(renderer,&policy,&src,m,bytes,1,NAN,target,&cp)==CB1_MASTER_READY);
+                assert(cp.cmv40_status==(modes[i]?CB1_CMV40_APPEND:CB1_CMV40_OFF));
+                float row[32];
+                reference_read(gpu,target,0,0,8,1,row);
+                assert(!cp.authored_cm4_analysis);
+                if(!i)memcpy(control,row,sizeof(control));
+                else assert(!memcmp(row,control,sizeof(control)));
+            }
+        }
+        free_source(gpu,src);
+    }
+    av_free(m);
+}
+
 static void check_l3_mid_contrast(pl_gpu gpu,struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,pl_tex target)
 {
-    /* The L3 sweep must not move the L8 contrast pivot. Include the two
-     * formerly identical positive words and the reversal near 11 nits. */
-    const unsigned ramp[]={0,160,314,430,520,650,740,960};
+    const unsigned ramp[]={0,160,314,390,430,520,650,740};
     struct pl_frame src=ramp_frame(gpu,8,8,512,512,ramp);
     AVDOVIMetadata *m=av_memdup(meta,bytes);
     assert(m);
     m->num_ext_blocks=3;
-    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
-    AVDOVIDmData *trim=av_dovi_get_ext(m,2);
-    *trim=player_led_colour_anchor(1,2048,2048);
-    trim->l8.target_mid_contrast=0;
-    trim->dvbridge_original_bytes[10]=0;
-    const unsigned words[]={2048,903,1296,1648,2048,2443,2672,2951,2048};
-    struct dvbridge_policy policy=*base;
-    policy.tv.peak_nits=2600;
-    policy.expert_black_nits=0;
     for(unsigned hdr=0;hdr<2;hdr++){
+        struct dvbridge_policy policy={.revision=1,
+            .mode=hdr?DVBRIDGE_MODE_HDR10_EXPERT:DVBRIDGE_MODE_PLAYER_LED,
+            .tv={2000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        /* With no compression the two sides of the cubic can be checked
+         * directly. Sample 390 lies between the two effective pivots. */
+        const unsigned means[]={1500,1500,1500,1628,1500};
+        float pixels[5][32];
+        for(unsigned i=0;i<5;i++){
+            *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3079,means[i]}};
+            *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,i==2?2112:2048);
+            AVDOVIDmData *trim=av_dovi_get_ext(m,2);
+            *trim=player_led_colour_anchor(38,2048,2048);
+            if(i)trim->l8.target_mid_contrast=trim->dvbridge_original_bytes[10]=0;
+            struct dvbridge_creative_plan cp=render_creative_receipt(renderer,&policy,&src,m,bytes,target,NULL);
+            assert(!!(cp.applied_levels&(1u<<3))==(i==2));
+            assert(!!(cp.l8_coverage.applied&(1u<<6))==!!i);
+            reference_read(gpu,hdr?dvbridge_render_texture(renderer):target,0,0,8,1,pixels[i]);
+            const double pivot=(i==2 || i==3)?1628:1500;
+            for(unsigned x=1;x<8;x++){
+                const double neutral=4095*(hdr?pixels[0][4*x]:wire_pq(pixels[0][4*x],2000));
+                const double actual=4095*(hdr?pixels[i][4*x]:wire_pq(pixels[i][4*x],2000));
+                const double span=neutral<pivot?pivot:3079-pivot;
+                const double u=fmax(0,1-fabs(neutral-pivot)/span);
+                const double expected=i?-.5*(neutral-pivot)*u*u:0;
+                assert(fabs(actual-neutral-expected)<2);
+            }
+        }
+        assert(pixels[1][12]<pixels[0][12] && pixels[2][12]>pixels[0][12]);
+        assert(!memcmp(pixels[2],pixels[3],sizeof(pixels[0])));
+        assert(!memcmp(pixels[1],pixels[4],sizeof(pixels[0])));
+        /* Measure source PQ from the uncompressed neutral ramp. Under
+         * compression the L8 lobe must follow the resolved CM4 pivot. */
+        const unsigned words[]={2048,903,1296,1648,2048,2443,2672,2951,2048};
+        const unsigned pivots[]={2290,354,786,1490,2290,3080,3538,3849,2290};
+        double input[8],neutral[sizeof(words)/sizeof(words[0])][8];
+        for(int x=2;x<=6;x++)
+            input[x]=4095*(hdr?pixels[0][4*x]:wire_pq(pixels[0][4*x],2000));
+        policy=*base;
+        policy.tv.peak_nits=2600;
+        policy.expert_black_nits=0;
         if(hdr){
             policy.mode=DVBRIDGE_MODE_HDR10_EXPERT;
             policy.lldv_edid_generation=policy.lldv_edid_version=0;
             memset(policy.lldv_primaries,0,sizeof(policy.lldv_primaries));
         }
-        float neutral[32],prev[32],pixels[32];
-        for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++){
-            const unsigned v=words[i];
-            *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=3,.l3={2219,2048,v},
-                .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=5,
-                .dvbridge_original_bytes={0x8a,0xb8,0,v>>4,(v&15)<<4}};
-            struct dvbridge_creative_plan cp=render_creative_receipt(renderer,&policy,&src,m,bytes,target,NULL);
-            assert(cp.l8_coverage.applied&(1u<<6));
-            reference_read(gpu,hdr?dvbridge_render_texture(renderer):target,0,0,8,1,pixels);
-            if(!i)memcpy(neutral,pixels,sizeof(neutral));
-            if(v==2048)assert(!memcmp(neutral,pixels,sizeof(neutral)));
-            if(i>=2 && v>words[i-1])
-                for(int x=2;x<=5;x++)assert(pixels[4*x]<prev[4*x]);
-            memcpy(prev,pixels,sizeof(prev));
+        for(unsigned contrast=0;contrast<2;contrast++){
+            AVDOVIDmData *trim=av_dovi_get_ext(m,2);
+            *trim=player_led_colour_anchor(1,2048,2048);
+            if(contrast)trim->l8.target_mid_contrast=trim->dvbridge_original_bytes[10]=0;
+            for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++){
+                for(unsigned canonical=0;canonical<2;canonical++){
+                    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,
+                        .l1={canonical?354:12,3849,canonical?pivots[i]:2290}};
+                    *av_dovi_get_ext(m,1)=l3_offsets(canonical?2048:2219,2048,canonical?2048:words[i]);
+                    struct dvbridge_creative_plan cp=render_creative_receipt(renderer,&policy,&src,m,bytes,target,NULL);
+                    assert(cp.analysis[2]==pivots[i] && !!(cp.l8_coverage.applied&(1u<<6))==contrast);
+                    float *row=pixels[canonical];
+                    reference_read(gpu,hdr?dvbridge_render_texture(renderer):target,0,0,8,1,row);
+                    for(unsigned x=1;x<8;x++)assert(row[4*x]>=row[4*x-4]);
+                    if(canonical)continue;
+                    /* The 100-nit trim fades to neutral at the mastering
+                     * peak. Target PQ12 3505 lies between 2081 and 3696. */
+                    const double bias=-.5*(3696-3505)/(3696-2081);
+                    for(int x=2;x<=6;x++){
+                        double q=4095*(hdr?row[4*x]:wire_pq(row[4*x],2600));
+                        if(!contrast){neutral[i][x]=q;continue;}
+                        double d=input[x]-pivots[i];
+                        double span=d<0?pivots[i]-354:3849-pivots[i];
+                        double u=span>0?fmax(0,1-fabs(d)/span):0;
+                        assert(fabs(q-neutral[i][x]-bias*d*u*u)<.5);
+                    }
+                }
+                assert(!memcmp(pixels[0],pixels[1],sizeof(pixels[0])));
+                if(!contrast && i>=2 && words[i]>words[i-1])
+                    for(int x=2;x<=6;x++)assert(pixels[0][4*x]<pixels[3][4*x]);
+                memcpy(pixels[3],pixels[0],sizeof(pixels[0]));
+                if(!i)memcpy(pixels[2],pixels[0],sizeof(pixels[0]));
+                if(words[i]==2048)assert(!memcmp(pixels[2],pixels[0],sizeof(pixels[0])));
+            }
         }
     }
     av_free(m);
@@ -2515,6 +2644,7 @@ int main(int argc,char **argv)
     check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_pq_response(renderer,gpu,&policy,&source,meta,bytes,output);
     check_l8_lift(renderer,gpu,&policy,&source,meta,bytes,output);
+    check_l3_scene_codes(gpu,renderer,meta,bytes,output,carrier);
     check_l3_mid_contrast(gpu,renderer,&policy,meta,bytes,output);
     check_l8_mid_contrast(renderer, gpu, &policy, &source, meta, bytes, output);
     const struct dvbridge_curve_config curve={.revision=1,.source_hdr=true,.output_hdr10=true,

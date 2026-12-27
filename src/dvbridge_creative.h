@@ -109,7 +109,6 @@ struct dvbridge_creative_plan {
     enum dvbridge_creative_reason reason;
     struct dvbridge_policy policy;
     uint16_t analysis[3]; /* Effective L1 min,max,avg, with L3 applied once. */
-    int16_t l3_mid; /* Signed authored offset before bounding the scene mean. */
     double target_pq, master_pq, codes[5]; /* SOP, chroma, saturation, 12-bit code domain. */
     struct pl_raw_primaries mastering_primaries;
     uint32_t applied_levels, preserved_levels;
@@ -118,6 +117,7 @@ struct dvbridge_creative_plan {
     bool cm4, l1_present, l3_present, anchor_present, mastering_primaries_present;
     bool analysis_valid; /* Effective L1 is usable, including an all-zero scene. */
     bool player_led; /* Display curve, distinct from offline CM4 and HDR10+ analysis. */
+    bool authored_cm4_analysis; /* Excludes synthetic Auto 2 / Always carrier blocks. */
     struct dvbridge_cm4_anchor cm4_lower, cm4_upper;
     struct dvbridge_cm4_target cm4_output;
     enum dvbridge_cm4_target_status cm4_targets;
