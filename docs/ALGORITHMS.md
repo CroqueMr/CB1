@@ -144,33 +144,42 @@ Disable the TV's additional dynamic tone mapping when using this player-led mapp
 
 ### Tone and creative controls
 
-Both LLDV outputs keep the signed L3 Mid Tone Offset separate from the
-measured L1 mean. The mean, bounded by the resolved scene endpoints, anchors
-automatic adaptation, L8 Mid Contrast and the lower limit for Highlight
-Clipping. The reported effective average still includes the bounded L3 shift.
+Both player-led outputs resolve the authored CM 4.0 minimum, maximum and
+average once in PQ12. Each L3 word contributes
+`(word - 2048) * 4095 / 2048` to its L1 statistic. Bound the mean by the
+resolved endpoints before rounding. After L8 Clip, cap the pivot at the
+adjusted scene maximum. The same pivot drives compression and L8 Mid
+Contrast. Equivalent encodings of the same scene select the same LUT.
+A synthetic carrier, an isolated trim or compatibility L2 does not opt a
+legacy analysis into CM 4.0 adaptation.
 
-For compression, CB1 moves only the destination knee of the ST 2094-10
-rational. Normalize input and output light separately between the common
-black floor and their respective peaks. In these coordinates the curve is
-`f(x) = a x / (1 + (a - 1) x)`, where `a` is the output knee odds divided by
-the input knee odds and `odds(x) = x / (1 - x)`. With
-`d = (L3.avg_pq_offset - 2048) / 2048`, CB1 interpolates log(a) by
-`abs(d)` towards the following limits.
+For compression, normalize input and output linear light from the same
+display floor B to the scene and display peaks S and T. The ST 2094-10
+rational is `f(x) = a*x / (1 + (a - 1)*x)`. A knee determines a by the
+ratio of its output and input odds, where `odds(x) = x / (1 - x)`.
 
-- A negative offset lifts midtones towards unit slope at black in absolute
-  light. The limiting coefficient is `(source_peak - B) / (T - B)`.
-- A positive offset darkens midtones towards proportional scaling, with
-  limiting coefficient 1.
+CB1 selects this coefficient using the resolved mean. Let t be the ratio
+of mean PQ to scene peak PQ. The automatic knees at minimum, default d
+and maximum h provide three log coefficients. The low and default values
+can be out of order. Average those two in log space to get M, and keep the
+high value H as the shoulder anchor. With `L = log((S-B)/(T-B))` use
 
-This is CB1's L3 policy. The neutral word keeps the original curve exactly.
-The authored word can still move the knee after the reported mean reaches
-an endpoint. Both endpoints stay fixed. A scene that fits the display uses
-the existing clip path, with no midtone offset applied.
+```text
+s = min(L-M, H, M-H)
+z = clamp((t-d)/(h-d), 0, 1)
+log(a) = M - s*(t-d) + (H-M+s*(h-d))*z^3*(4-3*z)
+```
 
-When compressing, a valid minimum L3 offset shifts the source sampling positions
-in the lowest quarter of the same PQ LUT. The warp is monotone, fixes the black
-and peak endpoints, fades out as compression vanishes and leaves the display's
-black floor fixed. The compatibility L2 uses unmodified scene statistics.
+If the anchors do not satisfy `L > M > H > 0` and `h > d`, use
+`log(a) = (1-t)*L`. The adaptation stays ordered beyond the knee window.
+A higher mean cannot lift the base curve. Both endpoints remain fixed.
+Only the CPU evaluator uses double precision for these PQ conversions.
+Scenes within the target retain the native clip path.
+
+In compression, shift shadow sampling by
+`(1-PQ(T)/PQ(S))*max(0, PQ(scene_min)-PQ(B))` in the lowest quarter of
+the same LUT. The warp leaves the endpoints fixed, vanishes as compression
+disappears and depends only on the resolved minimum and the target.
 Missing/unusable L1 uses static descriptors from the same frame.
 Malformed or contradictory metadata is rejected.
 
@@ -203,16 +212,17 @@ grading gamut before applying the trim can reverse its chroma response.
 A validated L10 can identify the grading primaries and PQ bounds
 without declaring a transfer. Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
 maximum by the signed clip word in PQ12 before the tone LUT is generated.
-The bound stays above the L1 anchor where possible and never
-exceeds 4095. The player retains the original scene analysis. An invalid
+The adjusted maximum keeps one code above the effective scene minimum
+where possible and never exceeds 4095. The player retains the original scene analysis. An invalid
 scene leaves the fallback mapping alone.
 
 L8 Mid Contrast uses the signed derivative change (word - 2048) / 4096.
 Interpolate that value between anchors. In source PQ, measure the signed
-distance d from the bounded L1 mean. Let r be the distance from the
+distance d from the bounded scene pivot. Let r be the distance from the
 average to the scene minimum on the dark side or to the adjusted scene
 maximum on the bright side. Inside that interval add
 `bias * d * (1 - abs(d)/r)^2` to the mapped PQ sample before SOP.
+Moving the pivot moves this contrast adjustment across the picture.
 The correction and its derivative vanish at either bound. If a pair of LUT
 samples would reverse order, limit the overall contrast to the largest
 non-reversing strength. The scene interval belongs to the LUT cache key,

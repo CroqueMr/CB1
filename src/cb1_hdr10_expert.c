@@ -69,10 +69,10 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     for(unsigned i=0;i<5;i++)p->codes[i]=2048;
 }
 
-static unsigned scene_clip(unsigned maximum,unsigned average,double strength)
+static unsigned scene_clip(unsigned maximum,unsigned minimum,double strength)
 {
     /* A negative Clip cannot raise a degenerate scene bound. */
-    const double lower = fmin(maximum, average + 1.0);
+    const double lower = fmin(maximum, minimum + 1.0);
     /* cm4_decode stores (word - 2048) / (4 * 2048). */
     const double adjusted = maximum + 8192.0 * strength;
     return lround(fmin(4095, fmax(lower, adjusted)));
@@ -110,10 +110,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     }
     unsigned maximum=analysis?p.creative.analysis[1]:color->source_max_pq;
     unsigned l1_maximum=l1 ? l1->max_pq : 0;
-    /* Keep automatic adaptation independent of the authored midtone
-     * offset, including when the reported mean reaches a scene boundary. */
-    const unsigned base_avg=analysis && l1 ?
-        fmin(maximum,fmax(p.creative.analysis[0],l1->avg_pq)) : 0;
+    const unsigned minimum=p.creative.analysis[0];
     p.creative.l1_present=analysis;
     if(analysis)p.creative.applied_levels|=1u<<1;
     if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
@@ -127,8 +124,8 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         /* Clip adjusts the scene bound in PQ, before compression. Keep
          * L1/L3 intact and do not apply the control again in linear RGB. */
         if (analysis && cm4->clip_strength != 0) {
-            const unsigned clipped=scene_clip(maximum,base_avg,cm4->clip_strength);
-            if(l1) l1_maximum=scene_clip(l1->max_pq,l1->avg_pq,cm4->clip_strength);
+            const unsigned clipped=scene_clip(maximum,minimum,cm4->clip_strength);
+            if(l1) l1_maximum=scene_clip(l1->max_pq,l1->min_pq,cm4->clip_strength);
             if (clipped != maximum && (cm4->mid_bias || scene_saturation ||
                 nits(clipped > maximum ? clipped : maximum) > policy->tv.peak_nits))
                 p.creative.l8_coverage.applied |= p.creative.l8_coverage.present & (1u << 7);
@@ -157,6 +154,10 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     double peak=policy->tv.peak_nits,black=policy->expert_black_nits;
     float target_pq=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,peak);
     float black_pq=black?pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,black):0;
+    /* Clip bounds the resolved CM4 pivot, never the other way round. */
+    const unsigned average=analysis ? fmin(maximum,p.creative.analysis[2]) : 0;
+    /* L8 selects trims, not the provenance of the scene analysis. */
+    const bool scene_pivot=use_cm4_analysis && analysis && p.creative.authored_cm4_analysis;
     p.tone=(struct pl_tone_map_params){
         .function=nits(maximum)<=peak?&pl_tone_map_clip:&pl_tone_map_st2094_10,
         .constants={PL_TONE_MAP_CONSTANTS},.input_scaling=PL_HDR_PQ,.output_scaling=PL_HDR_PQ,
@@ -164,24 +165,27 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
          * authored source minimum metadata. As compression vanishes, the
          * rational therefore tends to the same max(L,B) as native clip. */
         .input_min=black_pq,.input_max=fmaxf(maximum/4095.0f,target_pq),
-        .input_avg=base_avg/4095.0f,
+        .input_avg=average/4095.0f,
         .input_avg_present=analysis,
         .output_min=black_pq,
         .output_max=target_pq,.lut_size=nits(maximum)<=peak?4096:1024};
+    const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
+    if(compressed && scene_pivot){
+        p.tone.cb1_cm4_pivot=true;
+        /* Anchor the shadow warp at display black, independently of how
+         * the scene minimum was split between L1 and L3. */
+        const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
+        p.shadow_offset=pressure*fmaxf(0,minimum/4095.f-black_pq);
+    }
     if(use_cm4_analysis && analysis && l1 && p.creative.l3_present){
-        const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
-        if(compressed){
-            p.tone.cb1_l3_mid=p.creative.l3_mid;
-            const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
-            p.shadow_offset=pressure*((int)p.creative.analysis[0]-l1->min_pq)/4095.0f;
-        }
         /* Mid Contrast uses the scene range and pivot even without highlight
          * compression. Compare effective bounds after applying the same Clip. */
-        const bool pivot_changed=base_avg!=l1->avg_pq;
+        const unsigned original_avg=fmin(l1_maximum,l1->avg_pq);
+        const bool pivot_changed=average!=original_avg;
         const bool range_changed=maximum!=l1_maximum;
-        const bool floor_changed=fmaxf(black_pq,p.creative.analysis[0]/4095.f)!=
+        const bool floor_changed=fmaxf(black_pq,minimum/4095.f)!=
                                  fmaxf(black_pq,l1->min_pq/4095.f);
-        if((compressed && (p.shadow_offset || p.tone.cb1_l3_mid || pivot_changed)) ||
+        if((compressed && scene_pivot && (floor_changed || pivot_changed)) ||
            (range_changed && (compressed || scene_saturation || nits(l1_maximum)>peak)) ||
            (p.mid_contrast_bias && (floor_changed || pivot_changed || range_changed)))
             p.creative.applied_levels|=1u<<3;

@@ -565,7 +565,7 @@ bool cb1_player_led_scene_saturation(struct cb1_hdr10_expert_plan *plan,
         /* A shared PQ code cannot provide extra headroom through rounding
          * alone (e.g. code 3079 decodes to 1000.6 nits on a 1000-nit target). */
         const bool identity=(same_peak || plan->tone.function==&pl_tone_map_clip) &&
-            i>=plan->tone.output_min && i<=plan->tone.output_max && !plan->tone.cb1_l3_mid &&
+            i>=plan->tone.output_min && i<=plan->tone.output_max &&
             !plan->shadow_offset && !plan->mid_contrast_bias &&
             !plan->tone_shape[0] && !plan->tone_shape[1] && !plan->tone_shape[2];
         const double j=identity?i:
@@ -1267,9 +1267,10 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         }
         for(int j=0;j<3;j++)p.analysis[j]=(uint16_t)floor(effective[j]+.5);
         p.analysis_valid=!invalid;
+        p.authored_cm4_analysis=player_led &&
+            ((versions==1 && authored_cm4) || (!versions && l3 && !invalid));
         p.l1_present=policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT || p.analysis[1]>0;
         p.l3_present=l3!=NULL;
-        if(player_led && l3 && !invalid)p.l3_mid=(int)l3->l3.avg_pq_offset-2048;
     }
     /* A CM4 scene can have analysis without any authored L8 target. Its
      * legacy trims must not replace that analysis or apply it twice. */

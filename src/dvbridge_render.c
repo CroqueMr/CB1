@@ -3428,7 +3428,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
      * colour-only trims preserve neutrals, L2 can also affect their gain. */
     const float floor_nits=plan->creative.policy.expert_black_nits;
     const bool shared_floor=!render->curve || !render->curve->count || render->curve->output[0]==floor_nits;
-    const bool plateau=floor_nits>0 && shared_floor && !replace && !plan->shadow_offset &&
+    /* The shadow warp only resamples interior LUT cells, never the first. */
+    const bool plateau=floor_nits>0 && shared_floor && !replace &&
         !plan->mid_contrast_bias && !(plan->creative.applied_levels&(1u<<2)) &&
         !plan->tone_shape[0] && !plan->tone_shape[1] && !plan->tone_shape[2];
     const float floor_linear=floor_nits/PL_COLOR_SDR_WHITE;

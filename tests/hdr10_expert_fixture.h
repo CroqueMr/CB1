@@ -54,6 +54,19 @@ static inline AVDOVIDmData player_led_l8(unsigned slope,unsigned offset)
     return block;
 }
 
+static inline AVDOVIDmData l3_offsets(unsigned minimum, unsigned maximum, unsigned average)
+{
+    const uint64_t bits = (uint64_t)minimum << 28 | (uint64_t)maximum << 16 |
+                          (uint64_t)average << 4;
+    return (AVDOVIDmData){
+        .level = 3,
+        .l3 = {minimum, maximum, average},
+        .dvbridge_raw_magic = 0x41424456,
+        .dvbridge_original_length = 5,
+        .dvbridge_original_bytes = {bits >> 32, bits >> 24, bits >> 16, bits >> 8, bits},
+    };
+}
+
 static inline AVDOVIDmData player_led_colour_anchor(unsigned id,unsigned cw,unsigned sg)
 {
     AVDOVIDmData e=player_led_l8(2048,2048);
