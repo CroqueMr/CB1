@@ -427,8 +427,12 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             if(player_led && has_reported && p->policy.lldv_edid_version<=2 &&
                a.target.origin==DVBRIDGE_CM4_CUSTOM &&
                cm4_matches_edid_cell(&a.target.primaries,&reported)){
-                ambiguous_neighbor|=neighbor.present;
-                neighbor=a;
+                /* Compare the full targets before collapsing aliases in the EDID cell. */
+                if(neighbor.present && (!cm4_same_target(&neighbor.target,&a.target) ||
+                   !cm4_same_hdr_controls(&neighbor.controls,&a.controls)))
+                    ambiguous_neighbor=true;
+                else if(!neighbor.present || id<neighbor.target.display_index)
+                    neighbor=a;
             }
             continue;
         }
