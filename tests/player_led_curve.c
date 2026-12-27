@@ -1248,6 +1248,50 @@ static void check_l8_display_basis(pl_gpu gpu,struct dvbridge_renderer *r,
     free_source(gpu,source);
 }
 
+/* An explicit neutral BT.2020 master cannot move a home grade, including
+ * when nominal 2000 nits is represented by its rounded PQ word. */
+static void check_home_colour_codes(pl_gpu gpu,struct dvbridge_renderer *r,
+    const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,
+    pl_tex output,pl_tex carrier)
+{
+    struct pl_frame src=source_frame(gpu,8,8,true);
+    AVDOVIMetadata *m=av_memdup(meta,bytes);
+    assert(m);
+    av_dovi_get_color(m)->source_max_pq=3388;
+    *av_dovi_get_ext(m,2)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={2}};
+    *av_dovi_get_ext(m,3)=player_led_colour_anchor(38,2048,2048);
+    struct dvbridge_identity id={7,0,base->revision};
+    for(unsigned dv=0;dv<2;dv++)
+    for(unsigned bits=10;bits<=12;bits+=2){
+        struct dvbridge_policy p=*base;
+        p.tv.peak_nits=600;
+        uint8_t packed[3][32];
+        for(unsigned pass=0;pass<3;pass++){
+            *av_dovi_get_ext(m,1)=player_led_colour_anchor(1,pass?2507:2048,pass?2500:2048);
+            m->num_ext_blocks=pass==2?4:3;
+            if(dv){
+                assert(dvbridge_render_player_led(r,&p,&src,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+                assert(dvbridge_pack_player_led_422(r,&p,output,carrier,bits,false));
+            }else{
+                p.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+                p.expert_output_bits=bits;
+                p.expert_output_limited=true;
+                ++id.picture;
+                assert(dvbridge_render_hdr10_policy_rgb(r,&p,&id,&src,m,bytes,1,1,
+                    (struct dvbridge_geometry){8,8,0,0,8,8,8,8}));
+                assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+                assert(dvbridge_render_policy_commit(r,&id,carrier));
+            }
+            read_pack(gpu,carrier,packed[pass]);
+        }
+        assert(memcmp(packed[0],packed[1],32));
+        assert(!memcmp(packed[1],packed[2],32));
+    }
+    av_free(m);
+    free_source(gpu,src);
+}
+
 /* Equal PQ distances are not equal distances on the chroma axis. */
 static void check_l8_colour_midpoint(pl_gpu gpu,struct dvbridge_renderer *r,
     const struct dvbridge_policy *base,const AVDOVIMetadata *meta,size_t bytes,
@@ -2709,6 +2753,7 @@ int main(int argc,char **argv)
     check_l8_faces(gpu,renderer,output,carrier);
     check_l8_display_basis(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_l8_colour_midpoint(gpu,renderer,&policy,meta,bytes,output,carrier);
+    check_home_colour_codes(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_detail_position(renderer,gpu,&policy,false);
     check_detail_position(renderer,gpu,&policy,true);
     check_dynamic_samples(gpu,renderer,&policy,meta,bytes);

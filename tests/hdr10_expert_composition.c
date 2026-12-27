@@ -158,10 +158,9 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
         map->curves[c].poly_coef[0][1]=1<<23;
         map->nlq[c]=(AVDOVINLQParams){.vdr_in_max=1<<20,.nlq_offset=512,.linear_deadzone_slope=2048};
     }
-    *av_dovi_get_ext(m,0)=compressed ? (AVDOVIDmData){.level=1,.l1={12,3849,2290}} :
+    const AVDOVIDmData l1=compressed ? (AVDOVIDmData){.level=1,.l1={12,3849,2290}} :
                                       (AVDOVIDmData){.level=1,.l1={0,2081,1229}};
-    *av_dovi_get_ext(m,1)=compressed ? l3_offsets(2219,2048,2048) : l3_offsets(2048,1007,1434);
-    m->num_ext_blocks=2;
+    const AVDOVIDmData l3=compressed ? l3_offsets(2219,2048,2048) : l3_offsets(2048,1007,1434);
     struct pl_frame bl=*base,el=*base;
     uint16_t y[64],residual[64];
     /* The RPU's first half-step in 12-bit video lies between 2351 and
@@ -191,23 +190,47 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
         {1795,0}, {1894,0}, {2145,0}, {2600,0}, {2622,0}, {1000,.1437}, {1000,.1493},
         {1000,.2512}, {1000,.283},
     };
+    enum { ORIGINAL, MID_STEP, MID_NEUTRAL, SHARED_FLOOR, RAISED_FLOOR, ZERO_FLOOR, LOW_WHITE, NO_L8 };
     struct dvbridge_identity id={9,0,1};
     for (unsigned t=0; t<sizeof(targets)/sizeof(*targets); t++)
     for (unsigned dv=0; dv<2; dv++)
-    for (unsigned bits=10; bits<=12; bits+=2) {
+    for (unsigned bits=10; bits<=12; bits+=2)
+    for (unsigned pass=ORIGINAL; pass<=NO_L8; pass++) {
+        /* Warm cache transitions across a one-word Mid change. A Studio
+         * curve may share the display floor or intentionally raise it. */
+        if (pass!=ORIGINAL && targets[t].peak!=932 && targets[t].peak!=2622 && targets[t].black!=.283)continue;
+        if (pass>=SHARED_FLOOR && targets[t].black!=.283)continue;
+        const bool clip_scene=pass!=ORIGINAL && !compressed;
+        *av_dovi_get_ext(m,0)=clip_scene ? (AVDOVIDmData){.level=1,.l1={0,3000,1512}} : l1;
+        *av_dovi_get_ext(m,1)=clip_scene ? l3_offsets(2048,2048,2048) : l3;
+        m->num_ext_blocks=pass!=ORIGINAL && pass!=NO_L8?3:2;
+        if (m->num_ext_blocks==3) {
+            AVDOVIDmData *a=av_dovi_get_ext(m,2);
+            *a=player_led_colour_anchor(49,2048,2048);
+            const unsigned mid=pass==MID_STEP?2049:pass==MID_NEUTRAL?2048:1024;
+            a->l8.target_mid_contrast=mid;
+            a->dvbridge_original_bytes[10]=mid>>4;
+            a->dvbridge_original_bytes[11]=((mid&15)<<4)|8;
+        }
         struct dvbridge_policy p=dv?ll:(struct dvbridge_policy){.revision=1,
             .mode=DVBRIDGE_MODE_HDR10_EXPERT,.tv={0,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
         p.tv.peak_nits=targets[t].peak;
         p.expert_black_nits=targets[t].black;
+        p.revision=++id.revision;
+        const double black=pass==RAISED_FLOOR?1:targets[t].black;
+        const struct dvbridge_curve_config profile={.revision=p.revision,.source_hdr=true,
+            .output_hdr10=true,.target_nits=1000,.sdr_white_nits=203,.black_nits=pass==ZERO_FLOOR?0:black,
+            .num_points=3,.points={{0,0},{200,80},{10000,pass==LOW_WHITE?800:1000}}};
+        const struct dvbridge_curve_config *curve=pass>=SHARED_FLOOR?&profile:NULL;
         if (dv) {
-            assert(dvbridge_render_player_led(r,&p,&bl,m,bytes,0,0,linear,NULL)==CB1_MASTER_READY);
+            assert(dvbridge_render_player_led_curve(r,&p,&bl,m,bytes,0,0,linear,NULL,curve)==CB1_MASTER_READY);
             assert(dvbridge_pack_player_led_422(r,&p,linear,carrier,bits,false));
         } else {
             p.expert_output_bits=bits;
             p.expert_output_limited=true;
             id.picture++;
-            assert(dvbridge_render_hdr10_policy_rgb(r,&p,&id,&bl,m,bytes,0,0,
-                (struct dvbridge_geometry){8,8,0,0,8,8,8,8}));
+            assert(dvbridge_render_hdr10_policy_rgb_curve(r,&p,&id,&bl,m,bytes,0,0,
+                (struct dvbridge_geometry){8,8,0,0,8,8,8,8},curve));
             assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
             assert(dvbridge_render_policy_commit(r,&id,carrier));
         }
@@ -229,10 +252,13 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
             for (int x=0; x<8; x++) {
                 const int code=4*((x==7?940:base_code[zone])-64)+x;
                 const double signal=code*(9574.0/8192)/4096;
-                const int value=lround(fmax(pq(targets[t].black),signal)*3504/step);
+                const double expected=pass==LOW_WHITE && x==7?pq(800):fmax(pq(black),signal);
+                const int value=lround(expected*3504/step);
                 const int packed=16*row[4*x+1]+(row[4*x+2]&15);
-                /* Only the endpoints are invariant under compression. */
-                if (!compressed || code==0 || x==7)
+                /* Compression and Mid preserve the plateaus. Clip with
+                 * no active trim must still reproduce every interior code. */
+                if ((!compressed && (pass==ORIGINAL || pass==MID_NEUTRAL)) ||
+                    signal<=pq(targets[t].black) || x==7)
                     assert(packed==256+step*(value<cap?value:cap));
                 assert(packed>=256 && packed<=256+step*cap);
                 assert(16*row[4*x]+(row[4*x+2]>>4)==2048);

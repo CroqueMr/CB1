@@ -3431,14 +3431,14 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     const bool replace = render->curve && pl_cb1_hdr_mapping_active(render->curve->hdr_mapping);
     struct pl_color_map_args args = {.src=plan->source.color,.dst=plan->target,
         .state=render->state,.prelinearized=true,.cb1_tone_map=replace ? NULL : &plan->tone};
-    /* The unshaped map is constant below the display floor. Keep the
+    /* Mid Contrast also leaves the display floor fixed. Keep the
      * shared endpoint exact through PQ and gain LUT interpolation. L8
      * colour-only trims preserve neutrals, L2 can also affect their gain. */
     const float floor_nits=plan->creative.policy.expert_black_nits;
     const bool shared_floor=!render->curve || !render->curve->count || render->curve->output[0]==floor_nits;
     /* The shadow warp only resamples interior LUT cells, never the first. */
     const bool plateau=floor_nits>0 && shared_floor && !replace &&
-        !plan->mid_contrast_bias && !(plan->creative.applied_levels&(1u<<2)) &&
+        !(plan->creative.applied_levels&(1u<<2)) &&
         !plan->tone_shape[0] && !plan->tone_shape[1] && !plan->tone_shape[2];
     const float floor_linear=floor_nits/PL_COLOR_SDR_WHITE;
     const struct pl_shader_var floor_var={.var=pl_var_float("player_led_floor"),.data=&floor_linear,.dynamic=true};
