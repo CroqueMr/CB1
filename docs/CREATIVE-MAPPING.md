@@ -115,9 +115,11 @@ replace compatibility L2. The 100-nit home reference (L8 ID 1) supplies
 creative coefficients below the first compatible HDR trim only when
 that trim is above the home reference. Its transfer,
 primaries, secondary vectors and Tone Detail do not become HDR controls.
-With this reference present, CB1 interpolates decoded controls by PQ
+With this reference present, CB1 interpolates decoded luminance controls by PQ
 distance to the next eligible trim, or towards neutral at the mastering
-peak above the last trim. This is a CB1 interpolation model. The first
+peak above the last trim. Chroma Weight and Saturation Gain use the
+[colour projection](ALGORITHMS.md) even for a lone home reference on
+a wide-gamut display. This is a CB1 interpolation model. The first
 V6 flash alternates Clip on this reference alone, without L3. A missing
 reference does not invent a neutral lower anchor for HDR-only grades.
 Distinct IDs for the same HDR target may differ in SDR-only vectors.

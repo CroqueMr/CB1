@@ -250,9 +250,13 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
             const struct dvbridge_cm4_anchor *a=i<count?&anchors[i]:reference;
             if(!a->present)continue;
             const struct dvbridge_cm4_target *t=&a->target;
-            if(t->max_pq==p->master_pq && cm4_same_gamut(master,&t->primaries))master_grade=true;
-            double nits=t->preset_nits?t->preset_nits:cm4_eotf(t->max_pq/4095.);
-            v.x=cm4_colour_position(&t->primaries,nits,NULL,NULL);
+            /* A grade replacing the implicit master inherits its exact
+             * position. A nominal preset peak can be a fraction of a PQ
+             * code away, enough to move a closely spaced neighbour. */
+            const bool at_master=t->max_pq==p->master_pq && cm4_same_gamut(master,&t->primaries);
+            master_grade|=at_master;
+            const double nits=t->preset_nits && !at_master?t->preset_nits:cm4_eotf(t->max_pq/4095.);
+            v.x=cm4_colour_position(at_master?master:&t->primaries,nits,NULL,NULL);
             if(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)
                 for(int k=0;k<2;k++)v.word[k]=(int)a->controls.primary[3+k]-2048;
             /* Preserve a declared grade even if the display peak was rounded. */
@@ -349,6 +353,17 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             resolved=true;
         }
         if(!resolved){unknown=true;continue;}
+        /* L10 indices 0..2 use the same gamuts as L9. Equivalent signed xy
+         * words must give the same projection regardless of block order. */
+        if(player_led && a.target.origin==DVBRIDGE_CM4_CUSTOM){
+            for(unsigned k=0;k<3;k++){
+                const struct pl_raw_primaries *known=l9_primaries(k);
+                if(cm4_same_gamut(&a.target.primaries,known)){
+                    a.target.primaries=*known;
+                    break;
+                }
+            }
+        }
         if(player_led && id==1){
             reference=a;
             continue;
@@ -430,8 +445,6 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
                 (a->target.max_pq==high->target.max_pq && a->target.display_index<high->target.display_index)))
                 *high=*a;
         }
-        if(!player_led_bt709 && (p->cm4_lower.present || p->cm4_upper.present))
-            cm4_project_colour(p,has_reported?&reported:&display,eligible,count,&reference);
         if(p->cm4_lower.present || p->cm4_upper.present)
             p->cm4_output.primaries=(p->cm4_lower.present?p->cm4_lower:p->cm4_upper).target.primaries;
     }
@@ -456,6 +469,9 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
         p->cm4_weight=cb1_trim_weight(p->cm4_output.max_pq,p->cm4_lower.target.max_pq,
                                      p->master_pq);
     }
+    /* A sole home trim also has a colour axis against the neutral master. */
+    if(player_led && !player_led_bt709 && p->cm4_targets==DVBRIDGE_CM4_TARGETS_RESOLVED)
+        cm4_project_colour(p,has_reported?&reported:&display,eligible,count,&reference);
     return true;
 }
 

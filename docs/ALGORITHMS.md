@@ -233,7 +233,11 @@ BT.2020). The anchor identifies the grade. Evaluate its colour controls and
 headroom on the full pixel in the display gamut. Clipping to a narrower
 grading gamut before applying the trim can reverse its chroma response.
 A validated L10 can identify the grading primaries and PQ bounds
-without declaring a transfer. Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
+without declaring a transfer. Both player-led outputs use the indexed
+primaries when all eight explicit signed coordinates, including white,
+match an L10 index (0 to 2) on the 32767 grid. This keeps equivalent
+descriptions independent of their order and leaves the RPU intact.
+Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
 maximum by the signed clip word in PQ12 before the tone LUT is generated.
 The adjusted maximum keeps one code above the effective scene minimum
 where possible and never exceeds 4095. The player retains the original scene analysis. An invalid
@@ -251,6 +255,11 @@ samples would reverse order, limit the overall contrast to the largest
 non-reversing strength. The scene interval belongs to the LUT cache key,
 even when two scenes fit the display and use the same identity mapper.
 A mean on either boundary keeps the nonempty side of the contrast curve.
+With Mid alone, neutral samples on the black and white plateaus retain
+the physical display bounds. Compression reaches white at the input
+peak, while Clip reaches it at the display peak. For a positive display
+floor, profiles starting at or below it preserve the floor. A higher
+first point remains in effect.
 Only missing scene analysis uses the half-light fallback. A measured zero
 and an absent mean therefore require distinct cache entries.
 
@@ -293,11 +302,13 @@ For `a = L' - M'` and `b = S' - M'`, use
 The interpolation coordinate is
 `X = |PQ(peak) - (L' + M')/2| + |Ct| + |Cp|`.
 
-Include the home reference when present. The neutral master uses L9
-primaries, with P3-D65 as a fallback for this point only. An explicit grade
-at the same primaries and peak PQ code replaces the neutral point. Use
-nominal peaks for known grades and preserve exact target matches across
-PQ rounding. With no HDR anchor or a BT.709 output, keep the PQ fallback.
+Include the home reference even when it is the only eligible trim. The
+neutral master uses L9 primaries, with P3-D65 as a fallback for this point
+only. An explicit grade at the same primaries and peak PQ code replaces
+the controls at this same position, using the decoded master PQ for both
+representations. Other presets use their nominal peaks. Preserve exact
+target matches across PQ rounding. BT.709 and unavailable projections
+keep the PQ fallback.
 
 Blend the signed controls between points bracketing the display on X,
 holding the nearest endpoint outside the interval. Use
