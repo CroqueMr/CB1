@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/67d87c6c3a7d4da2b56333a685b04317f7ed3146.tar.gz",
-    "archive": "libplacebo-67d87c6c3a7d4da2b56333a685b04317f7ed3146.tar.gz",
-    "archive_sha256": "33f7245f008af074a0c1d369cd7695c7ecb3d35a9bddd2834e395267f5083051",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/146fca5cd747c74112608580b50a6760d26fcf7c.tar.gz",
+    "archive": "libplacebo-146fca5cd747c74112608580b50a6760d26fcf7c.tar.gz",
+    "archive_sha256": "4741b35c4729f7947fc21123c43ee314fc069532bc8ccb51c4c18db5a9511a46",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -63,7 +63,7 @@
       "pl_render_image_rgb_headroom (explicit SDR RGB presentation, renderer parameter ABI unchanged)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "67d87c6c3a7d4da2b56333a685b04317f7ed3146",
+    "fork_revision": "146fca5cd747c74112608580b50a6760d26fcf7c",
     "overlay_provenance": {
       "base_fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
       "base_archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",
