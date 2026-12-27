@@ -178,6 +178,40 @@ static void missing_and_zero(void)
     dvbridge_destroy(plain);
 }
 
+static void disabled(void)
+{
+    size_t bytes;
+    AVDOVIMetadata *m = fixture(&bytes, 80, 120);
+    struct dvbridge_context *ctx = dvbridge_create();
+    struct dvbridge_geometry g = {3840, 1600, 0, 280, 3840, 1600};
+    uint8_t p[512], original[512];
+    unsigned size = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        g.ignore_l5 = i == 1 || i == 2;
+        struct dvbridge_candidate *a = dvbridge_prepare(ctx, m, bytes, i * .04, g, false);
+        assert(a);
+        unsigned len = payload(a, p);
+        if (!i) {
+            size = len;
+            memcpy(original, p, size);
+            assert(memcmp(p + find_l5(p, len), zero, 8));
+        }
+        assert(len == size);
+        if (i == 2) original[1] = 0;
+        check(p, original, len, g.ignore_l5, i != 2);
+        assert(dvbridge_commit(ctx, a));
+        dvbridge_candidate_destroy(a);
+    }
+    assert(av_dovi_get_ext(m, 2)->l5.top_offset == 80);
+    m->num_ext_blocks = 2;
+    g.ignore_l5 = true;
+    struct dvbridge_candidate *a = dvbridge_prepare(ctx, m, bytes, .1, g, false);
+    assert(a && !find_l5(p, payload(a, p)));
+    dvbridge_candidate_destroy(a);
+    dvbridge_destroy(ctx);
+    av_free(m);
+}
+
 static void malformed(void)
 {
     size_t bytes;
@@ -214,6 +248,7 @@ int main(void)
 {
     transitions();
     missing_and_zero();
+    disabled();
     malformed();
     puts("PASS: overlay L5 enter/hold/leave, paused edges, missing/zero L5, malformed rejection, "
          "packet CRC, unrelated extensions and active area preserved");

@@ -95,6 +95,17 @@ enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer 
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex scratch,pl_buf host,struct dvbridge_creative_plan *applied,
     unsigned active_rows[2]);
+/* Derive a grading mask from this decoded base layer only. Call after import
+ * for a profiled picture with L5 disabled. No aspect-ratio or previous-frame guess. */
+bool dvbridge_profile_picture_area(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const void *metadata, size_t bytes, struct dvbridge_geometry *geometry);
+/* The linear render precedes fitting. Only source-grid policy and protection
+ * are inherited from picture, never placement in the final HDMI raster. */
+enum cb1_master_status dvbridge_render_player_led_frame(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
+    size_t bytes,double pts,double el_pts,pl_tex target,pl_buf host,struct dvbridge_creative_plan *applied,
+    unsigned rendered_rows[2],const struct dvbridge_native_overlay *gui,
+    const struct dvbridge_curve_config *config,const struct dvbridge_geometry *picture);
 /* Optional HDR luminance correction after creative trims, still before HDMI
  * encoding and Kodi GUI composition. Requires an admitted EDID target. */
 enum cb1_master_status dvbridge_render_player_led_curve(struct dvbridge_renderer *renderer,

@@ -153,6 +153,11 @@ int main(void)
     assert(dvbridge_frame_area(margins,m,bytes,geometry));
     assert(margins[2]==276 && margins[3]==276);
     assert(av_dovi_get_ext(m,0)->l5.top_offset==276);
+    geometry.picture_bars[0]=24;geometry.picture_bars[2]=6;
+    assert(dvbridge_frame_area(margins,m,bytes,geometry));
+    assert(margins[0]==24 && margins[1]==0 && margins[2]==282 && margins[3]==276);
+    geometry.picture_bars[2]=1608;
+    rejected(m,bytes,geometry);
 #if DVBRIDGE_TARGET_API >= 3
     m->num_ext_blocks=0;
     geometry=(struct dvbridge_geometry){1920,800,0,186,2560,1068,2560,1440,

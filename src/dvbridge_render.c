@@ -164,6 +164,7 @@ struct dvbridge_renderer {
     uint64_t sdr_source_epoch;
     pl_renderer renderer;
     pl_dispatch player_led_dispatch;
+    pl_tex matte_lines;
     struct player_led_compute player_led_compute;
     int target_width, target_height;
     bool target_identity;
@@ -1183,6 +1184,85 @@ static void intersect_analysis_area(float area[4],const float crop[4])
     area[3]=fminf(area[3],crop[3]);
 }
 
+static pl_dispatch picture_dispatch(struct dvbridge_renderer *r)
+{
+    if (!r->player_led_dispatch) {
+        r->player_led_dispatch = pl_dispatch_create(NULL, r->gpu);
+        if (r->player_led_dispatch)
+            pl_dispatch_mark_cb1_stable_pq(r->player_led_dispatch, true);
+    }
+    return r->player_led_dispatch;
+}
+
+/* A flat black edge followed by a clear transition is a matte. Do not mask
+ * fades, black frames or individual black pixels inside the movie. */
+static unsigned matte_edge(const uint8_t *lines, unsigned n, bool reverse)
+{
+    for (unsigned i=0; i<n; ++i) {
+        const uint8_t level=lines[(reverse ? n-1-i : i)*4];
+        if (level) return level==255 ? i : 0;
+    }
+    return 0;
+}
+
+bool dvbridge_profile_picture_area(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const void *metadata, size_t bytes, struct dvbridge_geometry *g)
+{
+    if (!g) return false;
+    memset(g->picture_bars, 0, sizeof(g->picture_bars));
+    if (!g->ignore_l5) return true;
+    if (!r || !source || source->num_planes<1 || !dvbridge_dv_bounds(metadata, bytes))
+        return false;
+    const struct pl_plane *plane=&source->planes[0];
+    const int w=g->source_width, h=g->source_height, n=w>h ? w : h;
+    const struct pl_bit_encoding b=source->repr.bits;
+    if (w<1 || h<1 || n>4096 || !plane->texture || plane->texture->params.w<w ||
+        plane->texture->params.h<h || b.color_depth<8 || b.sample_depth>16 ||
+        b.bit_shift<0 || b.color_depth>b.sample_depth-b.bit_shift) return false;
+    const int channel=plane->component_mapping[0]==0 ? 0 : 1; // Y416 stores U,Y,V
+    if (channel>=plane->components || plane->component_mapping[channel]!=0) return false;
+    const pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_UNORM,4,8,8,
+        PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+    pl_dispatch dp=picture_dispatch(r);
+    if (!fmt || !dp || !pl_tex_recreate(r->gpu,&r->matte_lines,
+        pl_tex_params(.w=n,.h=2,.format=fmt,.renderable=true,.host_readable=true)))
+        return false;
+    /* Only two short lines are read back. Blanks are measured in decoded
+     * 10-bit code units, independent of container packing and plane padding. */
+    const float unit=ldexpf(1.0f,b.color_depth+b.bit_shift-10)/((1u<<b.sample_depth)-1);
+    const float black=av_dovi_get_header((const AVDOVIMetadata *)metadata)->bl_video_full_range_flag ? 0 : 64;
+    const float limits[4]={w,h,(black+3)*unit,(black+10)*unit};
+    const struct pl_shader_var vars[]={
+        {.var=pl_var_vec4("edge_limits"),.data=limits,.dynamic=true},
+        {.var=pl_var_int("edge_channel"),.data=&channel,.dynamic=true}};
+    const struct pl_shader_desc input={.desc={.name="edge_input",.type=PL_DESC_SAMPLED_TEX},
+        .binding={.object=plane->texture,.sample_mode=PL_TEX_SAMPLE_NEAREST}};
+    pl_dispatch_reset_frame(dp);
+    pl_shader sh=pl_dispatch_begin(dp);
+    bool ok=sh && pl_shader_custom(sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_NONE,.output=PL_SHADER_SIG_COLOR,.output_w=n,.output_h=2,
+        .descriptors=&input,.num_descriptors=1,.variables=vars,.num_variables=2,
+        .description="Detect encoded picture borders",
+        .body="bool column=gl_FragCoord.y<1.0; int line=int(gl_FragCoord.x);"
+              "ivec2 dims=ivec2(column?edge_limits.xy:edge_limits.yx);"
+              "int lit=0,detail=0;"
+              "if(line<dims.x)for(int j=0;j<64;j++){"
+              "ivec2 p=ivec2(line,(2*j+1)*dims.y/128);"
+              "float y=texelFetch(edge_input,column?p:p.yx,0)[edge_channel];"
+              "lit+=int(y>edge_limits.z);detail+=int(y>edge_limits.w);}"
+              "color=vec4(lit<=3?0.0:detail>=13?1.0:0.5);"})
+        && pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=r->matte_lines));
+    pl_dispatch_abort(dp,&sh);
+    uint8_t lines[2*4096*4];
+    if (!ok || !pl_tex_download(r->gpu,pl_tex_transfer_params(.tex=r->matte_lines,.ptr=lines)))
+        return false;
+    unsigned *m=g->picture_bars;
+    m[0]=matte_edge(lines,w,false);m[1]=matte_edge(lines,w,true);
+    m[2]=matte_edge(lines+4*n,h,false);m[3]=matte_edge(lines+4*n,h,true);
+    if (m[0]+m[1]+2>=(unsigned)w || m[2]+m[3]+2>=(unsigned)h) memset(m,0,sizeof(g->picture_bars));
+    return true;
+}
+
 static bool reference_area(float rect[4], const void *metadata,
                            struct dvbridge_geometry g,bool player_led)
 {
@@ -1194,14 +1274,17 @@ static bool reference_area(float rect[4], const void *metadata,
     unsigned l=0,r=0,t=0,b=0,count=0;
     bool conflict=false;
     const AVDOVIMetadata *m=metadata;
-    for (int i=0;i<m->num_ext_blocks && !(player_led && g.ignore_l5);i++) {
+    if (g.ignore_l5) {
+        l=g.picture_bars[0];r=g.picture_bars[1];t=g.picture_bars[2];b=g.picture_bars[3];
+    }
+    for (int i=0;!g.ignore_l5 && i<m->num_ext_blocks;i++) {
         const AVDOVIDmData *e=av_dovi_get_ext(m,i);
         if (e->level!=5) continue;
         if (count++) {
             if(!player_led)return false;
             conflict|=l!=e->l5.left_offset || r!=e->l5.right_offset ||
                       t!=e->l5.top_offset || b!=e->l5.bottom_offset;
-        }else if (!g.ignore_l5) {
+        }else {
             l=e->l5.left_offset;r=e->l5.right_offset;t=e->l5.top_offset;b=e->l5.bottom_offset;
         }
     }
@@ -1251,19 +1334,30 @@ static bool configure_target(struct dvbridge_renderer *r,struct dvbridge_geometr
     return true;
 }
 
+/* Never promote a detected profile mask or player placement to a new L5
+ * when generating CM metadata with the override active. */
+static const unsigned *output_area(const struct dvbridge_geometry *g, const unsigned margins[4])
+{
+    static const unsigned zero[4];
+    return g->ignore_l5 ? zero : margins;
+}
+
 static struct dvbridge_geometry carrier_geometry(struct dvbridge_geometry source)
 {
     int width=0,height=0;
     if(!dvbridge_geometry_raster(source,&width,&height))return (struct dvbridge_geometry){0};
-    return (struct dvbridge_geometry){width,height,0,0,width,height,width,height};
+    return (struct dvbridge_geometry){width,height,0,0,width,height,width,height,
+        .ignore_l5=source.ignore_l5};
 }
 
 /* Source-grid work must not inherit the final display's crop or placement. */
 static struct dvbridge_geometry source_geometry(struct dvbridge_geometry source)
 {
     int width=source.source_width,height=source.source_height;
-    return (struct dvbridge_geometry){width,height,0,0,width,height,width,height,
+    struct dvbridge_geometry g={width,height,0,0,width,height,width,height,
         .ignore_l5=source.ignore_l5};
+    memcpy(g.picture_bars,source.picture_bars,sizeof(g.picture_bars));
+    return g;
 }
 
 /* Allocate full-size RGB backing only for an actual consumer. */
@@ -2027,6 +2121,7 @@ static void renderer_free(struct dvbridge_renderer *r)
     for(int i=0;i<2;i++)pl_tex_destroy(r->gpu,&r->ipt_pq[i]);
     pl_tex_destroy(r->gpu, &r->p5_native);
     pl_tex_destroy(r->gpu, &r->native_picture);
+    pl_tex_destroy(r->gpu, &r->matte_lines);
     pl_tex_destroy(r->gpu, &r->ai_rgb);
     pl_tex_destroy(r->gpu, &r->enhanced_input);
     dve_release_images(r);
@@ -3571,11 +3666,11 @@ static struct pl_hook_res player_led_detail(void *priv,const struct pl_hook_para
         .repr=p->repr,.components=p->components,.rect=p->rect};
 }
 
-static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
+enum cb1_master_status dvbridge_render_player_led_frame(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct pl_frame *source,const void *metadata,
     size_t bytes,double pts,double el_pts,pl_tex target,pl_buf host,struct dvbridge_creative_plan *applied,
     unsigned rendered_rows[2],const struct dvbridge_native_overlay *gui,
-    const struct dvbridge_curve_config *config)
+    const struct dvbridge_curve_config *config,const struct dvbridge_geometry *picture)
 {
     if(!r || !policy || !source || !target)return CB1_MASTER_INVALID;
     if(!processing_supported(config))return CB1_MASTER_UNSUPPORTED;
@@ -3595,7 +3690,10 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     struct player_led_render render={.state=&r->creative_state,.gui=gui,.curve=local_curve_active(&points) ? &points : NULL,.studio_peak=r->studio_peak};
     const bool paired=source->enhancement_layer && pts==el_pts;
     const int w=target->params.w,h=target->params.h;
-    const struct dvbridge_geometry geometry={w,h,0,0,w,h,w,h};
+    if (picture && (picture->source_width != w || picture->source_height != h))
+        return CB1_MASTER_INVALID;
+    const struct dvbridge_geometry geometry=picture ? source_geometry(*picture) :
+        (struct dvbridge_geometry){w,h,0,0,w,h,w,h};
     if(!player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired,render.curve) ||
        !reference_area(render.area,metadata,geometry,true))
         return CB1_MASTER_INVALID;
@@ -3692,7 +3790,7 @@ enum cb1_master_status dvbridge_render_player_led_curve(struct dvbridge_renderer
     size_t bytes,double pts,double el_pts,pl_tex target,struct dvbridge_creative_plan *applied,
     const struct dvbridge_curve_config *curve)
 {
-    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,NULL,curve);
+    return dvbridge_render_player_led_frame(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,NULL,curve,NULL);
 }
 
 enum cb1_master_status dvbridge_render_player_led(struct dvbridge_renderer *r,
@@ -3707,7 +3805,7 @@ enum cb1_master_status dvbridge_render_player_led_gui_curve(struct dvbridge_rend
     size_t bytes,double pts,double el_pts,pl_tex target,const struct dvbridge_native_overlay *gui,
     struct dvbridge_creative_plan *applied,const struct dvbridge_curve_config *curve)
 {
-    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,gui,curve);
+    return dvbridge_render_player_led_frame(r,policy,source,metadata,bytes,pts,el_pts,target,NULL,applied,NULL,gui,curve,NULL);
 }
 
 enum cb1_master_status dvbridge_render_player_led_gui(struct dvbridge_renderer *r,
@@ -3724,7 +3822,7 @@ enum cb1_master_status dvbridge_render_player_led_host_curve(struct dvbridge_ren
     unsigned active_rows[2],const struct dvbridge_native_overlay *gui,const struct dvbridge_curve_config *curve)
 {
     if(!host)return CB1_MASTER_INVALID;
-    return render_player_led(r,policy,source,metadata,bytes,pts,el_pts,scratch,host,applied,active_rows,gui,curve);
+    return dvbridge_render_player_led_frame(r,policy,source,metadata,bytes,pts,el_pts,scratch,host,applied,active_rows,gui,curve,NULL);
 }
 
 enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer *r,
@@ -4130,12 +4228,7 @@ static bool pack_hdmi_422(struct dvbridge_renderer *r,
                 src->w, src->h, &columns[0][0], policy ? scale : 0.0f, flip, padding);
     }
 
-    if (!r->player_led_dispatch) {
-        r->player_led_dispatch = pl_dispatch_create(NULL, r->gpu);
-        if (!r->player_led_dispatch)
-            return false;
-        pl_dispatch_mark_cb1_stable_pq(r->player_led_dispatch, true);
-    }
+    if (!picture_dispatch(r)) return false;
 
     const struct pl_shader_var vars[] = {
         {.var=pl_var_mat3("lldv_matrix"), .data=columns, .dynamic=true},
@@ -4222,12 +4315,7 @@ bool dvbridge_resolve_player_led_rgb10(struct dvbridge_renderer *r,
         linear->params.h != rgb10->params.h)
         return false;
 
-    if (!r->player_led_dispatch) {
-        r->player_led_dispatch = pl_dispatch_create(NULL, r->gpu);
-        if (!r->player_led_dispatch)
-            return false;
-        pl_dispatch_mark_cb1_stable_pq(r->player_led_dispatch, true);
-    }
+    if (!picture_dispatch(r)) return false;
     const struct pl_raw_primaries primaries = cb1_display_primaries(policy);
     const pl_matrix3x3 matrix = player_led_matrix(&primaries, pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020));
     float columns[3][3];
@@ -6077,8 +6165,9 @@ static bool dv_derive(struct dvbridge_renderer *r,const uint32_t record[12])
     c->scene_refresh_flag=av_dovi_get_color((const AVDOVIMetadata *)s->source_metadata)->scene_refresh_flag;
     AVDOVIDmData *l1=av_dovi_get_ext(m,0),*l5=av_dovi_get_ext(m,1);l1->level=1;l5->level=5;
     l1->l1.min_pq=v->l1[0];l1->l1.max_pq=v->l1[1];l1->l1.avg_pq=v->l1[2];
-    l5->l5.left_offset=v->margins[0];l5->l5.right_offset=v->margins[1];
-    l5->l5.top_offset=v->margins[2];l5->l5.bottom_offset=v->margins[3];
+    const unsigned *wire=output_area(&v->geometry,v->margins);
+    l5->l5.left_offset=wire[0];l5->l5.right_offset=wire[1];
+    l5->l5.top_offset=wire[2];l5->l5.bottom_offset=wire[3];
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=v->identity.stream ||
         r->dv_committed.identity.revision!=v->identity.revision || r->dv_committed.output_generation!=v->output_generation ||
         r->dv_committed.source_pq[1]!=v->source_pq[1];
@@ -6374,7 +6463,7 @@ bool dvbridge_reference_curve_geometry_supported(enum dvbridge_mode mode,struct 
     int width,height;
     if ((mode!=DVBRIDGE_MODE_STANDARD && !dvbridge_mode_native_reference(mode)) ||
         !dvbridge_geometry_raster(g,&width,&height) || width!=REFERENCE_CURVE_WIDTH ||
-        height!=REFERENCE_CURVE_HEIGHT || g.ignore_l5 ||
+        height!=REFERENCE_CURVE_HEIGHT ||
         g.width!=g.source_width || g.height!=g.source_height ||
         g.x<0 || g.x>width || g.width>width-g.x ||
         g.y<0 || g.y>height || g.height>height-g.y)
@@ -6458,7 +6547,7 @@ static bool reference_adaptive_original(struct dvbridge_renderer *r)
     struct dvbridge_dv_slot *s=&r->dv;
     struct dvbridge_dv_policy_snapshot *v=&s->output.value;
     size_t bytes;
-    AVDOVIMetadata *m=dve_clone_with_area(s->source_metadata,&bytes,v->margins);
+    AVDOVIMetadata *m=dve_clone_with_area(s->source_metadata,&bytes,output_area(&v->geometry,v->margins));
     if(!m)return false;
     av_dovi_get_header(m)->disable_residual_flag=1;
     if(master_curve_ipt(s))canonical_source_metadata(m);
@@ -6583,7 +6672,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
            v->fel_reconstructed!=fel || v->sample_count!=groups ||
            r->reference_cache.bytes!=bytes || memcmp(r->reference_cache.metadata,metadata,bytes) ||
            memcmp(v->margins,margins,sizeof(margins)) ||
-           old->source_width!=g.source_width || old->source_height!=g.source_height ||
+           old->ignore_l5!=g.ignore_l5 || old->source_width!=g.source_width || old->source_height!=g.source_height ||
            old->x!=g.x || old->y!=g.y || old->width!=g.width || old->height!=g.height ||
            r->rgb->params.w!=width || r->rgb->params.h!=height)
             return DVBRIDGE_DV_UNSUPPORTED;
@@ -6900,7 +6989,7 @@ static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
         /* Guard statistics remain linear; only the wire maximum needs PQ. */
         const float measured_max_pq=r->enhanced_analytic_pq?dv_ideal_pq(raw[2]*10000.0):raw[2];
         m=dve_authored_metadata(s->reference_curve?s->source_metadata:s->output_metadata,
-            &output_bytes,&s->enhanced_plan,v->margins,measured_max_pq);
+            &output_bytes,&s->enhanced_plan,output_area(&v->geometry,v->margins),measured_max_pq);
         if(!m)return false;
     }else{
     m=av_dovi_metadata_alloc(&output_bytes);if(!m)return false;
@@ -6919,8 +7008,9 @@ static bool dve_derive(struct dvbridge_renderer *r,const uint32_t *record)
     l1->l1.min_pq=dv_wire_code(raw[0]);l1->l1.max_pq=dv_wire_code(raw[2]);
     l1->l1.avg_pq=dv_wire_code(fmin(raw[2],fmax(raw[0],mean)));
     }
-    l5->l5.left_offset=v->margins[0];l5->l5.right_offset=v->margins[1];
-    l5->l5.top_offset=v->margins[2];l5->l5.bottom_offset=v->margins[3];
+    const unsigned *wire=output_area(&v->geometry,v->margins);
+    l5->l5.left_offset=wire[0];l5->l5.right_offset=wire[1];
+    l5->l5.top_offset=wire[2];l5->l5.bottom_offset=wire[3];
     }
     av_dovi_get_header(m)->disable_residual_flag=1;
     AVDOVIColorMetadata *c=av_dovi_get_color(m);
@@ -7633,9 +7723,10 @@ static struct dvbridge_candidate *ai_prepare_candidate(struct dvbridge_renderer 
         const unsigned *m=r->dv_committed.margins;
         /* Renderer/GUI rekeys do not mark a new scene when the actual carrier
          * and active area stay unchanged. Core still owns PTS gaps and overlay edges. */
-        if (l5 && previous.width==carrier.width && previous.height==carrier.height &&
+        if (previous.ignore_l5==carrier.ignore_l5 && previous.width==carrier.width &&
+            previous.height==carrier.height && (carrier.ignore_l5 || (l5 &&
             m[0]==l5->l5.left_offset && m[1]==l5->l5.right_offset &&
-            m[2]==l5->l5.top_offset && m[3]==l5->l5.bottom_offset)
+            m[2]==l5->l5.top_offset && m[3]==l5->l5.bottom_offset)))
             force=false;
     }
     if (prediction->source_flags&CB1_SOURCE_SDR_EXPANDED)
@@ -7799,7 +7890,7 @@ static pl_tex render_hdr10_ai(struct dvbridge_renderer *r,const struct dvbridge_
                              normalized_color.hdr.max_luma,&sdr_history,&signalled);
         prediction=&signalled; /* raw measurement remains owned by the caller */
     }
-    AVDOVIMetadata *metadata=ai_output_metadata(prediction,&normalized_color,margins,&bytes);if(!metadata)return NULL;
+    AVDOVIMetadata *metadata=ai_output_metadata(prediction,&normalized_color,output_area(&g,margins),&bytes);if(!metadata)return NULL;
     struct cb1_dv_enhanced_plan identity_plan;
     if(identity && (!ai_enhanced_plan(&identity_plan,metadata,bytes,prediction,&source->color,policy) ||
         identity_plan.status!=CB1_DVE_IDENTITY || identity_plan.reason!=CB1_DVE_NO_HEADROOM)){
