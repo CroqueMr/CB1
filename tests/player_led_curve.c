@@ -3,6 +3,7 @@
 #include "dvbridge_metadata.h"
 #include "hdr10_expert_fixture.h"
 #include "cb1_hdr10_expert.h"
+#include <float.h>
 #include <libplacebo/shaders/sampling.h>
 
 static struct pl_frame ramp_frame(pl_gpu gpu,int w,int h,unsigned cb,unsigned cr,const unsigned ramp[8])
@@ -709,6 +710,14 @@ static void check_l8_saturation(pl_gpu gpu,struct dvbridge_renderer *r,pl_tex ou
     av_free(m);
 }
 
+/* The ray intersection can leave a rounding residue in linear light.
+ * Require a nonnegative result within machine precision and exact PQ black. */
+static void check_l8_lower_face(double red,double peak)
+{
+    assert(red>=0 && red<=DBL_EPSILON*peak);
+    assert(lround(4095*wire_pq(red/peak,peak))==0);
+}
+
 /* A brighter positive trim must not discard the red channel of a cyan
  * patch. Test before the output clamp, including non-unit saturation. */
 static void check_l8_weak_channel(void)
@@ -731,8 +740,13 @@ static void check_l8_weak_channel(void)
             /* The native scene has more headroom than the replacement base.
              * Check the two sides of the resulting lower face. */
             assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
-            assert(dvbridge_creative_cm4_apply(&c,input,result));
-            assert(result[0]==0 && fabs(result[1]-719.9282)<.01 && fabs(result[2]-635.9004)<.01);
+            double patch[]={input[0],input[1],input[2]};
+            for(int i=0;i<16;i++){
+                assert(dvbridge_creative_cm4_apply(&c,patch,result));
+                check_l8_lower_face(result[0],c.peak_nits);
+                assert(fabs(result[1]-719.9282)<.01 && fabs(result[2]-635.9004)<.01);
+                patch[0]=nextafter(patch[0],INFINITY);
+            }
             assert(dvbridge_creative_cm4_apply(&c,(double[]){52.07,260,235},result));
             assert(fabs(result[0]-.28454)<.0001 && fabs(result[1]-719.8003)<.01);
         }
@@ -762,7 +776,8 @@ static void check_l8_volume(void)
         assert(rgb[0]>=0 && rgb[0]<.001 && fabs(rgb[1]-856.71)<.1 && fabs(rgb[2]-82.12)<.1);
         assert(cb1_player_led_prepare(&plan,&c,&policy,m,bytes,false));
         assert(dvbridge_creative_cm4_apply(&c,(double[]){52.8,264,52.8},rgb));
-        assert(rgb[0]==0 && fabs(rgb[1]-856.5094)<.01 && fabs(rgb[2]-82.1247)<.01);
+        check_l8_lower_face(rgb[0],c.peak_nits);
+        assert(fabs(rgb[1]-856.5094)<.01 && fabs(rgb[2]-82.1247)<.01);
         c.saturation_gain=1;
         c.chroma_base=exp2(64./4096);
         assert(dvbridge_creative_cm4_apply(&c,(double[]){1,1100,840},rgb));
