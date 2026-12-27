@@ -178,6 +178,11 @@ compressed PQ12 peak up to S, compute the physical black tangent
 `G = a*(T-B)/(S-B)`. Use the lowest G through the current peak and recover
 `a = G*(S-B)/(T-B)` for that peak. This preserves the rational and its
 endpoints even where the unconstrained tangent would increase.
+For a raised display black, the default knee can leave its upper bound
+as the target increases. At each source peak, take the larger physical
+gain at the target and at that transition before applying the envelope
+over source peaks. Use the transition only below the target, with a
+minimum target of 50 nits.
 Only the CPU evaluator uses double precision for these PQ conversions.
 Scenes within the target retain the native clip path.
 
@@ -191,7 +196,12 @@ Malformed or contradictory metadata is rejected.
 
 The native ST2094-10 curve compresses when the scene exceeds `T`; otherwise native
 clip avoids inverse expansion. Both use the display-adapted range `PQ(B)..PQ(T)`.
-FP32 tone LUTs have 1024 entries for compression or 4096 for clip.
+FP32 tone LUTs have 1024 entries for compression or 4096 for shaped clip.
+Unshaped clip with matching bounds preserves neutral linear light directly
+within the display limits. Both player-led outputs use the same analytic
+ST 2084 encoder, with the 203-nit normalization in the log domain. The
+Dolby Vision transport uses the same peak scale for normalization and
+packing. This keeps fractional FEL values intact until code rounding.
 
 Compatible L2 anchors bracket `T` and interpolate by PQ distance. With no upper
 anchor the existing resolver can use a neutral mastering anchor. With no usable

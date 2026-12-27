@@ -146,6 +146,101 @@ static void check_neutral_ramp(pl_gpu gpu, const struct pl_frame *base,
     pl_tex_destroy(gpu,&frame.planes[0].texture);
 }
 
+/* Neutral FEL codes can sit closer to a half step than one LUT sampling
+ * phase. Check the packed output against the RPU, with a single rounding. */
+static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
+                               AVDOVIMetadata *m, size_t bytes, pl_tex linear,
+                               struct dvbridge_policy ll)
+{
+    av_dovi_get_header(m)->coef_log2_denom=23;
+    AVDOVIDataMapping *map=av_dovi_get_mapping(m);
+    for (unsigned c=0; c<3; c++) {
+        map->curves[c].poly_coef[0][1]=1<<23;
+        map->nlq[c]=(AVDOVINLQParams){.vdr_in_max=1<<20,.nlq_offset=512,.linear_deadzone_slope=2048};
+    }
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,1229}};
+    *av_dovi_get_ext(m,1)=l3_offsets(2048,1007,1434);
+    m->num_ext_blocks=2;
+    struct pl_frame bl=*base,el=*base;
+    uint16_t y[64],residual[64];
+    /* The RPU's first half-step in 12-bit video lies between 2351 and
+     * 2352. Use four identical rows on either side of the change in BL. */
+    const int base_code[]={64, 651};
+    for (int i=0; i<64; i++) {
+        y[i]=(i%8==7?940:base_code[i/32])<<6;
+        residual[i]=(512+i%8)<<6;
+    }
+    pl_fmt fmt=base->planes[0].texture->params.format;
+    bl.planes[0].texture=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=fmt,.sampleable=true,.initial_data=y));
+    el.planes[0].texture=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=fmt,.sampleable=true,.initial_data=residual));
+    /* The decoder supplies distinct base and enhancement textures. */
+    for (int i=0; i<32; i++)
+        residual[i]=512<<6;
+    el.planes[1].texture=pl_tex_create(gpu,pl_tex_params(.w=4,.h=4,.format=base->planes[1].texture->params.format,
+        .sampleable=true,.initial_data=residual));
+    bl.enhancement_layer=&el;
+    pl_tex carrier=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.renderable=true,
+        .format=pl_find_fmt(gpu,PL_FMT_UNORM,4,8,8,PL_FMT_CAP_RENDERABLE)));
+    struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
+    assert(r && bl.planes[0].texture && el.planes[0].texture && el.planes[1].texture && carrier);
+    dvbridge_renderer_set_fel_filter(r,DVBRIDGE_FEL_REFERENCE);
+    /* Include display limits on either side of a transport half-step. */
+    const struct { double peak, black; } targets[]={
+        {50,0}, {300,0}, {440,0}, {600,0}, {700,0}, {932,0}, {1000,0},
+        {2145,0}, {2600,0}, {2622,0}, {1000,.1437}, {1000,.1493},
+        {1000,.2512}, {1000,.283},
+    };
+    struct dvbridge_identity id={9,0,1};
+    for (unsigned t=0; t<sizeof(targets)/sizeof(*targets); t++)
+    for (unsigned dv=0; dv<2; dv++)
+    for (unsigned bits=10; bits<=12; bits+=2) {
+        struct dvbridge_policy p=dv?ll:(struct dvbridge_policy){.revision=1,
+            .mode=DVBRIDGE_MODE_HDR10_EXPERT,.tv={0,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        p.tv.peak_nits=targets[t].peak;
+        p.expert_black_nits=targets[t].black;
+        if (dv) {
+            assert(dvbridge_render_player_led(r,&p,&bl,m,bytes,0,0,linear,NULL)==CB1_MASTER_READY);
+            assert(dvbridge_pack_player_led_422(r,&p,linear,carrier,bits,false));
+        } else {
+            p.expert_output_bits=bits;
+            p.expert_output_limited=true;
+            id.picture++;
+            assert(dvbridge_render_hdr10_policy_rgb(r,&p,&id,&bl,m,bytes,0,0,
+                (struct dvbridge_geometry){8,8,0,0,8,8,8,8}));
+            assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+            assert(dvbridge_render_policy_commit(r,&id,carrier));
+        }
+        GLuint fbo=0;
+        pl_opengl_unwrap(gpu,carrier,NULL,NULL,&fbo);
+        assert(fbo);
+        uint8_t pixels[8][32];
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glReadPixels(0,0,8,8,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        assert(glGetError()==GL_NO_ERROR);
+        const int step=1<<(12-bits);
+        /* HDR10 has a hard film ceiling before overlays. DV rounds on
+         * final packing of the normalized, display-referred signal. */
+        const double peak=pq(targets[t].peak)*3504/step;
+        const int cap=dv?lround(peak):floor(peak);
+        for (int zone=0; zone<2; zone++) {
+            const uint8_t *row=pixels[dv?4*zone+1:6-4*zone];
+            for (int x=0; x<8; x++) {
+                const int code=4*((x==7?940:base_code[zone])-64)+x;
+                const double signal=code*(9574.0/8192)/4096;
+                const int value=lround(fmax(pq(targets[t].black),signal)*3504/step);
+                assert(16*row[4*x+1]+(row[4*x+2]&15)==256+step*(value<cap?value:cap));
+                assert(16*row[4*x]+(row[4*x+2]>>4)==2048);
+            }
+        }
+    }
+    dvbridge_renderer_destroy(r);
+    pl_tex_destroy(gpu,&carrier);
+    pl_tex_destroy(gpu,&el.planes[1].texture);
+    pl_tex_destroy(gpu,&el.planes[0].texture);
+    pl_tex_destroy(gpu,&bl.planes[0].texture);
+}
+
 static void limited_dolby_gray(pl_gpu gpu)
 {
     struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
@@ -201,6 +296,7 @@ static void limited_dolby_gray(pl_gpu gpu)
     }
     check_neutral_ramp(gpu,&frame,paired,bytes,policy);
     check_neutral_ramp(gpu,&frame,paired,bytes,ll);
+    check_fel_rounding(gpu,&frame,paired,bytes,output,ll);
     av_free(paired);
     *c = original;
     for(unsigned variant=0;variant<4;variant++){
