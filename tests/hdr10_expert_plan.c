@@ -451,14 +451,56 @@ static void player_led_l10_edid_cell(void)
             assert(lround(plan.creative.cm4_lower.target.primaries.red.x*32767)==xy[0]);
         }
         xy[7]=10780;
-        /* At different peaks, the actual L10 coordinates still determine the projection. */
-        for(int d=-1;d<=1;d+=2){
-            xy[0]=red-37;
+        /* Keep the authored peak, but project the same display cell consistently
+         * across it. The L10 words themselves must survive unchanged. */
+        for(int d=-1;d<=1;d++)for(int sign=-1;sign<=1;sign+=2){
+            *av_dovi_get_ext(m,5)=player_led_colour_anchor(70,2048-128*sign,2048+384*sign);
+            xy[0]=red;
             *av_dovi_get_ext(m,6)=l10_xy(70,peak+d,xy);
+            assert(cb1_player_led_prepare(&plan,&standard,&p,m,bytes,false));
+            for(int j=-63;j<=63;j++){
+                xy[0]=red+j;
+                *av_dovi_get_ext(m,6)=l10_xy(70,peak+d,xy);
+                assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+                assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4);
+                const struct dvbridge_cm4_anchor *a=d>0?&plan.creative.cm4_upper:&plan.creative.cm4_lower;
+                assert(a->target.max_pq==peak+d && lround(a->target.primaries.red.x*32767)==xy[0]);
+                assert(c.saturation_gain==standard.saturation_gain && c.chroma_base==standard.chroma_base);
+            }
+            if(i==2){
+                const double sg=(c.saturation_gain-1)*4096*sign;
+                assert(d>0 ? sg>380 && sg<381 : sg==384);
+            }
+        }
+        /* A second ID for the reported grade does not add another gamut. */
+        xy[0]=red;
+        *av_dovi_get_ext(m,5)=trim;
+        *av_dovi_get_ext(m,6)=l10_xy(70,peak+1,xy);
+        *av_dovi_get_ext(m,7)=player_led_colour_anchor(71,2048,2432);
+        *av_dovi_get_ext(m,8)=l10_xy(71,peak+1,xy);
+        assert(cb1_player_led_prepare(&plan,&standard,&p,m,bytes,false));
+        m->num_ext_blocks=9;
+        assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+        assert(c.saturation_gain==standard.saturation_gain);
+        /* An explicit copy of the implicit P3 master must neither veto the
+         * custom grade nor make an actual master edit disappear. */
+        xy[0]=red-37;
+        const unsigned minimum=av_dovi_get_color(m)->source_min_pq;
+        for(int order=0;order<2;order++){
+            *av_dovi_get_ext(m,5+order)=trim;
+            *av_dovi_get_ext(m,7+order)=l10_xy(70,peak,xy);
+            AVDOVIDmData *control=av_dovi_get_ext(m,6-order),*master=av_dovi_get_ext(m,8-order);
+            *control=player_led_colour_anchor(71,2048,2048);
+            *master=target_l10(71,3696,minimum);
             assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
-            const double sg=(c.saturation_gain-1)*4096;
-            if(!i)assert(sg>340 && sg<346);
-            if(i==2)assert(sg==0);
+            assert(plan.creative.cm4_lower.target.display_index==70 && (c.saturation_gain-1)*4096==384);
+            *control=player_led_colour_anchor(71,2048,2049);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.cm4_upper.target.display_index==71 && !plan.creative.cm4_lower.present);
+            *control=player_led_colour_anchor(71,2048,2048);
+            *master=target_l10(71,3696,minimum+1);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.cm4_upper.target.display_index==71 && !plan.creative.cm4_lower.present);
         }
         xy[0]=red-1;
         const AVDOVIDmData near=l10_xy(70,peak,xy);

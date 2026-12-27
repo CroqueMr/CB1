@@ -251,7 +251,7 @@ static bool cm4_prefer_tied_point(const struct colour_point *a,const struct colo
 static void cm4_project_colour(struct dvbridge_creative_plan *p,
     const struct pl_raw_primaries *display,const struct dvbridge_cm4_anchor *anchors,
     const unsigned *ranks,unsigned count,const struct dvbridge_cm4_anchor *reference,
-    const struct dvbridge_cm4_anchor *edid_match)
+    bool display_axis)
 {
     const double x=cm4_colour_position(display,p->policy.tv.peak_nits,NULL,NULL);
     if(!isfinite(x))return;
@@ -280,12 +280,16 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
             const bool at_master=t->max_pq==p->master_pq && cm4_same_gamut(master,&t->primaries);
             master_grade|=at_master;
             const double nits=t->preset_nits && !at_master?t->preset_nits:cm4_eotf(t->max_pq/4095.);
-            v.x=cm4_colour_position(at_master?master:&t->primaries,nits,NULL,NULL);
+            /* A unique EDID match uses the same display primaries at every
+             * peak. Distinct authored gamuts still compete at full precision. */
+            const struct pl_raw_primaries *basis=at_master?master:
+                display_axis && i<count?display:&t->primaries;
+            v.x=cm4_colour_position(basis,nits,NULL,NULL);
             if(a->controls.present_fields&DVBRIDGE_CM4_PRIMARY)
                 for(int k=0;k<2;k++)v.word[k]=(int)a->controls.primary[3+k]-2048;
             /* Preserve a declared grade even if the display peak was rounded. */
             if(t->max_pq==p->cm4_output.max_pq &&
-               (a==edid_match || cm4_same_gamut(display,&t->primaries)))
+               (basis==display || cm4_same_gamut(display,basis)))
                 v.x=x;
         }
         if(!isfinite(v.x))return;
@@ -299,6 +303,18 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
     p->cm4_colour_resolved=true;
 }
 
+/* An explicit neutral L9 master contributes the same endpoint as the
+ * implicit master. It is not a competing edit for a quantized display. */
+static bool cm4_neutral_master(const struct dvbridge_creative_plan *p,
+    const struct dvbridge_cm4_anchor *a,unsigned minimum)
+{
+    const struct dvbridge_cm4_controls neutral={.primary={2048,2048,2048,2048,2048,2048}};
+    return p->mastering_primaries_present && a->target.max_pq==p->master_pq &&
+        (!a->target.min_pq_present || a->target.min_pq==minimum) &&
+        cm4_same_gamut(&a->target.primaries,&p->mastering_primaries) &&
+        cm4_same_hdr_controls(&a->controls,&neutral);
+}
+
 static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p,bool player_led)
 {
     bool seen8[256]={0},seen10[256]={0},invalid10[256]={0},unknown=false,has_controls=false;
@@ -307,7 +323,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     bool lower_ambiguous=false,upper_ambiguous=false,rejected_gamut=false;
     struct dvbridge_cm4_anchor reference={0};
     struct dvbridge_cm4_anchor neighbor={0};
-    const struct dvbridge_cm4_anchor *edid_match=NULL;
+    bool display_axis=false;
     bool ambiguous_neighbor=false;
     static const enum pl_color_primaries output_prim[]={
         [DVBRIDGE_GAMUT_BT709]=PL_COLOR_PRIM_BT_709,
@@ -324,6 +340,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     const bool has_reported=p->policy.lldv_edid_version && raw[0]>0;
     const struct pl_raw_primaries reported={
         .red={raw[0],raw[1]},.green={raw[2],raw[3]},.blue={raw[4],raw[5]},.white=display.white};
+    enum { FITTED_GAMUT=4, REPORTED_GAMUT=5 };
     int best_gamut=0;
     for(int i=0;i<m->num_ext_blocks;i++){
         const AVDOVIDmData *e=av_dovi_get_ext(m,i);
@@ -406,8 +423,8 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             continue;
         }
         // A transport fit does not change the target that was declared by the display.
-        int gamut=has_reported && cm4_same_gamut(&a.target.primaries,&reported)?5:
-            cm4_same_gamut(&a.target.primaries,&display)?4:0;
+        int gamut=has_reported && cm4_same_gamut(&a.target.primaries,&reported)?REPORTED_GAMUT:
+            cm4_same_gamut(&a.target.primaries,&display)?FITTED_GAMUT:0;
         if(!gamut && p->policy.lldv_edid_version &&
            p->policy.lldv_trim_gamut>=DVBRIDGE_GAMUT_P3_D65 &&
            p->policy.lldv_trim_gamut<=DVBRIDGE_GAMUT_BT2020 &&
@@ -462,10 +479,17 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     if(player_led){
         /* A quantized match can only rescue an otherwise unresolved grade.
          * It must never enter the colour axis alongside an eligible target. */
-        if(!count && neighbor.present && !ambiguous_neighbor && !unknown){
-            eligible[count]=neighbor;
-            edid_match=&eligible[count];
-            ranks[count++]=1;
+        if(neighbor.present && !ambiguous_neighbor && !unknown){
+            unsigned i=0;
+            while(i<count && ranks[i]<FITTED_GAMUT &&
+                  cm4_neutral_master(p,&eligible[i],av_dovi_get_color(m)->source_min_pq))
+                i++;
+            if(i==count){
+                eligible[0]=neighbor;
+                ranks[0]=1;
+                count=1;
+                display_axis=true;
+            }
         }
         for(unsigned i=0;i<count;i++){
             const struct dvbridge_cm4_anchor *a=&eligible[i];
@@ -505,6 +529,15 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
                 (a->target.max_pq==high->target.max_pq && a->target.display_index<high->target.display_index)))
                 *high=*a;
         }
+        if(best_gamut==REPORTED_GAMUT){
+            display_axis=true;
+            for(unsigned i=0;i<count;i++)
+                if(eligible[i].present && ranks[i]!=REPORTED_GAMUT &&
+                   !cm4_neutral_master(p,&eligible[i],av_dovi_get_color(m)->source_min_pq)){
+                    display_axis=false;
+                    break;
+                }
+        }
         if(p->cm4_lower.present || p->cm4_upper.present)
             p->cm4_output.primaries=(p->cm4_lower.present?p->cm4_lower:p->cm4_upper).target.primaries;
     }
@@ -531,7 +564,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     }
     /* A sole home trim also has a colour axis against the neutral master. */
     if(player_led && !player_led_bt709 && p->cm4_targets==DVBRIDGE_CM4_TARGETS_RESOLVED)
-        cm4_project_colour(p,has_reported?&reported:&display,eligible,ranks,count,&reference,edid_match);
+        cm4_project_colour(p,has_reported?&reported:&display,eligible,ranks,count,&reference,display_axis);
     return true;
 }
 

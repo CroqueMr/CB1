@@ -434,7 +434,7 @@ struct reference_hook {
     pl_shader scaled_shader;
     struct reference_resolve *quantize;
     bool called, failed;
-    bool expert, detail_applied, base_replaced, curve_rejected;
+    bool expert, detail_applied, base_replaced, curve_rejected, process_black;
     struct pl_tone_map_params expert_tone;
     struct pl_cb1_cm4 expert_scene;
     float shadow_offset, mid_contrast_bias, detail, detail_area[4];
@@ -986,6 +986,33 @@ static bool player_led_grade(pl_shader sh,pl_shader_obj *state,
     return ok;
 }
 
+/* Only bypass true signal black when every active stage leaves it black.
+ * A raised luma must still go through colour and calibration in the shader. */
+static bool profile_processes_black(const struct pl_cb1_processing *processing)
+{
+    if(!processing)return false;
+    if(pl_cb1_processing_luma(processing,0)>0)return true;
+    float black[3]={0};
+    pl_cb1_processing_calibrate(processing,black);
+    return black[0]>0 || black[1]>0 || black[2]>0;
+}
+
+/* Both carriers limit display luma before colour and gamma. The final RGB
+ * guard also covers channel excursions introduced by those stages. */
+static bool player_led_processing(pl_shader sh,pl_shader_obj *state,
+    const struct pl_cb1_processing *processing,const struct pl_raw_primaries *primaries,
+    const struct dvbridge_policy *policy,const struct pl_cb1_hdr_mapping *mapping)
+{
+    const float peak=policy->tv.peak_nits;
+    const bool limited=mapping && pl_cb1_mapping_limits_output(*mapping);
+    const float bound=limited && mapping->target_peak<peak ? mapping->target_peak : 0;
+    if(!pl_shader_cb1_apply_processing_bounded(sh,state,processing,primaries,peak,
+            cb1_hdr10_expert_linear_cap(policy),bound))return false;
+    if(limited && pl_cb1_dynamic_mapping(mapping->mode))
+        pl_shader_cb1_dynamic_cap(sh,mapping->target_peak);
+    return true;
+}
+
 /* A rejected curve fails this frame. It must not disable the shared
  * output hook for subsequent profiles or clear unrelated errors. */
 static void reset_rejected_curve(pl_renderer renderer,uint64_t signature)
@@ -1069,25 +1096,15 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             if(edid)h->failed|=!player_led_convert(p->sh,display,basis,"expert_from_display");
             if(h->studio_peak)pl_shader_cb1_sample_peak(p->sh,h->studio_peak,
                 pl_raw_primaries_get(h->creative_target.primaries),sample_area);
-            h->failed|=!pl_shader_cb1_apply_processing_bounded(p->sh,h->creative_state,processing,
-                pl_raw_primaries_get(h->creative_target.primaries),h->creative_target.hdr.max_luma,
-                cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),
-                replace && pl_cb1_mapping_limits_output(authored.hdr_mapping) ?
-                    authored.hdr_mapping.target_peak : 0);
-            if (pl_cb1_dynamic_mapping(authored.hdr_mapping.mode) &&
-                pl_cb1_mapping_limits_output(authored.hdr_mapping))
-                pl_shader_cb1_dynamic_cap(p->sh,authored.hdr_mapping.target_peak);
+            h->failed|=!player_led_processing(p->sh,h->creative_state,processing,basis,
+                &h->creative_plan.policy,replace?&authored.hdr_mapping:NULL);
             if (!h->failed && h->studio_peak && !h->detail)
                 pl_shader_cb1_sample_output_peak(p->sh,h->studio_peak,
                     pl_raw_primaries_get(h->creative_target.primaries),h->rect);
-            if(h->detail && h->expert_tone.output_min==0){
-                float adjusted_black[3]={0};
-                pl_cb1_processing_calibrate(processing,adjusted_black);
-                if(adjusted_black[0]<=0 && adjusted_black[1]<=0 && adjusted_black[2]<=0)
-                    h->failed|=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
-                        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-                        .body="if(dvbridge_signal_black)color.rgb=vec3(0.0);\n"});
-            }
+            if(h->detail && h->expert_tone.output_min==0 && !h->process_black)
+                h->failed|=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
+                    .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+                    .body="if(dvbridge_signal_black)color.rgb=vec3(0.0);\n"});
             const struct pl_custom_shader domain={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
                 .output_w=abs(p->dst_rect.x1-p->dst_rect.x0),
                 .output_h=abs(p->dst_rect.y1-p->dst_rect.y0),.body="",
@@ -1129,10 +1146,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
         h->failed = h->failed || !pl_shader_custom(p->sh,&enhance);
     }
     /* Preserve zero at OLED black unless a profile lifts it. */
-    float calibrated_black[3]={0};
-    if(h->curve)pl_cb1_processing_calibrate(h->curve->processing,calibrated_black);
-    const bool lifts_black=calibrated_black[0]>0 || calibrated_black[1]>0 || calibrated_black[2]>0;
-    const int keep_black=!h->expert || (h->expert_tone.output_min==0 && !lifts_black);
+    const int keep_black=!h->expert || (h->expert_tone.output_min==0 && !h->process_black);
     struct pl_shader_var vars[] = {
         {.var=pl_var_mat3("reference_bt2020"),.data=&h->to_bt2020,.dynamic=true},
         {.var=pl_var_vec4("reference_area"),.data=h->rect,.dynamic=true},
@@ -2949,6 +2963,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
                 reference.detail_area[i]=policy_area[i]-destination[i%2];
         }
         reference.curve=curve;
+        reference.process_black=curve && !expert.tone.output_min && profile_processes_black(curve->processing);
         reference.studio_peak=r->studio_peak;
         memcpy(reference.expert_shape,expert.tone_shape,sizeof(reference.expert_shape));
         reference.expert_pq_cap=cb1_hdr10_expert_ceiling(policy);
@@ -3535,9 +3550,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         pl_shader_cb1_sample_dynamic_peak(p->sh,render->curve->dynamic_peak,&plan->source.color,true,render->dynamic_area);
     const bool preserve_black=!plan->tone.output_min;
     const struct pl_cb1_processing *processing = render->curve ? render->curve->processing : NULL;
-    float adjusted_black[3]={0};
-    pl_cb1_processing_calibrate(processing,adjusted_black);
-    const bool lift_black=adjusted_black[0]>0 || adjusted_black[1]>0 || adjusted_black[2]>0;
+    const bool lift_black=preserve_black && profile_processes_black(processing);
     /* Exact signal black only needs the mapper when a calibrated floor is set.
      * With an optional peak sample, defer the same exact-black return until
      * the reduction: black is a real zero-nit sample, not a missing value. */
@@ -3623,12 +3636,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         return (struct pl_hook_res){.failed=true};
     if (trimmed && render->studio_peak)
         pl_shader_cb1_sample_peak(p->sh,render->studio_peak,target,NULL);
-    render->rendered=trimmed && pl_shader_cb1_apply_processing_at_cap(p->sh,render->state,processing,target,
-            plan->creative.policy.tv.peak_nits,cb1_hdr10_expert_linear_cap(&plan->creative.policy));
-    if (render->rendered && render->curve &&
-        pl_cb1_dynamic_mapping(render->curve->hdr_mapping.mode) &&
-        pl_cb1_mapping_limits_output(render->curve->hdr_mapping))
-        pl_shader_cb1_dynamic_cap(p->sh,render->curve->hdr_mapping.target_peak);
+    render->rendered=trimmed && player_led_processing(p->sh,render->state,processing,target,
+        &plan->creative.policy,replace?&render->curve->hdr_mapping:NULL);
     if (render->rendered && sample_black)
         render->rendered=pl_shader_custom(p->sh,&zero);
     if (render->rendered && render->studio_peak && !render->detail)
