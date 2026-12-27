@@ -28,7 +28,7 @@
   "src/CMakeLists.txt": "2a86573d0457b6dcd888d2207f6c737a589547099d1aba1714155a577d61ba03",
   "src/dvbridge_core.c": "4d112fdd7ad9816424958f87c2e7fee0e1dd78dac2ab3f90ba66dc7d2e04a4b1",
   "src/dvbridge_core.h": "6ac5181006faacfbe291f660b8530e4697f58ad267980e43facb7c8a38849605",
-  "src/dvbridge_creative.c": "4b6be85718ce9d429fac958b0256a060fd5a75701d2be28970760cca6e1c6e1b",
+  "src/dvbridge_creative.c": "966717d07282aa3a40b5047237a373ba89142f2ee4e084c32589fc37adb65328",
   "src/dvbridge_creative.h": "d3367664997b84560aadca059b0e762c1f8e9578f5be8dd0bd34f58c71b901a2",
   "src/dvbridge_metadata.h": "c5ea1baabb5adff815565036a58d47d06bae6e06b62243763dae60af8646ac80",
   "src/dvbridge_pack_sources.h.in": "167f03c10669f5ce95eb96373bab80fafaca165a13a5f1478c620d01158a907a",

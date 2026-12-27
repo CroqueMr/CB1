@@ -380,6 +380,122 @@ static void l10_equivalent_primaries(void)
     av_free(m);
 }
 
+static AVDOVIDmData l10_xy(unsigned id,unsigned peak,const int xy[8])
+{
+    AVDOVIDmData t=target_l10(id,peak,0);
+    t.l10.target_primary_index=t.dvbridge_original_bytes[4]=255;
+    t.dvbridge_original_length=21;
+    write_xy_words(&t.l10.target_display_primaries,t.dvbridge_original_bytes+5,xy);
+    return t;
+}
+
+static void player_led_l10_edid_cell(void)
+{
+    static const struct {
+        unsigned pq,version,preset;
+        double nits,reported[6],fitted[6];
+    } displays[]={
+        {3079,1,48,1000,{174,82,68,177,38,15},
+            {.678820917,.319389288,.265625,.69140625,.1484375,.05859375}},
+        {3079,1,49,1000,{181,75,44,204,34,12},
+            {.707001599,.292937161,.17105914,.796005826,.1328125,.046875}},
+        {3485,2,49,2484.75237953,{176,80,63,180,38,13},
+            {.686872540034,.3118315377,.24609375,.703125,.147480345728,.0530262825808}},
+    };
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    av_dovi_get_ext(m,0)->l1.max_pq=3696;
+    av_dovi_get_ext(m,1)->l2.trim_slope=3072;
+    *av_dovi_get_ext(m,2)=l3_offsets(2048,2048,2112);
+    *av_dovi_get_ext(m,3)=(AVDOVIDmData){.level=9,.l9={.source_primary_index=0},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=1,.dvbridge_original_bytes={0}};
+    *av_dovi_get_ext(m,4)=(AVDOVIDmData){.level=254,.l254={0,2},
+        .dvbridge_raw_magic=0x41424456,.dvbridge_original_length=2,.dvbridge_original_bytes={0,2}};
+    const AVDOVIDmData trim=player_led_colour_anchor(70,2048,2432);
+    for(unsigned route=0;route<2;route++)
+    for(unsigned i=0;i<sizeof(displays)/sizeof(displays[0]);i++){
+        struct dvbridge_policy p={.revision=1,.lldv_edid_generation=1,.lldv_edid_version=displays[i].version,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={displays[i].nits,DVBRIDGE_PANEL_OLED,i?DVBRIDGE_GAMUT_BT2020:DVBRIDGE_GAMUT_P3_D65}};
+        const unsigned peak=displays[i].pq;
+        av_dovi_get_ext(m,1)->l2.target_max_pq=peak;
+        int xy[8]={[6]=10246,[7]=10780};
+        for(unsigned j=0;j<6;j++){
+            p.lldv_primaries[j]=displays[i].fitted[j];
+            p.lldv_reported_primaries[j]=displays[i].reported[j]/256;
+            xy[j]=lround(32767*p.lldv_reported_primaries[j]);
+        }
+        p.lldv_trim_gamut=dvbridge_lldv_trim_gamut(p.lldv_reported_primaries);
+        const int red=xy[0];
+        struct cb1_hdr10_expert_plan plan;
+        struct dvbridge_cm4_coefficients c,standard;
+        *av_dovi_get_ext(m,5)=trim;
+        m->num_ext_blocks=7;
+        /* G5 Rx - 37 and - 36 straddle the implicit master on the colour
+         * axis. Both are inside the same reported cell, unlike Rx - 64. */
+        const int offset[]={0,-1,-36,-37,-63,-64,-1};
+        for(unsigned k=0;k<sizeof(offset)/sizeof(offset[0]);k++){
+            xy[0]=red+offset[k];
+            xy[7]=10780+(k==6);
+            *av_dovi_get_ext(m,6)=l10_xy(70,peak,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            if(k>=5){
+                assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+                assert(plan.creative.l2_coverage.applied && !plan.creative.l8_coverage.applied);
+                continue;
+            }
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4 && !plan.creative.l2_coverage.applied);
+            assert(plan.creative.cm4_lower.target.display_index==70 && plan.creative.cm4_upper.target.display_index==70);
+            assert(plan.tone_shape[0]==0 && plan.tone.input_avg==1628.f/4095 && (plan.creative.applied_levels&(1u<<3)));
+            assert(plan.creative.l8_coverage.applied==16 && (c.saturation_gain-1)*4096==384);
+            assert(lround(plan.creative.cm4_lower.target.primaries.red.x*32767)==xy[0]);
+        }
+        xy[7]=10780;
+        /* At different peaks, the actual L10 coordinates still determine the projection. */
+        for(int d=-1;d<=1;d+=2){
+            xy[0]=red-37;
+            *av_dovi_get_ext(m,6)=l10_xy(70,peak+d,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            const double sg=(c.saturation_gain-1)*4096;
+            if(!i)assert(sg>340 && sg<346);
+            if(i==2)assert(sg==0);
+        }
+        xy[0]=red-1;
+        const AVDOVIDmData near=l10_xy(70,peak,xy);
+        const AVDOVIDmData preset=player_led_colour_anchor(displays[i].preset,2048,1920);
+        *av_dovi_get_ext(m,5)=preset;
+        m->num_ext_blocks=6;
+        assert(cb1_player_led_prepare(&plan,&standard,&p,m,bytes,false));
+        for(unsigned order=0;order<2;order++){
+            *av_dovi_get_ext(m,5+order)=trim;
+            *av_dovi_get_ext(m,6-order)=preset;
+            *av_dovi_get_ext(m,7)=near;
+            m->num_ext_blocks=8;
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.cm4_lower.target.display_index==displays[i].preset);
+            assert(c.saturation_gain==standard.saturation_gain);
+            *av_dovi_get_ext(m,6-order)=player_led_colour_anchor(71,2048,1920);
+            *av_dovi_get_ext(m,7+order)=near;
+            m->num_ext_blocks=9;
+            xy[0]=red;
+            *av_dovi_get_ext(m,8-order)=l10_xy(71,peak,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.cm4_lower.target.display_index==71 && c.saturation_gain==1-128./4096);
+            *av_dovi_get_ext(m,9)=player_led_colour_anchor(71,2048,2432);
+            m->num_ext_blocks=10;
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+            m->num_ext_blocks=9;
+            /* Distinct conflicting grades in the same EDID cell cannot elect one another. */
+            xy[0]=red-2;
+            *av_dovi_get_ext(m,8-order)=l10_xy(71,peak,xy);
+            assert(cb1_player_led_prepare(&plan,&c,&p,m,bytes,false));
+            assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM29_COMPATIBILITY);
+        }
+    }
+    av_free(m);
+}
+
 static void home_reference_colour(void)
 {
     size_t bytes;
@@ -1714,6 +1830,7 @@ int main(void)
     player_led_clip_sign();
     l9_equivalent_primaries();
     l10_equivalent_primaries();
+    player_led_l10_edid_cell();
     home_reference_colour();
     neutral_master_position();
     player_led_effective_controls();
