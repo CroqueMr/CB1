@@ -446,7 +446,6 @@ struct reference_hook {
     struct pl_color_space creative_source, creative_target;
     struct pl_color_map_params creative_mapper;
     pl_shader_obj *creative_state;
-    pl_tex pq_encoder;
 };
 static bool player_led_convert(pl_shader shader,const struct pl_raw_primaries *from,
                                const struct pl_raw_primaries *to,const char *uniform);
@@ -949,6 +948,19 @@ static struct pl_hook_res reference_detail(void *priv,const struct pl_hook_param
         .repr=p->repr,.components=p->components,.rect=p->rect};
 }
 
+/* ST 2084. Form z=(1-v)/(1+v) directly from the PQ rational v.
+ * This avoids rounding v near 1 before the large exponent. For
+ * 0..10000 nits z <= 21/235, so the omitted terms in -2*atanh(z)
+ * after z^7 contribute less than 1e-10 to log(v). */
+/* Keep the 203-nit normalization in the log domain. Rounding a scaled
+ * linear value before the PQ power can change a 12-bit transport code. */
+#define PLAYER_LED_PQ_BODY \
+    "{bvec3 positive=greaterThan(color.rgb,vec3(0.0));\n" \
+    "vec3 l=log2(mix(vec3(1.0),color.rgb,positive))+log2(203.0/10000.0);\n" \
+    "vec3 r=mix(vec3(0.0),exp2(l*(2610.0/16384.0)),positive);\n" \
+    "vec3 z=21.0*(1.0-r)/(235.0+4805.0*r), u=z*z;\n" \
+    "color.rgb=exp((-2523.0/16.0)*z*(1.0+u*(1.0/3.0+u*(1.0/5.0+u/7.0))));}\n"
+
 static struct pl_hook_res reference_output(void *priv, const struct pl_hook_params *p)
 {
     struct reference_hook *h = priv;
@@ -993,6 +1005,9 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             if (replace)
                 args.dst.hdr.min_luma = h->creative_plan.policy.expert_black_nits;
             else {
+                if (h->expert_tone.function==&pl_tone_map_clip &&
+                    h->creative_plan.policy.expert_black_nits>0)
+                    args.dst.hdr.min_luma=h->creative_plan.policy.expert_black_nits;
                 args.cb1_cm4=h->expert_scene;
                 memcpy(args.cb1_tone_shape,h->expert_shape,sizeof(args.cb1_tone_shape));
             }
@@ -1089,20 +1104,15 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
         {.var=pl_var_int("reference_keep_black"),.data=&keep_black,.dynamic=true},
         {.var=pl_var_mat3("reference_xyz"),.data=&h->to_xyz,.dynamic=true},
     };
-    struct pl_shader_desc encoder_desc={
-        .desc={.name="reference_pq_encoder",.type=PL_DESC_SAMPLED_TEX},
-        .binding={.object=h->pq_encoder,.sample_mode=PL_TEX_SAMPLE_LINEAR},
-    };
-    const char *conversion_body = h->pq_encoder ?
+    /* A non-linear reconstruction already binds the same PQ encoder.
+     * libplacebo rejects a second binding of a texture in one pass. */
+    /* Share the analytic player-led encoder. A filtered PQ lookup can
+     * cross a transport half-step even on a perfectly neutral FEL ramp. */
+    const char *conversion_body = h->expert ?
         "color.rgb=CB1_REFERENCE_TRANSFORM(color.rgb);\n"
         "bvec3 zero=lessThanEqual(color.rgb,vec3(0.0));\n"
-        "vec3 linear=clamp(color.rgb*(203.0/10000.0),0.0,1.0);\n"
-        "vec3 u=sqrt(sqrt(linear));\n"
-        "vec3 encoded=vec3(\n"
-        " texture(reference_pq_encoder,vec2((u.r*4095.0+0.5)/4096.0,0.5)).r,\n"
-        " texture(reference_pq_encoder,vec2((u.g*4095.0+0.5)/4096.0,0.5)).r,\n"
-        " texture(reference_pq_encoder,vec2((u.b*4095.0+0.5)/4096.0,0.5)).r);\n"
-        "color.rgb=mix(encoded,vec3(0.0),zero);\n"
+        PLAYER_LED_PQ_BODY
+        "color.rgb=mix(color.rgb,vec3(0.0),zero);\n"
         "if((dvbridge_signal_black && reference_keep_black!=0) || gl_FragCoord.x<reference_area.x || gl_FragCoord.x>=reference_area.z || "
         "gl_FragCoord.y<reference_area.y || gl_FragCoord.y>=reference_area.w)color=vec4(0,0,0,1);\n" :
         "color.rgb=CB1_REFERENCE_TRANSFORM(color.rgb);\n"
@@ -1117,8 +1127,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
         .header=h->composed_matrix ? "#define CB1_REFERENCE_TRANSFORM(v) (reference_bt2020*(v))\n" :
             "#define CB1_REFERENCE_TRANSFORM(v) (reference_bt2020*(reference_xyz*(v)))\n",
         .description="Expert nominal LINEAR to BT2020 PQ before caller overlays",
-        .body=conversion_body,.descriptors=h->pq_encoder?&encoder_desc:NULL,
-        .num_descriptors=h->pq_encoder?1:0};
+        .body=conversion_body};
     h->failed = h->failed || !pl_shader_custom(p->sh, &conversion);
     if(h->expert){
         struct pl_shader_var var={.var=pl_var_float("expert_pq_ceiling"),.data=&h->expert_pq_cap,.dynamic=true};
@@ -2791,12 +2800,6 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         .to_xyz=pl_get_rgb2xyz_matrix(pl_raw_primaries_get(target.color.primaries)),
         .to_bt2020=pl_get_xyz2rgb_matrix(pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020)),
     };
-    /* A non-linear reconstruction already binds the same PQ encoder.
-     * libplacebo rejects a second binding of a texture in one pass. */
-    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT &&
-       (params.cb1_dovi_linear || !params.cb1_processing ||
-        !(params.cb1_processing->groups & CB1_PROCESSING_COLOUR)))
-        reference.pq_encoder=cb1_processing_pq_encoder(&r->processing,r->gpu);
     params.cb1_hook_color_space=params.cb1_dovi_linear;
     float native_detail=0;
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
@@ -3447,6 +3450,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         const struct pl_cb1_luminance_curve base = {.hdr_mapping=render->curve->hdr_mapping};
         pl_shader_color_map_cb1_curve(p->sh,&mapper,&args,&base);
     } else {
+        if (plan->tone.function==&pl_tone_map_clip && floor_nits>0)
+            args.dst.hdr.min_luma=floor_nits;
         args.cb1_cm4 = plan->scene;
         memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
         pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &mapper, &args, NULL,
@@ -3465,11 +3470,13 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
        !creative_cm4_shader(p->sh,&render->cm4,target,&plan->creative.cm4_output.primaries,replace))
         return (struct pl_hook_res){.failed=true};
     /* libplacebo's final plane swizzle clips to [0,1], even on float targets. */
-    float relative=PL_COLOR_SDR_WHITE/plan->creative.policy.tv.peak_nits;
-    struct pl_shader_var output_scale={.var=pl_var_float("player_led_relative"),.data=&relative,.dynamic=true};
+    /* Divide by the packer's scale. Rounding its reciprocal independently
+     * can move a neutral sample across a 12-bit half-step. */
+    const float peak=plan->creative.policy.tv.peak_nits/PL_COLOR_SDR_WHITE;
+    struct pl_shader_var output_scale={.var=pl_var_float("player_led_peak"),.data=&peak,.dynamic=true};
     const struct pl_custom_shader output={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
         .variables=&output_scale,.num_variables=1,
-        .body="color.rgb*=player_led_relative;\n"
+        .body="color.rgb/=player_led_peak;\n"
               "color=CB1_LLDV_FINISH(color);\n",
         .description="Store linear RGB relative to target peak"};
     const bool trimmed=cb1_hdr10_expert_trim(p->sh,&plan->creative,plan->target.primaries) &&
@@ -3862,15 +3869,9 @@ pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
 
 static bool player_led_pq(pl_shader sh)
 {
-    /* ST 2084. Form z=(1-v)/(1+v) directly from the PQ rational v.
-     * This avoids rounding v near 1 before the large exponent. For
-     * 0..10000 nits z <= 21/235, so the omitted terms in -2*atanh(z)
-     * after z^7 contribute less than 1e-10 to log(v). */
     return pl_shader_custom(sh,&(struct pl_custom_shader){
         .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
-        .body="{vec3 r=pow(max(color.rgb,0.0)*(203.0/10000.0),vec3(2610.0/16384.0));\n"
-              "vec3 z=21.0*(1.0-r)/(235.0+4805.0*r), u=z*z;\n"
-              "color.rgb=exp((-2523.0/16.0)*z*(1.0+u*(1.0/3.0+u*(1.0/5.0+u/7.0))));}\n",
+        .body=PLAYER_LED_PQ_BODY,
         .description="Encode player-led PQ"});
 }
 
