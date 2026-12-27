@@ -1241,8 +1241,9 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         }
     }
     if(p.cm4 && !cm4_targets(m,&p,player_led))return out->status;
-    const bool cm4_analysis_only=player_led && versions==1 && authored_cm4 && l3 &&
-        p.cm4_targets==DVBRIDGE_CM4_NO_CONTROLS;
+    const bool typed_cm4=player_led && versions==1 && authored_cm4;
+    const bool implicit_cm4=player_led && !versions && l3;
+    const bool cm4_analysis_only=typed_cm4 && l3 && p.cm4_targets==DVBRIDGE_CM4_NO_CONTROLS;
     if(l1){
         double effective[3]={l1->min_pq,l1->max_pq,l1->avg_pq};
         /* L3 is signed normalized PQ; L1 uses full-range 12-bit PQ. */
@@ -1251,7 +1252,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             effective[2]+=((int)l3->l3.avg_pq_offset-2048)*(4095.0/2048.0);}
         if(display_curve && effective[0]<0)effective[0]=0;
         /* A maximum that rounds to black is still a representable endpoint. */
-        if(cm4_analysis_only && effective[1]<0 && effective[1]>-.5)effective[1]=0;
+        if((typed_cm4 || implicit_cm4) && effective[1]<0 && effective[1]>-.5)effective[1]=0;
         if(player_led && l3 && effective[1]>4095)effective[1]=4095;
         /* An extreme midtone offset can cross either valid scene bound.
          * Keep independently authored endpoints on the player-led curve. */
@@ -1267,8 +1268,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         }
         for(int j=0;j<3;j++)p.analysis[j]=(uint16_t)floor(effective[j]+.5);
         p.analysis_valid=!invalid;
-        p.authored_cm4_analysis=player_led &&
-            ((versions==1 && authored_cm4) || (!versions && l3 && !invalid));
+        p.authored_cm4_analysis=typed_cm4 || (implicit_cm4 && !invalid);
         p.l1_present=policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT || p.analysis[1]>0;
         p.l3_present=l3!=NULL;
     }

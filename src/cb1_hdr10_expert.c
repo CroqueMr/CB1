@@ -78,6 +78,20 @@ static unsigned scene_clip(unsigned maximum,unsigned minimum,double strength)
     return lround(fmin(4095, fmax(lower, adjusted)));
 }
 
+static float scene_shadow(const struct pl_tone_map_params *t,float floor)
+{
+    const float s=t->input_max,b=t->input_min,d=t->output_max;
+    /* The warp is normalized by s-b. Its strength peaks where
+     * s*s - 2*d*s + d*b = 0. Hold that strength beyond the peak. */
+    const float turn=d+sqrtf(d*(d-b));
+    const float stop=fminf(s,turn);
+    float offset=(stop-d)/stop*(floor-b);
+    if(s>turn)offset*=(s-b)/(turn-b);
+    /* Match the half-span limit of the lower-quarter LUT warp. */
+    const float step=(s-b)/(t->lut_size-1);
+    return fminf(offset,.5f*((t->lut_size-1)/4)*step);
+}
+
 static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coefficients *cm4,
     const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired,bool disable_l2,bool base_replaced)
 {
@@ -170,12 +184,12 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         .output_min=black_pq,
         .output_max=target_pq,.lut_size=nits(maximum)<=peak?4096:1024};
     const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
+    const float floor=fmaxf(black_pq,minimum/4095.f);
     if(compressed && scene_pivot){
         p.tone.cb1_cm4_pivot=true;
         /* Anchor the shadow warp at display black, independently of how
          * the scene minimum was split between L1 and L3. */
-        const float pressure=(p.tone.input_max-target_pq)/p.tone.input_max;
-        p.shadow_offset=pressure*fmaxf(0,minimum/4095.f-black_pq);
+        p.shadow_offset=scene_shadow(&p.tone,floor);
     }
     if(use_cm4_analysis && analysis && l1 && p.creative.l3_present){
         /* Mid Contrast uses the scene range and pivot even without highlight
@@ -183,11 +197,24 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         const unsigned original_avg=fmin(l1_maximum,l1->avg_pq);
         const bool pivot_changed=average!=original_avg;
         const bool range_changed=maximum!=l1_maximum;
-        const bool floor_changed=fmaxf(black_pq,minimum/4095.f)!=
-                                 fmaxf(black_pq,l1->min_pq/4095.f);
-        if((compressed && scene_pivot && (floor_changed || pivot_changed)) ||
-           (range_changed && (compressed || scene_saturation || nits(l1_maximum)>peak)) ||
-           (p.mid_contrast_bias && (floor_changed || pivot_changed || range_changed)))
+        const float old_floor=fmaxf(black_pq,l1->min_pq/4095.f);
+        const bool contrast_changed=p.mid_contrast_bias &&
+            (maximum/4095.f>floor || l1_maximum/4095.f>old_floor) &&
+            (range_changed || floor!=old_floor ||
+             fmaxf(floor,p.tone.input_avg)!=fmaxf(old_floor,original_avg/4095.f));
+        /* Generic ST also consumes the mean, but only inside its knee window. */
+        bool used_pivot=pivot_changed;
+        if(!scene_pivot && compressed && pivot_changed){
+            const float span=p.tone.input_max-black_pq;
+            const float low=black_pq+span*p.tone.constants.knee_minimum;
+            const float high=black_pq+span*p.tone.constants.knee_maximum;
+            used_pivot=fmaxf(p.tone.input_avg,original_avg/4095.f)>low &&
+                       fminf(p.tone.input_avg,original_avg/4095.f)<high;
+        }
+        const bool shadow_changed=compressed && scene_pivot && floor!=old_floor &&
+            p.shadow_offset!=scene_shadow(&p.tone,old_floor);
+        if((compressed && used_pivot) || shadow_changed || contrast_changed ||
+           (range_changed && (compressed || scene_saturation || nits(l1_maximum)>peak)))
             p.creative.applied_levels|=1u<<3;
     }
     p.source.color.hdr.min_luma=PL_COLOR_HDR_BLACK;

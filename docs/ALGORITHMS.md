@@ -173,13 +173,19 @@ log(a) = M - s*(t-d) + (H-M+s*(h-d))*z^3*(4-3*z)
 If the anchors do not satisfy `L > M > H > 0` and `h > d`, use
 `log(a) = (1-t)*L`. The adaptation stays ordered beyond the knee window.
 A higher mean cannot lift the base curve. Both endpoints remain fixed.
+At a fixed mean, increasing S must also preserve midtone order. For each
+compressed PQ12 peak up to S, compute the physical black tangent
+`G = a*(T-B)/(S-B)`. Use the lowest G through the current peak and recover
+`a = G*(S-B)/(T-B)` for that peak. This preserves the rational and its
+endpoints even where the unconstrained tangent would increase.
 Only the CPU evaluator uses double precision for these PQ conversions.
 Scenes within the target retain the native clip path.
 
-In compression, shift shadow sampling by
-`(1-PQ(T)/PQ(S))*max(0, PQ(scene_min)-PQ(B))` in the lowest quarter of
-the same LUT. The warp leaves the endpoints fixed, vanishes as compression
-disappears and depends only on the resolved minimum and the target.
+In compression, let `u = PQ(S)`, `v = PQ(T)` and `b = PQ(B)`. The normalized
+shadow shift in the lowest quarter of the LUT is proportional to
+`(1-v/u)*max(0, PQ(scene_min)-b)/(u-b)`. This reaches its maximum at
+`u = v + sqrt(v*(v-b))`. Hold that strength at larger peaks. The shift is
+limited to half the affected span and vanishes as compression disappears.
 Missing/unusable L1 uses static descriptors from the same frame.
 Malformed or contradictory metadata is rejected.
 
@@ -246,7 +252,10 @@ the original L1 scene statistics without reapplying L3 offsets. On CM4, a
 signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
 A measured L1 average of zero remains distinct from missing scene analysis. A player-led L3 maximum above full scale
 saturates at 4095 before the average is bounded. A maximum within half a
-code below black rounds to zero. Crossed endpoints retain the L1 fallback.
+code below black rounds to zero with or without a neutral L8. Crossed
+endpoints retain the L1 fallback. Both outputs report L3 when its effective
+controls affect the curve, including the mean inside the generic ST knee
+window. A change fully absorbed by a clamp does not count on its own.
 For a decoded CM4 scene (L254 mode 0, version 2 or 3) with valid L3 and
 no L8, both player-led outputs retain the analysis and skip compatibility
 L2 including spatial detail. Appended carrier defaults keep the source
