@@ -262,6 +262,34 @@ static double wire_pq(double light, double peak)
     return pow((3424.0/4096+(2413.0/128)*x)/(1+(2392.0/128)*x),2523.0/32);
 }
 
+static double wire_nits(double pq)
+{
+    const double x=pow(pq,32.0/2523);
+    return 10000*pow(fmax(0,x-3424.0/4096)/(2413.0/128-2392.0/128*x),16384.0/2610);
+}
+
+/* The neutral Clip input uses the fixture's RPU matrix. Locate the knots
+ * independently on the fixed ST 2094-10 reference, then interpolate nits. */
+static double profile_segment_nits(const struct dvbridge_curve_config *curve,unsigned y10)
+{
+    const double black=curve->black_nits,peak=curve->target_nits;
+    const double light=fmax(black,wire_nits((y10-64)*9574.0/(8192*1024)));
+    const double low=black?wire_pq(1,black):0;
+    const double x=wire_nits(.4),y=wire_nits(.6*.4+.4*(.6*low+.4*wire_pq(1,peak)));
+    const double a=(y-black)*(10000-x)/(x*(peak-y));
+    double left=black,base=black;
+    for(unsigned i=1;i<curve->num_points;i++){
+        const double s=curve->points[i].source_nits;
+        const double right=black+(peak-black)*a*s/(10000+(a-1)*s);
+        const double top=fmax(black,curve->points[i].output_nits);
+        if(light<=right)
+            return base+(top-base)*(light-left)/(right-left);
+        left=right;
+        base=top;
+    }
+    return base;
+}
+
 static AVDOVIMetadata *canonical_fixture(size_t *bytes)
 {
     AVDOVIMetadata *meta=expert_fixture(bytes,false);
@@ -286,19 +314,25 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
     AVDOVIMetadata *m=canonical_fixture(&bytes);
     av_dovi_get_color(m)->source_max_pq=3696;
     struct dvbridge_identity id={123,0,p.revision};
-    enum { CHROMA, L2_WHITE, REJECT, RECOVER, STEEP_BLACK, STEEP_WHITE, FLAT_BLACK };
-    for(int test=CHROMA;test<=FLAT_BLACK;test++){
+    enum { CHROMA, L2_WHITE, REJECT, RECOVER, STEEP_BLACK, STEEP_WHITE, FLAT_BLACK,
+           LCD_KNEE, OLED_KNEE, PLATEAU };
+    for(int test=CHROMA;test<=PLATEAU;test++){
         /* A 4:2:0 average of Cb 512 and 820 drives B' above 1 on the
          * bright sample. Both original 4:4:4 colours fit below 1000 nits. */
         const unsigned edge[]={721,150,721,150,150,721,150,721};
         const unsigned ramp[]={64,99,171,256,380,512,786,940};
-        struct pl_frame src=ramp_frame(gpu,8,8,test==CHROMA?666:512,512,test==CHROMA?edge:ramp);
+        const unsigned last=test==LCD_KNEE?258:test==OLED_KNEE?136:71;
+        const unsigned shadow[]={64,65,66,67,68,69,last-1,last};
+        const bool segment=test>=LCD_KNEE;
+        struct pl_frame src=ramp_frame(gpu,8,8,test==CHROMA?666:512,512,
+                                       test==CHROMA?edge:segment?shadow:ramp);
         src.repr.levels=PL_COLOR_LEVELS_LIMITED;
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,
             .l1={0,test==CHROMA?3100:test==L2_WHITE?3696:3000,1500}};
         m->num_ext_blocks=test==L2_WHITE?2:1;
         p.tv.peak_nits=test==STEEP_WHITE?2723:1000;
         p.expert_black_nits=test==FLAT_BLACK?.283:test==STEEP_BLACK?.1493:test>=REJECT?.5:.005;
+        if(segment)p.expert_black_nits=test==LCD_KNEE?.005:0;
         id.revision=++p.revision;
         struct dvbridge_curve_config curve={.revision=p.revision,.source_hdr=true,
             .output_hdr10=true,.target_nits=p.tv.peak_nits,.sdr_white_nits=203,.black_nits=p.expert_black_nits,
@@ -314,6 +348,16 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
             curve.points[1]=test==STEEP_BLACK?(struct dvbridge_curve_point){.004,1.5}:
                 (struct dvbridge_curve_point){9800,1700};
             curve.points[2].output_nits=p.tv.peak_nits;
+        }else if(segment){
+            /* Sample immediately above a black plateau and across a flat
+             * interior segment whose gain varies rapidly near zero. */
+            const float knee=test==LCD_KNEE?5:.3f;
+            curve.num_points=4;
+            curve.points[1]=test==PLATEAU?(struct dvbridge_curve_point){.00002f,1}:
+                (struct dvbridge_curve_point){knee,0};
+            curve.points[2]=test==PLATEAU?(struct dvbridge_curve_point){1,1}:
+                (struct dvbridge_curve_point){2*knee,2*knee};
+            curve.points[3]=(struct dvbridge_curve_point){10000,1000};
         }else if(test>=REJECT){
             /* Reject sub-cell spacing, then reuse the very same hooks
              * with two resolvable knots above the 0.5 nit floor. */
@@ -355,7 +399,10 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
                     if(edge[i]==721)assert(y==(bits==10?639*4:2558));
                 }else{
                     assert(c==2048);
-                    if(test==FLAT_BLACK || (test==STEEP_BLACK && i<2))
+                    if(segment){
+                        const double light=profile_segment_nits(&curve,shadow[i]);
+                        assert(y==256+step*lround(3504*wire_pq(1,light)/step));
+                    }else if(test==FLAT_BLACK || (test==STEEP_BLACK && i<2))
                         assert(y==256+step*lround(black));
                     else if(i==7)
                         assert(y==256+step*(!dv && test!=L2_WHITE?floor(white):round(white)));

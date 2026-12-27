@@ -148,9 +148,10 @@ applies to the reconstructed signal. Linear working RGB and intermediate
 PQ operations retain their existing headroom.
 
 A Studio point curve grades display light after the creative trims and
-before the remaining profile processing. For a capped target the gain table
-uses the same [PQ(B), PQ(T)] interval as knot validation. Floor and peak
-neutrals address the end texels directly. The first and last authored
+before the remaining profile processing. For a capped target, locate the
+knots on the fixed ST 2094-10 response and interpolate output luminance
+directly between adjacent knots in linear light. This preserves a flat
+segment and the first step above its knee. The first and last authored
 outputs bound the adjusted luminance, with the physical floor and peak
 applied. A lower authored white remains lower. An unresolvable profile
 fails the frame without disabling the output hook for a subsequent edit.
@@ -252,6 +253,13 @@ without declaring a transfer. Both player-led outputs use the indexed
 primaries when all eight explicit signed coordinates, including white,
 match an L10 index (0 to 2) on the 32767 grid. This keeps equivalent
 descriptions independent of their order and leaves the RPU intact.
+If no eligible HDR target remains, a single custom target may match the
+display at VSVDB v1/v2 precision. Its six RGB coordinates must round to
+the reported 1/256 grid values. White must still match at L10 precision.
+At the same PQ peak, this grade occupies the display position on the
+colour axis. At other peaks the original L10 coordinates still determine
+its projection. Unknown targets, conflicting trims or multiple candidate
+matches disable this fallback.
 Explicit non-PQ transfers remain excluded. L8 Highlight Clipping moves the effective L1/L3 scene
 maximum by the signed clip word in PQ12 before the tone LUT is generated.
 The adjusted maximum keeps one code above the effective scene minimum
