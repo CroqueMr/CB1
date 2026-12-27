@@ -12,16 +12,19 @@ struct dvbridge_context;
 struct dvbridge_candidate;
 /* Render-thread confined. Destroy all candidates before their owning context. */
 
-#define DVBRIDGE_TARGET_API 4
+#define DVBRIDGE_TARGET_API 5
 struct dvbridge_geometry {
     int source_width, source_height;
     int x, y, width, height;
     int target_width, target_height;
     float crop[4]; /* Native visible source rect; all zero keeps the full source. */
     float placement[4]; /* Native physical destination; zero keeps integer bounds. */
-    bool ignore_l5; /* Explicit encoded-raster active-area override. */
+    bool ignore_l5; /* Ignore authored offsets and signal zero offsets on output. */
     bool linear_zoom; /* Player selected bilinear fitting for this picture. */
     bool full_source_zoom; /* Only the display clips the complete decoded frame. */
+    /* Decoded-picture protection for profiles, in source pixels (L/R/T/B).
+     * This is never signalled to the display or used to select the view. */
+    unsigned picture_bars[4];
 };
 
 /* Zero/zero retains the legacy UHD C-call contract. Native adapters must supply

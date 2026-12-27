@@ -94,7 +94,7 @@ foreach(name fel_queue fel_source_time)
 endforeach()
 
 if(CB1_CURVE_TESTS_ONLY)
-  foreach(name policy frame_geometry presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition
+  foreach(name policy frame_geometry overlay_metadata presentation_transaction sdr_render sdr_direct_guards hdr10_expert_composition
                creative_cm4 player_led_pack player_led_cpu cmv40)
     add_executable(${name} ${name}.c)
     target_link_libraries(${name} PRIVATE dvbridge_core)

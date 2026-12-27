@@ -1590,6 +1590,38 @@ static void check_advanced_target(pl_gpu gpu,struct dvbridge_renderer *r,
         bool inside=x>=2 && x<6 && y>=1 && y<7;
         assert(inside ? masked[(y*8+x)*4+c]>0 : masked[(y*8+x)*4+c]==0);
     }
+    struct dvbridge_geometry uhd={3840,2160,0,0,3840,2160,3840,2160,.ignore_l5=true};
+    assert(dvbridge_reference_curve_geometry_supported(DVBRIDGE_MODE_MASTER_REFERENCE,uhd));
+    assert(dvbridge_reference_curve_geometry_supported(DVBRIDGE_MODE_STANDARD,uhd));
+    // The disabled route must derive protection from the picture only. Flip
+    // aspect ratio every frame, with deliberately contradictory L5 offsets.
+    struct dvbridge_geometry g={8,8,0,0,8,8,8,8,.ignore_l5=true};
+    const unsigned borders[][4]={{0,0,1,2},{2,1,0,0},{1,2,2,1},{0,0,0,0}};
+    for (unsigned f=0;f<4;f++) {
+        const unsigned *edge=borders[f];
+        struct pl_frame image=source_frame(gpu,8,8,false);
+        struct pl_tex_params params=image.planes[0].texture->params;
+        pl_tex_destroy(gpu,&image.planes[0].texture);
+        uint16_t y[8][8];
+        for (unsigned row=0;row<8;row++) for (unsigned x=0;x<8;x++) {
+            bool inside=row>=edge[2] && row<8-edge[3] && x>=edge[0] && x<8-edge[1];
+            y[row][x]=inside && (row!=4 || x!=4) ? 512<<6 : 0;
+        }
+        params.initial_data=y;
+        image.planes[0].texture=pl_tex_create(gpu,&params);
+        assert(dvbridge_profile_picture_area(r,&image,meta,bytes,&g));
+        assert(!memcmp(g.picture_bars,edge,sizeof(g.picture_bars)));
+        float actual[8*8*4];
+        assert(dvbridge_render_player_led_frame(r,&policy,&image,meta,bytes,1,1,output,NULL,
+            NULL,NULL,NULL,&profile,&g)==CB1_MASTER_READY);
+        reference_read(gpu,output,0,0,8,8,actual);
+        for(unsigned row=0;row<8;row++)for(unsigned x=0;x<8;x++)for(unsigned c=0;c<3;c++){
+            bool inside=row>=edge[2] && row<8-edge[3] && x>=edge[0] && x<8-edge[1];
+            float value=actual[(row*8+x)*4+c];
+            assert(inside ? value>0 : value==0);
+        }
+        free_source(gpu,image);
+    }
     *av_dovi_get_ext(meta,meta->num_ext_blocks)=*av_dovi_get_ext(meta,meta->num_ext_blocks-1);
     meta->num_ext_blocks++;
     assert(dvbridge_render_player_led_curve(r,&policy,source,meta,bytes,1,1,output,NULL,&profile)==CB1_MASTER_READY);
@@ -1946,6 +1978,11 @@ static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
             params.initial_data=y;
             src.planes[0].texture=pl_tex_create(gpu,&params);
             assert(src.planes[0].texture);
+            if (g.ignore_l5) {
+                assert(dvbridge_profile_picture_area(renderer,&src,meta,bytes,&g));
+                assert(g.picture_bars[2]==(variant ? 0 : 16));
+                assert(g.picture_bars[3]==(variant ? 0 : 32));
+            }
             /* Frame two consumes the histogram from frame one. */
             for(int i=1;i<=2;i++){
                 struct dvbridge_identity id={1,i,1};

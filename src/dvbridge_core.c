@@ -6,7 +6,7 @@
 struct dvbridge_context {
     struct dvbridge_dv state;
     uint64_t revision;
-    bool overlay_visible, overlay_presented;
+    bool overlay_visible, full_raster_presented;
 };
 
 struct dvbridge_candidate {
@@ -14,7 +14,7 @@ struct dvbridge_candidate {
     unsigned margins[4];
     const struct dvbridge_context *owner;
     uint64_t revision;
-    bool overlay_visible;
+    bool full_raster;
 };
 
 struct dvbridge_context *dvbridge_create(void)
@@ -31,7 +31,7 @@ void dvbridge_reset(struct dvbridge_context *context)
 {
     if (!context) return;
     memset(&context->state, 0, sizeof(context->state));
-    context->overlay_presented = false;
+    context->full_raster_presented = false;
     ++context->revision;
 }
 
@@ -111,18 +111,17 @@ bool dvbridge_frame_area(unsigned margins[4], const void *metadata, size_t bytes
     if (!native_crop && !dvbridge_dv_geometry(&area, geometry.source_width, geometry.source_height,
             geometry.x, geometry.y, geometry.width, geometry.height)) return false;
     unsigned offsets[4] = {0};
+    if (geometry.ignore_l5) memcpy(offsets, geometry.picture_bars, sizeof(offsets));
     unsigned levels = 0;
-    for (int i = 0; i < m->num_ext_blocks; ++i) {
+    for (int i = 0; !geometry.ignore_l5 && i < m->num_ext_blocks; ++i) {
         const AVDOVIDmData *e = av_dovi_get_ext(m, i);
         if (e->level != 5)
             continue;
         if (++levels > 1) return false;
-        if (!geometry.ignore_l5) {
-            offsets[0] = e->l5.left_offset;
-            offsets[1] = e->l5.right_offset;
-            offsets[2] = e->l5.top_offset;
-            offsets[3] = e->l5.bottom_offset;
-        }
+        offsets[0] = e->l5.left_offset;
+        offsets[1] = e->l5.right_offset;
+        offsets[2] = e->l5.top_offset;
+        offsets[3] = e->l5.bottom_offset;
     }
     unsigned computed[4];
     if(native_crop){
@@ -171,18 +170,18 @@ static struct dvbridge_candidate *prepare_output(
     /* Only the transmitted L5 changes; the caller masks with the source margins
      * before composing overlays. Both visibility edges refresh the display. */
     static const unsigned full_raster[4];
-    const bool overlay = context->overlay_visible;
-    const bool edge = context->state.frames && overlay != context->overlay_presented;
+    const bool clear_l5 = geometry.ignore_l5 || context->overlay_visible;
+    const bool edge = context->state.frames && clear_l5 != context->full_raster_presented;
     candidate->state.source_w=geometry.source_width;candidate->state.source_h=geometry.source_height;
     candidate->state.dest_x=geometry.x;candidate->state.dest_y=geometry.y;
     candidate->state.dest_w=geometry.width;candidate->state.dest_h=geometry.height;
     if (!dvbridge_dv_metadata_output(&candidate->state, metadata, pts,
-            overlay ? full_raster : margins, force_refresh || edge)) {
+            clear_l5 ? full_raster : margins, force_refresh || edge)) {
         free(candidate);
         return NULL;
     }
     memcpy(candidate->margins, margins, sizeof(margins));
-    candidate->overlay_visible = overlay;
+    candidate->full_raster = clear_l5;
     return candidate;
 }
 
@@ -233,7 +232,7 @@ bool dvbridge_commit(struct dvbridge_context *context, const struct dvbridge_can
     if (!context || !candidate || candidate->owner != context ||
         candidate->revision != context->revision) return false;
     context->state = candidate->state;
-    context->overlay_presented = candidate->overlay_visible;
+    context->full_raster_presented = candidate->full_raster;
     ++context->revision;
     return true;
 }
