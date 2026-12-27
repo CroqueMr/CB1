@@ -433,7 +433,7 @@ struct reference_hook {
     pl_shader scaled_shader;
     struct reference_resolve *quantize;
     bool called, failed;
-    bool expert, detail_applied, base_replaced;
+    bool expert, detail_applied, base_replaced, curve_rejected;
     struct pl_tone_map_params expert_tone;
     struct pl_cb1_cm4 expert_scene;
     float shadow_offset, mid_contrast_bias, detail, detail_area[4];
@@ -920,6 +920,7 @@ static bool player_led_l2_receipt(struct dvbridge_creative_plan *plan, bool base
     return !plan->l2_coverage.applied;
 }
 
+static const uint64_t reference_output_signature=0x4342315245460001ULL;
 static const uint64_t reference_detail_signature=0x4342314445540001ULL;
 static const uint64_t player_led_detail_signature=0x4342314445540002ULL;
 
@@ -964,6 +965,33 @@ static struct pl_hook_res reference_detail(void *priv,const struct pl_hook_param
     "vec3 r=mix(vec3(0.0),exp2(l*(2610.0/16384.0)),positive);\n" \
     "vec3 z=21.0*(1.0-r)/(235.0+4805.0*r), u=z*z;\n" \
     "color.rgb=exp((-2523.0/16.0)*z*(1.0+u*(1.0/3.0+u*(1.0/5.0+u/7.0))));}\n"
+
+/* Point profiles describe the result of the creative grade in display light. */
+static bool player_led_grade(pl_shader sh,pl_shader_obj *state,
+    const struct dvbridge_creative_plan *plan, const struct pl_tone_map_params *tone,
+    const struct pl_color_space *target, const struct pl_cb1_luminance_curve *curve,
+    bool *curve_rejected)
+{
+    if(!cb1_hdr10_expert_trim(sh,plan,target->primaries))return false;
+    if(!curve || !curve->count)return true;
+    /* Apply the display floor before building gains, even if a profile
+     * was authored for a lower black level. */
+    struct pl_cb1_luminance_curve points=*curve;
+    for(unsigned i=0;i<points.count;i++)
+        points.output[i]=fmaxf(points.output[i],plan->policy.expert_black_nits);
+    const bool ok=pl_shader_cb1_display_curve_at_cap(sh,state,&points,tone,&target->hdr.prim,
+        cb1_hdr10_expert_linear_cap(&plan->policy));
+    *curve_rejected=!ok && !pl_shader_is_failed(sh);
+    return ok;
+}
+
+/* A rejected curve fails this frame. It must not disable the shared
+ * output hook for subsequent profiles or clear unrelated errors. */
+static void reset_rejected_curve(pl_renderer renderer,uint64_t signature)
+{
+    pl_renderer_reset_errors(renderer,&(struct pl_render_errors){
+        .errors=PL_RENDER_ERR_HOOKS,.disabled_hooks=&signature,.num_disabled_hooks=1});
+}
 
 static struct pl_hook_res reference_output(void *priv, const struct pl_hook_params *p)
 {
@@ -1025,7 +1053,7 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
                         h->dynamic_area : sample_area);
             else
                 pl_shader_color_map_cb1_expert_mid_contrast(p->sh, &h->creative_mapper, &args,
-                    authored.count ? &authored : NULL, h->shadow_offset, h->mid_contrast_bias);
+                    NULL, h->shadow_offset, h->mid_contrast_bias);
             /* The adapter carries nominal RGB. Evaluate trims and the
              * output bound in the same display space as player_led_map. */
             const struct pl_raw_primaries *basis=pl_raw_primaries_get(h->creative_target.primaries);
@@ -1035,7 +1063,8 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
             if (h->cm4)
                 h->failed |= !creative_cm4_shader(p->sh,h->cm4,display,
                                                    &h->creative_plan.cm4_output.primaries,replace);
-            h->failed|=!cb1_hdr10_expert_trim(p->sh,&h->creative_plan,h->creative_target.primaries);
+            h->failed|=!player_led_grade(p->sh,h->creative_state,&h->creative_plan,&h->expert_tone,
+                &h->creative_target,&authored,&h->curve_rejected);
             if(edid)h->failed|=!player_led_convert(p->sh,display,basis,"expert_from_display");
             if(h->studio_peak)pl_shader_cb1_sample_peak(p->sh,h->studio_peak,
                 pl_raw_primaries_get(h->creative_target.primaries),sample_area);
@@ -2169,6 +2198,10 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
         struct pl_render_errors errors=pl_renderer_get_errors(r->renderer);
         ok=ok && !errors.errors && !errors.num_disabled_hooks &&
             (reference?reference->called && !reference->failed:mask->called && !mask->failed);
+        if(reference && reference->curve_rejected){
+            reset_rejected_curve(r->renderer,reference_output_signature);
+            return false;
+        }
         if(ok){
             if(processing_removed)r->processing_failed_groups|=optional;
             return true;
@@ -2844,7 +2877,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         v=reference.to_bt2020.m[i][j];reference.to_bt2020.m[i][j]=reference.to_bt2020.m[j][i];reference.to_bt2020.m[j][i]=v;
     }
     const struct pl_hook ref_hook = {.stages=PL_HOOK_SCALED|PL_HOOK_PRE_OUTPUT,
-        .input=PL_HOOK_SIG_COLOR,.priv=&reference,.hook=reference_output,.signature=0x4342315245460001ULL};
+        .input=PL_HOOK_SIG_COLOR,.priv=&reference,.hook=reference_output,.signature=reference_output_signature};
     const struct pl_hook detail_hook={.stages=PL_HOOK_SCALED,.input=PL_HOOK_SIG_TEX,
         .priv=&reference,.hook=reference_detail,.signature=reference_detail_signature};
     const struct pl_hook *ref_hooks[] = {&ref_hook,&detail_hook};
@@ -3261,7 +3294,7 @@ struct player_led_render {
     unsigned depth;
     const struct dvbridge_native_overlay *gui;
     float detail;
-    bool masked, rendered, detail_applied;
+    bool masked, rendered, detail_applied, curve_rejected;
 };
 
 /* An RGB to XYZ round trip can lift zero channels before PQ encoding. */
@@ -3435,7 +3468,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
      * shared endpoint exact through PQ and gain LUT interpolation. L8
      * colour-only trims preserve neutrals, L2 can also affect their gain. */
     const float floor_nits=plan->creative.policy.expert_black_nits;
-    const bool shared_floor=!render->curve || !render->curve->count || render->curve->output[0]==floor_nits;
+    const bool shared_floor=!render->curve || !render->curve->count || render->curve->output[0]<=floor_nits;
     /* The shadow warp only resamples interior LUT cells, never the first. */
     const bool plateau=floor_nits>0 && shared_floor && !replace &&
         !(plan->creative.applied_levels&(1u<<2)) &&
@@ -3485,10 +3518,8 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
         .body="color.rgb/=player_led_peak;\n"
               "color=CB1_LLDV_FINISH(color);\n",
         .description="Store linear RGB relative to target peak"};
-    const bool trimmed=cb1_hdr10_expert_trim(p->sh,&plan->creative,plan->target.primaries) &&
-        (!render->curve || !render->curve->count ||
-         pl_shader_cb1_display_curve_at_cap(p->sh,render->state,render->curve,&plan->tone,target,
-             processing && processing->lut_count ? cb1_hdr10_expert_linear_cap(&plan->creative.policy) : 0));
+    const bool trimmed=player_led_grade(p->sh,render->state,&plan->creative,&plan->tone,
+        &plan->target,render->curve,&render->curve_rejected);
     if(trimmed && sample_black && !pl_shader_custom(p->sh,&zero))
         return (struct pl_hook_res){.failed=true};
     if(trimmed && plateau && !pl_shader_custom(p->sh,&(struct pl_custom_shader){
@@ -3559,10 +3590,6 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
         return CB1_MASTER_UNSUPPORTED;
     struct pl_cb1_luminance_curve points = dvbridge_curve_active(config) ? luminance_curve(config,1) :
         (struct pl_cb1_luminance_curve){0};
-    /* Apply the display floor before building gains, even if a profile
-     * was authored for a lower black level. */
-    for(unsigned i=0;i<points.count;i++)
-        points.output[i]=fmaxf(points.output[i],policy->expert_black_nits);
     resolve_hdr_base(&points,source,metadata,bytes);
     resolve_dynamic_peak(r,&points,source,metadata,bytes,0,pts);
     struct player_led_render render={.state=&r->creative_state,.gui=gui,.curve=local_curve_active(&points) ? &points : NULL,.studio_peak=r->studio_peak};
@@ -3600,6 +3627,10 @@ static enum cb1_master_status render_player_led(struct dvbridge_renderer *r,
     const int *prune=full_gui || render.detail?NULL:active_rows;
     enum cb1_master_status status=cb1_master_reconstruct_hooks(r->renderer,source,metadata,bytes,
         pts,el_pts,target,hooks,count,prune,host);
+    if(render.curve_rejected){
+        reset_rejected_curve(r->renderer,hook.signature);
+        return CB1_MASTER_FAILED;
+    }
     if (r->studio_scope_active) {
         const struct pl_render_errors errors = pl_renderer_get_errors(r->renderer);
         if ((status != CB1_MASTER_READY || !render.rendered || errors.errors ||

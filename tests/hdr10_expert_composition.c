@@ -199,7 +199,7 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
         /* Warm cache transitions across a one-word Mid change. A Studio
          * curve may share the display floor or intentionally raise it. */
         if (pass!=ORIGINAL && targets[t].peak!=932 && targets[t].peak!=2622 && targets[t].black!=.283)continue;
-        if (pass>=SHARED_FLOOR && targets[t].black!=.283)continue;
+        if (pass>SHARED_FLOOR && targets[t].black!=.283)continue;
         const bool clip_scene=pass!=ORIGINAL && !compressed;
         *av_dovi_get_ext(m,0)=clip_scene ? (AVDOVIDmData){.level=1,.l1={0,3000,1512}} : l1;
         *av_dovi_get_ext(m,1)=clip_scene ? l3_offsets(2048,2048,2048) : l3;
@@ -219,8 +219,8 @@ static void check_fel_rounding(pl_gpu gpu, const struct pl_frame *base,
         p.revision=++id.revision;
         const double black=pass==RAISED_FLOOR?1:targets[t].black;
         const struct dvbridge_curve_config profile={.revision=p.revision,.source_hdr=true,
-            .output_hdr10=true,.target_nits=1000,.sdr_white_nits=203,.black_nits=pass==ZERO_FLOOR?0:black,
-            .num_points=3,.points={{0,0},{200,80},{10000,pass==LOW_WHITE?800:1000}}};
+            .output_hdr10=true,.target_nits=p.tv.peak_nits,.sdr_white_nits=203,.black_nits=pass==ZERO_FLOOR?0:black,
+            .num_points=3,.points={{0,0},{200,80},{10000,pass==LOW_WHITE?800:p.tv.peak_nits}}};
         const struct dvbridge_curve_config *curve=pass>=SHARED_FLOOR?&profile:NULL;
         if (dv) {
             assert(dvbridge_render_player_led_curve(r,&p,&bl,m,bytes,0,0,linear,NULL,curve)==CB1_MASTER_READY);

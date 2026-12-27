@@ -36,7 +36,7 @@ static float expected_adjusted(const struct cb1_hdr10_expert_plan *scene, float 
     const float floor = to_nits(reference.output_min);
     const float knee = to_nits(pl_tone_map_sample(to_pq(200),&reference));
     const float peak = to_nits(reference.output_max);
-    const float mapped = x < knee ? 80 * (x-floor)/(knee-floor) :
+    const float mapped = x < knee ? floor + (80-floor) * (x-floor)/(knee-floor) :
         80 + 920 * (x-knee)/(peak-knee);
     return to_pq(fminf(peak,fmaxf(floor,mapped)));
 }
