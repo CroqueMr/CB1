@@ -102,6 +102,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         dvbridge_creative_resolve_display_curve(&p.creative,metadata,bytes,policy,disable_l2);
     if(status==DVBRIDGE_CREATIVE_INVALID || status==DVBRIDGE_CREATIVE_UNSUPPORTED ||
        !dvbridge_map_color(&p.source,metadata,bytes,paired))return false;
+    p.source.dovi.cb1_signal_pq=true;
     const AVDOVIColorMetadata *color=av_dovi_get_color(metadata);
     const AVDOVIMetadata *m=metadata;
     float mastering_peak=dvbridge_authored_mastering_peak(m);

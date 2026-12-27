@@ -225,11 +225,18 @@ static double cm4_colour_position(const struct pl_raw_primaries *prim,double pea
 
 struct colour_point {
     double x,word[2];
+    unsigned rank,id;
 };
+
+/* Distinct gamuts can project to the same red. Only break exact ties. */
+static bool cm4_prefer_tied_point(const struct colour_point *a,const struct colour_point *b)
+{
+    return a->x==b->x && (a->rank>b->rank || (a->rank==b->rank && a->id<b->id));
+}
 
 static void cm4_project_colour(struct dvbridge_creative_plan *p,
     const struct pl_raw_primaries *display,const struct dvbridge_cm4_anchor *anchors,
-    unsigned count,const struct dvbridge_cm4_anchor *reference)
+    const unsigned *ranks,unsigned count,const struct dvbridge_cm4_anchor *reference)
 {
     const double x=cm4_colour_position(display,p->policy.tv.peak_nits,NULL,NULL);
     if(!isfinite(x))return;
@@ -240,7 +247,7 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
     bool master_grade=false;
     struct colour_point lo={.x=-INFINITY},hi={.x=INFINITY};
     for(unsigned i=0;i<count+2;i++){
-        struct colour_point v={0};
+        struct colour_point v={.id=256};
         if(i==count+1){
             /* A nominal peak and its quantized PQ code name the same grade. */
             if(master_grade)break;
@@ -250,6 +257,8 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
             const struct dvbridge_cm4_anchor *a=i<count?&anchors[i]:reference;
             if(!a->present)continue;
             const struct dvbridge_cm4_target *t=&a->target;
+            v.rank=i<count?ranks[i]:0;
+            v.id=t->display_index;
             /* A grade replacing the implicit master inherits its exact
              * position. A nominal preset peak can be a fraction of a PQ
              * code away, enough to move a closely spaced neighbour. */
@@ -264,8 +273,8 @@ static void cm4_project_colour(struct dvbridge_creative_plan *p,
                 v.x=x;
         }
         if(!isfinite(v.x))return;
-        if(v.x<=x && v.x>lo.x)lo=v;
-        if(v.x>=x && v.x<hi.x)hi=v;
+        if(v.x<=x && (v.x>lo.x || cm4_prefer_tied_point(&v,&lo)))lo=v;
+        if(v.x>=x && (v.x<hi.x || cm4_prefer_tied_point(&v,&hi)))hi=v;
     }
     if(!isfinite(lo.x))lo=hi;
     if(!isfinite(hi.x))hi=lo;
@@ -419,17 +428,27 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     if(player_led){
         for(unsigned i=0;i<count;i++){
             const struct dvbridge_cm4_anchor *a=&eligible[i];
-            bool ambiguous=false;
+            bool ambiguous=false,has_preset=false;
+            int minimum=a->target.min_pq_present?a->target.min_pq:-1;
             for(unsigned j=0;j<count;j++){
                 const struct dvbridge_cm4_anchor *b=&eligible[j];
                 if(i==j || ranks[i]!=ranks[j] || a->target.max_pq!=b->target.max_pq)continue;
-                if(!cm4_same_target(&a->target,&b->target) ||
+                /* An L10 cannot specify transfer, a preset cannot specify black.
+                 * Compare all explicit minima even when a preset is present. */
+                if(!cm4_same_gamut(&a->target.primaries,&b->target.primaries) ||
+                   (minimum>=0 && b->target.min_pq_present && minimum!=b->target.min_pq) ||
                    !cm4_same_hdr_controls(&a->controls,&b->controls)){
                     ambiguous=true;
                     break;
                 }
+                if(b->target.min_pq_present)minimum=b->target.min_pq;
+                has_preset|=b->target.origin==DVBRIDGE_CM4_PRESET;
             }
-            if(ambiguous){eligible[i].present=false;continue;}
+            /* Keep one position at the nominal peak for a matching pair. */
+            if(ambiguous || (has_preset && a->target.origin==DVBRIDGE_CM4_CUSTOM)){
+                eligible[i].present=false;
+                continue;
+            }
             if((int)ranks[i]<best_gamut)continue;
             if((int)ranks[i]>best_gamut){
                 best_gamut=ranks[i];
@@ -471,7 +490,7 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     }
     /* A sole home trim also has a colour axis against the neutral master. */
     if(player_led && !player_led_bt709 && p->cm4_targets==DVBRIDGE_CM4_TARGETS_RESOLVED)
-        cm4_project_colour(p,has_reported?&reported:&display,eligible,count,&reference);
+        cm4_project_colour(p,has_reported?&reported:&display,eligible,ranks,count,&reference);
     return true;
 }
 

@@ -140,6 +140,21 @@ Cb and Cr. Equal components give zero chroma exactly. Center luma around
 half PQ and add integer range offsets after rounding at the selected depth.
 Disable L2 excludes L2 from either plan without suppressing authored L8.
 
+A legal 4:2:0 edge can produce nonlinear components outside the PQ signal
+domain after chroma reconstruction and the source matrix. Bound each of these
+components to [0, 1] before the source EOTF on both player-led outputs.
+The [PQ input domain in BT.2100, Table 4](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2100-3-202502-I%21%21PDF-E.pdf#page=6)
+applies to the reconstructed signal. Linear working RGB and intermediate
+PQ operations retain their existing headroom.
+
+A Studio point curve grades display light after the creative trims and
+before the remaining profile processing. For a capped target the gain table
+uses the same [PQ(B), PQ(T)] interval as knot validation. Floor and peak
+neutrals address the end texels directly. The first and last authored
+outputs bound the adjusted luminance, with the physical floor and peak
+applied. A lower authored white remains lower. An unresolvable profile
+fails the frame without disabling the output hook for a subsequent edit.
+
 Peak `T` (50–10000 nits), black floor `B` and gamut are independent from other
 circuits' TV profiles. Black presets are OLED 0, LCD/Mini-LED 0.005 and projector
 0.05 nit, or a custom 0–0.5 nit value. Presets estimate black; they do not measure it.
@@ -309,6 +324,14 @@ the controls at this same position, using the decoded master PQ for both
 representations. Other presets use their nominal peaks. Preserve exact
 target matches across PQ rounding. BT.709 and unavailable projections
 keep the PQ fallback.
+
+A preset leaves the target minimum unspecified. A matching L10 with an
+explicit minimum and identical HDR controls represents the same grade.
+Keep its nominal preset position once. Conflicting explicit minima or
+HDR controls at the same rank and peak disqualify that group.
+For distinct targets at exactly equal X, prefer the closer gamut match,
+then the smaller target ID. This is a deterministic CB1 choice. Any
+nonzero separation retains its ordinary interpolation order.
 
 Blend the signed controls between points bracketing the display on X,
 holding the nearest endpoint outside the interval. Use

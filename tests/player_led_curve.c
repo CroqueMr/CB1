@@ -262,11 +262,9 @@ static double wire_pq(double light, double peak)
     return pow((3424.0/4096+(2413.0/128)*x)/(1+(2392.0/128)*x),2523.0/32);
 }
 
-static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
-                                struct dvbridge_policy policy,pl_tex output,pl_tex carrier)
+static AVDOVIMetadata *canonical_fixture(size_t *bytes)
 {
-    size_t bytes;
-    AVDOVIMetadata *meta=expert_fixture(&bytes,false);
+    AVDOVIMetadata *meta=expert_fixture(bytes,false);
     meta->num_ext_blocks=1;
     av_dovi_get_header(meta)->vdr_rpu_profile=1;
     AVDOVIColorMetadata *c=av_dovi_get_color(meta);
@@ -278,6 +276,102 @@ static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
     }
     for(int i=0;i<3;i++)c->ycc_to_rgb_offset[i]=(AVRational){1,i?2:16};
     assert(dvbridge_dv_source_matches_output(meta));
+    return meta;
+}
+
+static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
+                                     struct dvbridge_policy p,pl_tex output,pl_tex carrier)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=canonical_fixture(&bytes);
+    av_dovi_get_color(m)->source_max_pq=3696;
+    struct dvbridge_identity id={123,0,p.revision};
+    enum { CHROMA, L2_WHITE, REJECT, RECOVER, STEEP_BLACK, STEEP_WHITE, FLAT_BLACK };
+    for(int test=CHROMA;test<=FLAT_BLACK;test++){
+        /* A 4:2:0 average of Cb 512 and 820 drives B' above 1 on the
+         * bright sample. Both original 4:4:4 colours fit below 1000 nits. */
+        const unsigned edge[]={721,150,721,150,150,721,150,721};
+        const unsigned ramp[]={64,99,171,256,380,512,786,940};
+        struct pl_frame src=ramp_frame(gpu,8,8,test==CHROMA?666:512,512,test==CHROMA?edge:ramp);
+        src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,
+            .l1={0,test==CHROMA?3100:test==L2_WHITE?3696:3000,1500}};
+        m->num_ext_blocks=test==L2_WHITE?2:1;
+        p.tv.peak_nits=test==STEEP_WHITE?2723:1000;
+        p.expert_black_nits=test==FLAT_BLACK?.283:test==STEEP_BLACK?.1493:test>=REJECT?.5:.005;
+        id.revision=++p.revision;
+        struct dvbridge_curve_config curve={.revision=p.revision,.source_hdr=true,
+            .output_hdr10=true,.target_nits=p.tv.peak_nits,.sdr_white_nits=203,.black_nits=p.expert_black_nits,
+            .num_points=3,.points={{0,0},{200,80},{10000,800}}};
+        if(test==L2_WHITE){
+            AVDOVIDmData *l2=av_dovi_get_ext(m,1);
+            assert(l2->level==2);
+            l2->l2.trim_chroma_weight=l2->l2.trim_saturation_gain=3072;
+        }else if(test==FLAT_BLACK){
+            curve.num_points=2;
+            curve.points[1]=(struct dvbridge_curve_point){10000,0};
+        }else if(test==STEEP_BLACK || test==STEEP_WHITE){
+            curve.points[1]=test==STEEP_BLACK?(struct dvbridge_curve_point){.004,1.5}:
+                (struct dvbridge_curve_point){9800,1700};
+            curve.points[2].output_nits=p.tv.peak_nits;
+        }else if(test>=REJECT){
+            /* Reject sub-cell spacing, then reuse the very same hooks
+             * with two resolvable knots above the 0.5 nit floor. */
+            curve.num_points=4;
+            curve.points[1]=(struct dvbridge_curve_point){4000,850};
+            curve.points[2]=(struct dvbridge_curve_point){test==REJECT?4001:4052,855};
+            curve.points[3]=(struct dvbridge_curve_point){10000,1000};
+        }
+        const struct dvbridge_curve_config *profile=test==CHROMA?NULL:&curve;
+        for(int dv=0;dv<=1;dv++)
+        for(int bits=10;bits<=12;bits+=2){
+            p.mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+            if(dv){
+                enum cb1_master_status status=dvbridge_render_player_led_curve(
+                    r,&p,&src,m,bytes,1,NAN,output,NULL,profile);
+                if(test==REJECT){assert(status==CB1_MASTER_FAILED);continue;}
+                assert(status==CB1_MASTER_READY);
+                assert(dvbridge_pack_player_led_422(r,&p,output,carrier,bits,false));
+            }else{
+                p.expert_output_bits=bits;
+                p.expert_output_limited=true;
+                id.picture++;
+                bool ok=dvbridge_render_hdr10_policy_rgb_curve(r,&p,&id,&src,m,bytes,1,1,
+                    (struct dvbridge_geometry){8,8,0,0,8,8,8,8},profile);
+                if(test==REJECT){assert(!ok);continue;}
+                assert(ok && dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+                assert(dvbridge_render_policy_commit(r,&id,carrier));
+            }
+            uint8_t row[32];
+            read_pack(gpu,carrier,row);
+            const int step=1<<(12-bits);
+            const double white=3504*wire_pq(1,test==L2_WHITE?800:p.tv.peak_nits)/step;
+            const double black=3504*wire_pq(1,p.expert_black_nits)/step;
+            for(int i=0;i<8;i++){
+                const uint8_t *v=row+4*i;
+                const int y=(v[1]<<4)|(v[2]&15),c=(v[0]<<4)|(v[2]>>4);
+                assert(!(y%step || c%step) && v[3]==255);
+                if(test==CHROMA){
+                    if(edge[i]==721)assert(y==(bits==10?639*4:2558));
+                }else{
+                    assert(c==2048);
+                    if(test==FLAT_BLACK || (test==STEEP_BLACK && i<2))
+                        assert(y==256+step*lround(black));
+                    else if(i==7)
+                        assert(y==256+step*(!dv && test!=L2_WHITE?floor(white):round(white)));
+                }
+            }
+        }
+        free_source(gpu,src);
+    }
+    av_free(m);
+}
+
+static void check_neutral_floor(pl_gpu gpu,struct dvbridge_renderer *renderer,
+                                struct dvbridge_policy policy,pl_tex output,pl_tex carrier)
+{
+    size_t bytes;
+    AVDOVIMetadata *meta=canonical_fixture(&bytes);
     /* Each pair inverted on at least one path before centering. */
     const struct { double nits; unsigned y; } cases[]={
         {.018,79},{.0549,94},{.0626,107},{.1437,92},{.1493,120},{.2636,120},{.2786,64},
@@ -2739,6 +2833,7 @@ int main(int argc,char **argv)
     const struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_PLAYER_LED,
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
+    check_player_led_domains(gpu,renderer,policy,output,carrier);
     check_neutral_floor(gpu,renderer,policy,output,carrier);
     check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
