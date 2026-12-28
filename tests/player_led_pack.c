@@ -94,6 +94,59 @@ static void check_neutral_codes(struct dvbridge_renderer *renderer, pl_gpu gpu,
     pl_tex_destroy(gpu, &source);
 }
 
+static void check_deep_rgb_boundaries(struct dvbridge_renderer *renderer, pl_gpu gpu,
+                                      struct dvbridge_policy policy)
+{
+    // Either side of a half-code in RGB10 and in the deep RGB scanout.
+    const float grey[]={.3859305679798126f,.38593193888664246f,
+                        .44067659974098206f,.4406864643096924f};
+    float pixels[16], out[16];
+    for(unsigned i=0;i<4;i++){
+        pixels[4*i]=pixels[4*i+1]=pixels[4*i+2]=grey[i];
+        pixels[4*i+3]=1;
+    }
+    policy.mode=DVBRIDGE_MODE_PLAYER_LED;
+    policy.tv.peak_nits=2600;
+    pl_tex source=reference_texture(gpu,2,2,pixels);
+    pl_tex rgb=reference_texture(gpu,2,2,NULL);
+    GLuint tex,fbo;
+    glGenTextures(1,&tex);
+    glBindTexture(GL_TEXTURE_2D,tex);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_RGB10_A2,2,2);
+    glGenFramebuffers(1,&fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
+    pl_tex scanout=pl_opengl_wrap(gpu,pl_opengl_wrap_params(.framebuffer=fbo,.width=2,.height=2));
+    assert(source && rgb && scanout);
+    for(unsigned flip=0;flip<2;flip++){
+        assert(dvbridge_resolve_player_led_rgb10(renderer,&policy,source,rgb,flip));
+        reference_read(gpu,rgb,0,0,2,2,out);
+        assert(dvbridge_resolve_player_led_rgb10(renderer,&policy,source,scanout,flip));
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        uint32_t codes[4];
+        glReadPixels(0,0,2,2,GL_RGBA,GL_UNSIGNED_INT_2_10_10_10_REV,codes);
+        assert(glGetError()==GL_NO_ERROR);
+        for(unsigned i=0;i<4;i++){
+            const double expected=pq(grey[i],policy.tv.peak_nits);
+            const unsigned pos=flip?(i^2):i;
+            for(unsigned j=0;j<3;j++){
+                const double actual=out[4*pos+j];
+                assert(((codes[pos]>>(10*j))&1023)==lround(expected*1023));
+                assert(lround(actual*1023)==lround(expected*1023));
+                assert(lround(actual*4095)==lround(expected*4095));
+                assert(lround(actual*65535)==lround(expected*65535));
+            }
+        }
+    }
+    pl_tex_destroy(gpu,&scanout);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glDeleteFramebuffers(1,&fbo);
+    glDeleteTextures(1,&tex);
+    pl_tex_destroy(gpu,&rgb);
+    pl_tex_destroy(gpu,&source);
+}
+
 static unsigned compare(const uint8_t *bytes, const unsigned codes[WIDTH * HEIGHT][2], bool flip)
 {
     unsigned low_bits = 0;
@@ -185,6 +238,7 @@ int main(void)
     check_low_bits(renderer, gpu, policy, carrier);
     check_neutral_codes(renderer, gpu, policy, rgba8, 10);
     check_neutral_codes(renderer, gpu, policy, rgba8, 12);
+    check_deep_rgb_boundaries(renderer, gpu, policy);
     const GLint viewport[4] = {1, 2, 5, 7}, scissor[4] = {2, 3, 1, 1};
     GLint restored[4];
     GLboolean mask[4];

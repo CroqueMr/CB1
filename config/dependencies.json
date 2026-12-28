@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/f1b17c31f586c9baf8e4cb05b311d3d30d6babbd.tar.gz",
-    "archive": "libplacebo-f1b17c31f586c9baf8e4cb05b311d3d30d6babbd.tar.gz",
-    "archive_sha256": "efb2e02f84fe54744bd4cd6a638490c45929694aa7391ea0b9ba976ce3669f1f",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/e98ee096cf4d25f08016e9ee3943d13fb5d82541.tar.gz",
+    "archive": "libplacebo-e98ee096cf4d25f08016e9ee3943d13fb5d82541.tar.gz",
+    "archive_sha256": "d806efbffa05d61365991c02f55d8a5e33506bddaa293aaf9545aa9c3d380947",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -63,7 +63,7 @@
       "pl_render_image_rgb_headroom (explicit SDR RGB presentation, renderer parameter ABI unchanged)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "f1b17c31f586c9baf8e4cb05b311d3d30d6babbd",
+    "fork_revision": "e98ee096cf4d25f08016e9ee3943d13fb5d82541",
     "overlay_provenance": {
       "base_fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
       "base_archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",
@@ -135,7 +135,7 @@
     "libplacebo/src/include/libplacebo/shaders.h": "bdc29cddb6545d09ce4b2c6602237cbb5d50c5ac2c1c55cecf9fa4794086bb60",
     "libplacebo/src/include/libplacebo/dispatch.h": "2208cbf66dc61069377d645309852319657be4b12fee6297315a2310ceb75d26",
     "libplacebo/src/renderer.c": "358d3d3755c30bc26cbede3b9586e123f5557e5c3f5da3597bbb1a7402007b81",
-    "libplacebo/src/shaders/colorspace.c": "4e00ae786e913b365206889258ed4953383685a7c09919445e38f976555e1584",
+    "libplacebo/src/shaders/colorspace.c": "b33bfa35afe611581a8eeae071f72470bcc150314aa79f41c5d55b69bb0444b1",
     "libplacebo/src/include/libplacebo/tone_mapping.h": "5d2e5777816df5aea035bce65e77d70091ac3638ed4571a1b4ee48df892dae14",
     "libplacebo/src/tone_mapping.c": "83d563fededc9184d326eb9fd9879d3a6d5d3e77833e8187ba294d57274d60a1",
     "libplacebo/src/include/libplacebo/shaders/colorspace.h": "69520c1a4251c8ab3403ae9565e9d5f00df12e7e43153a20a5d280e2ecc6be7a",
@@ -146,7 +146,7 @@
     "libplacebo/src/include/libplacebo/colorspace.h": "e9e2b5e59dbceab2f1ca89a90aa2a16cfc01b673937b8f02bbd89c17fadaf71f",
     "libplacebo/src/include/libplacebo/utils/libav_internal.h": "1ba46921b058e90c5d1ab0f01af61a66a489b8a2fe39b5bdd0b358ce3d683209",
     "libplacebo/src/tests/tone_mapping.c": "7e4b8309adf53e90f5fe91087bbab4b5ca1a3294bafc8628870887317bfb6c8e",
-    "libplacebo/src/tests/gpu_tests.c": "5fabd63ab7ae714a2db69f78414b0fc08243ec5c9b156cb058742d09da65e043",
+    "libplacebo/src/tests/gpu_tests.c": "9e104fbf7678497dd5e781e867c748225b1bd32c53d9d60663ede8bc7c8a45eb",
     "libplacebo/src/shaders/dovi_reference.c": "ca898d2bdfa41c4679094611216c8dab22b089c48c192ee64a410625dab3d527",
     "libplacebo/src/shaders/meson.build": "f4ba519f76d227adabbab791814fb62f96d45236c08889409738de7eca31304e",
     "libplacebo/src/shaders.h": "c97cd55f7ee092b30c6398b0d385ad1314b16c1d742459dd09b7f30f2bfbe181",
