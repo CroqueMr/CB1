@@ -47,12 +47,17 @@ void dvbridge_renderer_set_l2_trims_disabled(struct dvbridge_renderer *renderer,
 #define DVBRIDGE_CMV40_API 1
 void dvbridge_renderer_set_cmv40(struct dvbridge_renderer *renderer,const struct cb1_cmv40_options *options);
 enum cb1_cmv40_status dvbridge_renderer_cmv40_status(const struct dvbridge_renderer *renderer);
-#define DVBRIDGE_SPATIAL_API 2
-enum dvbridge_spatial_domain { DVBRIDGE_SPATIAL_COLOR, DVBRIDGE_SPATIAL_DOVI_CARRIER };
+#define DVBRIDGE_SPATIAL_API 3
+enum dvbridge_spatial_domain {
+    DVBRIDGE_SPATIAL_COLOR, DVBRIDGE_SPATIAL_DOVI_CARRIER,
+    /* A player selecting hardware bilinear may return the input unchanged
+     * to sample it once in the display output pass. */
+    DVBRIDGE_SPATIAL_DISPLAY_LINEAR,
+};
 /* Synchronous final fitting of an already processed, single-plane picture.
  * The player owns its native filter and the returned texture. Keep both alive
  * through the renderer's existing last-use fence; never pass packed DV bytes.
- * Floating storage requires 32 bits/channel in Master, at least 16 elsewhere.
+ * Master and display-linear frames require 32 bits/channel, others at least 16.
  * Failure rejects this picture, without a second scaler or implicit retry. */
 typedef bool (*dvbridge_spatial_fit)(void *priv,const struct pl_frame *source,
     const struct pl_frame *target,struct pl_frame *fitted,enum dvbridge_spatial_domain domain);
@@ -136,6 +141,10 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
 
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *renderer, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry);
+/* Fit a decoded DV frame with the same metadata and profile used to render it. */
+pl_tex dvbridge_fit_player_led_frame(struct dvbridge_renderer *renderer, pl_tex source,
+    pl_tex *fitted, struct dvbridge_geometry geometry,const void *metadata,size_t bytes,
+    const struct dvbridge_policy *policy,const struct dvbridge_curve_config *config);
 /* Offline byte carrier. The input must be the successful linear mapping for
  * this policy, fitted to the final even-width raster. The output is a separate
  * linear RGBA8 texture with 12-bit fields and 10 or 12 useful bits. Both

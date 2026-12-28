@@ -441,7 +441,7 @@ struct reference_hook {
     float expert_shape[3];
     const struct pl_cb1_luminance_curve *curve;
     pl_buf studio_peak;
-    float expert_pq_cap;
+    float expert_pq_cap, fit_peak;
     struct dvbridge_creative_plan creative_plan;
     const struct dvbridge_cm4_coefficients *cm4;
     struct pl_color_space creative_source, creative_target;
@@ -1147,6 +1147,22 @@ static struct pl_hook_res reference_output(void *priv, const struct pl_hook_para
     }
     /* Preserve zero at OLED black unless a profile lifts it. */
     const int keep_black=!h->expert || (h->expert_tone.output_min==0 && !h->process_black);
+    if(h->fit_peak>0){
+        /* Kodi filters both LLDV carriers in display light. Defer the
+         * container matrix and PQ until the final raster is available. */
+        struct pl_shader_var fit_vars[]={
+            {.var=pl_var_float("fit_peak"),.data=&h->fit_peak,.dynamic=true},
+            {.var=pl_var_vec4("reference_area"),.data=h->rect,.dynamic=true},
+            {.var=pl_var_int("reference_keep_black"),.data=&keep_black,.dynamic=true}};
+        h->failed|=!pl_shader_custom(p->sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+            .variables=fit_vars,.num_variables=3,
+            .body="color.rgb/=fit_peak;\n"
+                  "if((dvbridge_signal_black && reference_keep_black!=0) || "
+                  "gl_FragCoord.x<reference_area.x || gl_FragCoord.x>=reference_area.z || "
+                  "gl_FragCoord.y<reference_area.y || gl_FragCoord.y>=reference_area.w)color=vec4(0,0,0,1);\n"});
+        return (struct pl_hook_res){.failed=h->failed,.output=PL_HOOK_SIG_NONE};
+    }
     struct pl_shader_var vars[] = {
         {.var=pl_var_mat3("reference_bt2020"),.data=&h->to_bt2020,.dynamic=true},
         {.var=pl_var_vec4("reference_area"),.data=h->rect,.dynamic=true},
@@ -1303,9 +1319,7 @@ static bool reference_area(float rect[4], const void *metadata,
         }
     }
     if (conflict || l>=(unsigned)g.source_width || r>=(unsigned)g.source_width-l ||
-        t>=(unsigned)g.source_height || b>=(unsigned)g.source_height-t ||
-        (player_led && (fmax(l,crop[0])>=fmin(g.source_width-r,crop[2]) ||
-                        fmax(t,crop[1])>=fmin(g.source_height-b,crop[3])))) {
+        t>=(unsigned)g.source_height || b>=(unsigned)g.source_height-t) {
         if(!player_led)return false;
         l=r=t=b=0;
     }
@@ -1314,7 +1328,11 @@ static bool reference_area(float rect[4], const void *metadata,
     rect[1]=dest[1]+(fmax(t,crop[1])-crop[1])*sy;
     rect[2]=dest[0]+(fmin(g.source_width-r,crop[2])-crop[0])*sx;
     rect[3]=dest[1]+(fmin(g.source_height-b,crop[3])-crop[1])*sy;
-    if(rect[0]>=rect[2] || rect[1]>=rect[3])return false;
+    /* A valid aperture entirely outside the crop has no active pixels. */
+    if(rect[0]>=rect[2] || rect[1]>=rect[3]){
+        if(!player_led)return false;
+        memset(rect,0,4*sizeof(*rect));
+    }
     return true;
 }
 
@@ -1436,13 +1454,15 @@ struct active_mask {
     struct dvbridge_renderer *ai_renderer;
     float rect[4];
     int raster[2];
-    float maximum_pq;
+    float maximum_pq, fit_peak, fit_limit;
+    pl_matrix3x3 fit_to_bt2020;
     bool called, failed;
     const uint32_t *packets;
     uint32_t count, flip;
     pl_shader native_shader;
     bool early_mask, source_domain, source_overlay, straight_overlay, linear_output;
     bool reference_transport, exact_reference, profile5_transport, scaled_quad;
+    bool display_linear;
     bool ipt_quad, gui_quad, canonical_ipt, linear_zoom;
     const struct cb1_master_ipt *ipt;
     const pl_tex *ipt_pq;
@@ -1594,14 +1614,23 @@ static bool sample_native_zoom(pl_shader zoom,pl_tex plane,pl_rect2df crop,uint3
 static struct pl_hook_res reuse_source_picture(struct active_mask *mask,const struct pl_hook_params *p)
 {
     pl_shader sh=p->sh;
-    if(mask->linear_zoom){
+    if(mask->linear_zoom || mask->display_linear){
         const int w=mask->raster[0],h=mask->raster[1];
         pl_shader zoom=pl_dispatch_begin(p->dispatch);
-        if(!zoom || !sample_native_zoom(zoom,mask->reference_source,mask->zoom_crop,mask->flip)){
+        /* Use Kodi's unrounded rectangle, including fractional offsets and
+         * letterboxing. Bind GL_LINEAR once, before the output transform. */
+        bool sampled=zoom && (mask->display_linear ?
+            pl_shader_sample_bilinear(zoom,pl_sample_src(.tex=mask->reference_source,
+                .rect=mask->zoom_crop,.new_w=w,.new_h=h)) &&
+            pl_shader_custom(zoom,&(struct pl_custom_shader){
+                .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+                .output_w=w,.output_h=h,.body="color.a=1.0;\n"}) :
+            sample_native_zoom(zoom,mask->reference_source,mask->zoom_crop,mask->flip));
+        if(!sampled){
             pl_dispatch_abort(p->dispatch,&zoom);
             return (struct pl_hook_res){.failed=mask->failed=true};
         }
-        if(!mask->studio_peak && (mask->rect[1]>0 || mask->rect[3]<h)){
+        if(mask->linear_zoom && !mask->studio_peak && (mask->rect[1]>0 || mask->rect[3]<h)){
             struct pl_hook_params active=*p;active.sh=zoom;
             if(skip_inactive_area(mask,&active).failed){
                 pl_dispatch_abort(p->dispatch,&zoom);
@@ -1771,6 +1800,13 @@ static struct pl_hook_res pack_placed_reference(void *priv,const struct pl_hook_
     return (struct pl_hook_res){.failed=!ok,.output=PL_HOOK_SIG_NONE};
 }
 
+static float spatial_limit(const struct pl_cb1_hdr_mapping *mapping,float peak)
+{
+    if(!mapping || !pl_cb1_dynamic_mapping(mapping->mode) ||
+       !pl_cb1_mapping_limits_output(*mapping) || peak<=0)return 0;
+    return fminf(mapping->target_peak/peak,1);
+}
+
 static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_params *p)
 {
     struct active_mask *mask = priv;
@@ -1778,6 +1814,21 @@ static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_para
     if (p->stage == PL_HOOK_NATIVE)
         return skip_inactive_area(mask,p);
     mask->called = true;
+    /* A negative filter lobe can exceed a dynamic profile's maxRGB.
+     * Reapply that constraint in its original space, before overlays. */
+    if(mask->fit_limit>0)
+        pl_shader_cb1_dynamic_cap(p->sh,mask->fit_limit*PL_COLOR_SDR_WHITE);
+    if(mask->fit_peak>0){
+        struct pl_shader_var fit_vars[]={
+            {.var=pl_var_float("fit_peak"),.data=&mask->fit_peak,.dynamic=true},
+            {.var=pl_var_mat3("fit_to_bt2020"),.data=&mask->fit_to_bt2020,.dynamic=true}};
+        if(!pl_shader_custom(p->sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+            .variables=fit_vars,.num_variables=2,
+            .body="color.rgb=clamp(fit_to_bt2020*color.rgb,0.0,1.0)*fit_peak;\n"
+                  PLAYER_LED_PQ_BODY}))
+            return (struct pl_hook_res){.failed=mask->failed=true};
+    }
     if(!clamp_picture(p->sh,mask->maximum_pq))
         return (struct pl_hook_res){.failed=mask->failed=true};
     struct pl_shader_var variables[] = {
@@ -1786,8 +1837,9 @@ static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_para
     struct pl_custom_shader shader = {
         .input = PL_SHADER_SIG_COLOR, .output = PL_SHADER_SIG_COLOR,
         .header = mask->linear_output ? "#define CB1_LINEAR_OUTPUT 1\n" :
-            mask->ai_renderer && mask->ai_renderer->dv.ai_direct_flip ? "#define CB1_AI_FLIP 1\n" : "",
-        .body = "vec2 active_pos=gl_FragCoord.xy;\n#ifdef CB1_AI_FLIP\nactive_pos.y=float(mask_raster.y)-active_pos.y;\n#endif\n"
+            ((mask->display_linear && mask->flip) || (mask->ai_renderer && mask->ai_renderer->dv.ai_direct_flip)) ?
+                "#define CB1_MASK_FLIP 1\n" : "",
+        .body = "vec2 active_pos=gl_FragCoord.xy;\n#ifdef CB1_MASK_FLIP\nactive_pos.y=float(mask_raster.y)-active_pos.y;\n#endif\n"
                 "if(active_pos.x < dvbridge_active.x || active_pos.x >= dvbridge_active.z || "
                 "active_pos.y < dvbridge_active.y || active_pos.y >= dvbridge_active.w) "
                 "color = vec4(0.0, 0.0, 0.0, 1.0);\n"
@@ -2170,15 +2222,20 @@ static bool fit_picture(struct dvbridge_renderer *r,const struct pl_frame *image
        !target->planes[0].texture ||
        !r->spatial_fit(r->spatial_priv,image,target,fitted,domain))return false;
     if(fitted->num_planes!=1 || !fitted->planes[0].texture || fitted->rotation ||
-       fitted->planes[0].texture->params.w!=target->planes[0].texture->params.w ||
-       fitted->planes[0].texture->params.h!=target->planes[0].texture->params.h ||
-       memcmp(&fitted->crop,&target->crop,sizeof(target->crop)) ||
        !pl_color_repr_equal(&fitted->repr,&image->repr) ||
        !pl_color_space_equal(&fitted->color,&image->color))return false;
     pl_fmt format=fitted->planes[0].texture->params.format;
     if(!format || format->type!=PL_FMT_FLOAT || format->num_components<4 ||
        format->component_depth[0]<required_bits || format->component_depth[1]<required_bits ||
        format->component_depth[2]<required_bits)return false;
+    if(domain==DVBRIDGE_SPATIAL_DISPLAY_LINEAR &&
+       fitted->planes[0].texture==image->planes[0].texture){
+        if(image->rotation || image->planes[0].flipped || !(format->caps & PL_FMT_CAP_LINEAR) ||
+           memcmp(&fitted->crop,s,sizeof(*s)))return false;
+        *fitted=*image;
+    }else if(fitted->planes[0].texture->params.w!=target->planes[0].texture->params.w ||
+       fitted->planes[0].texture->params.h!=target->planes[0].texture->params.h ||
+       memcmp(&fitted->crop,d,sizeof(*d)))return false;
     *applied=true;
     return true;
 }
@@ -2264,7 +2321,8 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
     /* P5 Standard shares the reference transport, not its exact storage contract. */
     unsigned required_bits=mask && mask->exact_reference?32:16;
     enum dvbridge_spatial_domain domain=mask && mask->source_domain ?
-        DVBRIDGE_SPATIAL_DOVI_CARRIER : DVBRIDGE_SPATIAL_COLOR;
+        DVBRIDGE_SPATIAL_DOVI_CARRIER : mask && mask->display_linear ?
+        DVBRIDGE_SPATIAL_DISPLAY_LINEAR : DVBRIDGE_SPATIAL_COLOR;
     if(!(mask && mask->linear_zoom) &&
        !fit_picture(r,image,target,&fitted,&spatial,required_bits,domain))return false;
     struct pl_hook spatial_hooks[8];
@@ -2273,11 +2331,19 @@ static bool render_image(struct dvbridge_renderer *r,const struct pl_frame *imag
     if(spatial){
         if(params->num_hooks>8)return false;
         spatial_params=*params;params=&spatial_params;
+        bool bilinear=domain==DVBRIDGE_SPATIAL_DISPLAY_LINEAR &&
+            image->planes[0].texture==fitted.planes[0].texture;
         image=&fitted;
+        if(bilinear){
+            mask->reference_source=image->planes[0].texture;
+            mask->zoom_crop=image->crop;
+        }
         for(int i=0;i<params->num_hooks;i++){
             spatial_hooks[i]=*params->hooks[i];
-            if(mask && params->hooks[i]->priv==mask && mask->reference_source)
-                spatial_hooks[i].stages&=~PL_HOOK_RGB;
+            if(mask && params->hooks[i]->priv==mask && mask->reference_source){
+                if(bilinear)spatial_hooks[i].stages|=PL_HOOK_RGB;
+                else spatial_hooks[i].stages&=~PL_HOOK_RGB;
+            }
             spatial_hook_ptrs[i]=&spatial_hooks[i];
         }
         params->hooks=spatial_hook_ptrs;
@@ -2462,7 +2528,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
                         const struct dvbridge_native_overlay *overlay,bool force_refresh,
                         struct direct_output *direct,bool enhanced_reconstruction,
                         const struct pl_cb1_dovi_reference *master,bool p5_standard,
-                        const struct cb1_master_ipt *ipt,bool native_stage,
+                        const struct cb1_master_ipt *ipt,struct active_mask *native_stage,
                         const struct pl_cb1_luminance_curve *curve,const float analysis_crop[4])
 {
     if (!r)
@@ -2986,6 +3052,11 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         float v=reference.to_xyz.m[i][j];reference.to_xyz.m[i][j]=reference.to_xyz.m[j][i];reference.to_xyz.m[j][i]=v;
         v=reference.to_bt2020.m[i][j];reference.to_bt2020.m[i][j]=reference.to_bt2020.m[j][i];reference.to_bt2020.m[j][i]=v;
     }
+    if(native_stage && native_stage->fit_peak>0){
+        reference.fit_peak=native_stage->fit_peak;
+        native_stage->fit_to_bt2020=target.color.primaries==PL_COLOR_PRIM_BT_2020 ?
+            pl_matrix3x3_identity : reference.to_bt2020;
+    }
     const struct pl_hook ref_hook = {.stages=PL_HOOK_SCALED|PL_HOOK_PRE_OUTPUT,
         .input=PL_HOOK_SIG_COLOR,.priv=&reference,.hook=reference_output,.signature=reference_output_signature};
     const struct pl_hook detail_hook={.stages=PL_HOOK_SCALED,.input=PL_HOOK_SIG_TEX,
@@ -3095,7 +3166,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
         (geometry.crop[3] && geometry.crop[3]!=geometry.source_height);
     if(!hdr10 || !scaled || master || enhanced_reconstruction || (r && r->dv.active))
         return render_picture(r,source,metadata,bytes,pts,el_pts,geometry,packed,flip,
-            session,policy,overlay,force_refresh,direct,enhanced_reconstruction,master,p5_standard,ipt,false,curve,NULL);
+            session,policy,overlay,force_refresh,direct,enhanced_reconstruction,master,p5_standard,ipt,NULL,curve,NULL);
     if(!r)return false;
     r->ready=r->direct_output=r->policy_ready=false;
     unsigned margins[4]={0};float area[4];
@@ -3103,8 +3174,15 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
        !(policy?reference_area(area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT):dvbridge_frame_area(margins,metadata,bytes,geometry)) ||
        geometry.source_width<=0 || geometry.source_width>3840 ||
        geometry.source_height<=0 || geometry.source_height>2160)return false;
-    /* Non-Master HDR10 keeps its source grid in PQ before the native scaler. */
-    pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_UNORM,4,16,16,
+    struct active_mask mask={.rect={margins[0],margins[2],target_width-margins[1],target_height-margins[3]}};
+    if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT && r->spatial_fit){
+        mask.fit_peak=policy->tv.peak_nits/PL_COLOR_SDR_WHITE;
+        mask.display_linear=true;
+        mask.fit_limit=spatial_limit(curve?&curve->hdr_mapping:NULL,policy->tv.peak_nits);
+        mask.exact_reference=true;
+    }
+    /* Linear light needs float storage to retain the first non-black codes. */
+    pl_fmt fmt=mask.fit_peak>0?NULL:pl_find_fmt(r->gpu,PL_FMT_UNORM,4,16,16,
         PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
     if(!fmt)fmt=pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,
         PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
@@ -3115,11 +3193,15 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
     float analysis_crop[4];
     if(!dvbridge_geometry_source(geometry,analysis_crop))return false;
     if(!render_picture(r,source,metadata,bytes,pts,el_pts,native,NULL,false,
-        session,policy,NULL,force_refresh,NULL,false,NULL,false,NULL,true,curve,analysis_crop))return false;
+        session,policy,NULL,force_refresh,NULL,false,NULL,false,NULL,&mask,curve,analysis_crop))return false;
     struct pl_frame image={.num_planes=1,
         .planes={{.texture=r->native_picture,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=r->reconstructed_color,
         .crop={0,0,geometry.source_width,geometry.source_height}};
+    if(mask.fit_peak>0){
+        image.color=r->policy_pending.nominal_target;
+        image.color.transfer=PL_COLOR_TRC_LINEAR;
+    }
     struct pl_frame target=image;
     target.planes[0].texture=direct?direct->texture:r->rgb;
     target.planes[0].flipped=direct && direct->flip;
@@ -3129,10 +3211,13 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
         target.repr.levels=direct->limited?PL_COLOR_LEVELS_LIMITED:PL_COLOR_LEVELS_FULL;
         target.repr.bits.sample_depth=target.repr.bits.color_depth=direct->bits;
     }
-    struct active_mask mask={.rect={margins[0],margins[2],target_width-margins[1],target_height-margins[3]}};
     if(policy)memcpy(mask.rect,area,sizeof(area));
     mask.maximum_pq=policy?cb1_hdr10_expert_ceiling(policy):dv_ideal_pq(r->reconstructed_color.hdr.max_luma);
-    if(direct && direct->flip){float top=mask.rect[1];mask.rect[1]=target_height-mask.rect[3];mask.rect[3]=target_height-top;}
+    /* Flipping a half-open interval would exchange its inclusive edge. */
+    if(direct && direct->flip){
+        if(mask.display_linear)mask.flip=true;
+        else {float top=mask.rect[1];mask.rect[1]=target_height-mask.rect[3];mask.rect[3]=target_height-top;}
+    }
     const struct pl_hook blank={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
         .priv=&mask,.hook=mask_active_area,.signature=0x4342314853430001ULL};
     const struct pl_hook *hooks[]={&blank,direct?&direct->hook:NULL};
@@ -3966,21 +4051,38 @@ bool dvbridge_render_player_led_source(struct dvbridge_renderer *r,
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *r, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry)
 {
+    return dvbridge_fit_player_led_frame(r,source,fitted,geometry,NULL,0,NULL,NULL);
+}
+
+pl_tex dvbridge_fit_player_led_frame(struct dvbridge_renderer *r, pl_tex source,
+    pl_tex *fitted, struct dvbridge_geometry geometry,const void *metadata,size_t bytes,
+    const struct dvbridge_policy *policy,const struct dvbridge_curve_config *config)
+{
     int width,height;
     pl_rect2df crop;
-    struct active_mask mask={.exact_reference=true};
+    struct active_mask mask={.exact_reference=true,.display_linear=policy!=NULL};
     if(!r || !fitted || !picture_crop(&crop,geometry,source) ||
        !dvbridge_geometry_raster(geometry,&width,&height) ||
        !dvbridge_geometry_destination(geometry,mask.rect))return NULL;
     if(source->params.w==width && source->params.h==height &&
        !crop.x0 && !crop.y0 && crop.x1==width && crop.y1==height &&
        !mask.rect[0] && !mask.rect[1] && mask.rect[2]==width && mask.rect[3]==height)return source;
+    if(metadata && (!dvbridge_metadata_bounds(metadata,bytes) ||
+       !reference_area(mask.rect,metadata,geometry,true)))return NULL;
+    if(policy && dvbridge_curve_active(config))
+        mask.fit_limit=spatial_limit(&config->hdr_mapping,policy->tv.peak_nits);
     if(!pl_tex_recreate(r->gpu,fitted,pl_tex_params(.w=width,.h=height,
         .format=source->params.format,.sampleable=true,.renderable=true)))return NULL;
     struct pl_frame image={.num_planes=1,
         .planes={{.texture=source,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=pl_color_space_srgb,.crop=crop};
     image.color.transfer=PL_COLOR_TRC_LINEAR;
+    if(policy){
+        image.color.primaries=policy->tv.gamut==DVBRIDGE_GAMUT_BT709?PL_COLOR_PRIM_BT_709:
+            policy->tv.gamut==DVBRIDGE_GAMUT_P3_D65?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020;
+        image.color.hdr=(struct pl_hdr_metadata){.prim=cb1_display_primaries(policy),
+            .min_luma=PL_COLOR_HDR_BLACK,.max_luma=policy->tv.peak_nits};
+    }
     struct pl_frame target=image;
     target.planes[0].texture=*fitted;
     target.crop=(pl_rect2df){0,0,width,height};
