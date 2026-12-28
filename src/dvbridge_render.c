@@ -3575,7 +3575,8 @@ static bool player_led_gui(pl_shader shader, const struct player_led_render *r)
         .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
         .variables=vars,.num_variables=3,.descriptors=desc,.num_descriptors=2,
         .description="Blend Kodi GUI in display-linear RGB",
-        .prelude=pq ? "#define CB1_LLDV_GUI_PQ 1\n" : NULL,
+        .prelude=pq ? "#define CB1_LLDV_GUI_PQ 1\n" :
+            r->gui->sdr_premultiplied ? "#define CB1_LLDV_GUI_PREMULTIPLIED 1\n" : NULL,
         .header="vec4 ll_gui_blend(vec4 video,ivec2 pix){\n"
                 "  if(all(lessThan(ll_gui_rect.xy,ll_gui_rect.zw)) &&\n"
                 "     (any(lessThan(vec2(pix),ll_gui_rect.xy)) ||\n"
@@ -3588,6 +3589,9 @@ static bool player_led_gui(pl_shader shader, const struct player_led_render *r)
                 "  vec3 rgb=pow(max(q-3424.0/4096.0,0.0)/(2413.0/128.0-(2392.0/128.0)*q),\n"
                 "               vec3(16384.0/2610.0));\n"
                 "#else\n"
+                "#ifdef CB1_LLDV_GUI_PREMULTIPLIED\n"
+                "  ui.rgb=clamp(ui.rgb/ui.a,0.0,1.0);\n"
+                "#endif\n"
                 "  float width=float(textureSize(ll_gui_degamma,0).x);\n"
                 "  vec3 coord=(ui.rgb*(width-1.0)+0.5)/width;\n"
                 "  float red=textureLod(ll_gui_degamma,vec2(coord.r,.5),0.0).r;\n"
@@ -4788,6 +4792,12 @@ bool dvbridge_render_hdr10_direct(struct dvbridge_renderer *r,
         geometry,target,flip,limited,bits,NULL);
 }
 
+static bool hdr10_grid_matches(const struct dvbridge_policy *policy, unsigned bits, bool limited)
+{
+    return !policy->expert_output_bits ||
+           (policy->expert_output_bits == bits && policy->expert_output_limited == limited);
+}
+
 bool dvbridge_render_hdr10_policy_direct_curve(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy,const struct dvbridge_identity *identity,
     const struct pl_frame *source,const void *metadata,size_t bytes,double pts,double el_pts,
@@ -4809,7 +4819,7 @@ bool dvbridge_render_hdr10_policy_direct_curve(struct dvbridge_renderer *r,
        !direct_geometry_valid(geometry) || !direct_target_valid(r,target,bits))return false;
     struct direct_output direct;
     direct_target_init(&direct,target,flip,limited,bits,true);
-    if(policy->expert_output_bits && (policy->expert_output_bits!=bits || policy->expert_output_limited!=limited))return false;
+    if (!hdr10_grid_matches(policy, bits, limited)) return false;
     struct dvbridge_policy target_policy=*policy;
     target_policy.expert_output_bits=bits;target_policy.expert_output_limited=limited;
     const struct pl_cb1_luminance_curve curve = dvbridge_curve_active(config) ? luminance_curve(config,1) :
@@ -4854,9 +4864,9 @@ static struct pl_hook_res reference_quantize(void *priv, const struct pl_hook_pa
 bool dvbridge_render_hdr10_policy_resolve(struct dvbridge_renderer *r, pl_tex output,
                                          bool flip, bool limited, unsigned bits)
 {
+    if (r && r->direct_output) return false;
     if (!r || !r->policy_ready || !r->ready || !direct_target_valid(r,output,bits) ||
-        (r->policy_pending.policy.expert_output_bits &&
-         (r->policy_pending.policy.expert_output_bits!=bits || r->policy_pending.policy.expert_output_limited!=limited)) ||
+        !hdr10_grid_matches(&r->policy_pending.policy, bits, limited) ||
         !r->rgb || output->params.w!=r->rgb->params.w || output->params.h!=r->rgb->params.h) {
         dvbridge_render_policy_cancel(r); return false;
     }
@@ -4890,8 +4900,10 @@ bool dvbridge_render_hdr10_policy_pack422(struct dvbridge_renderer *r, pl_tex ca
 bool dvbridge_render_hdr10_policy_pack422_depth(struct dvbridge_renderer *r,
     pl_tex carrier, unsigned bits)
 {
-    if ((bits != 10 && bits != 12) || !r || !r->policy_ready || !r->ready ||
+    // The film ceiling must be evaluated on the same limited grid as the carrier.
+    if ((bits != 10 && bits != 12) || !r || !r->policy_ready || !r->ready || r->direct_output ||
         r->policy_pending.policy.mode != DVBRIDGE_MODE_HDR10_EXPERT ||
+        !hdr10_grid_matches(&r->policy_pending.policy, bits, true) ||
         r->reconstructed_color.primaries != PL_COLOR_PRIM_BT_2020 ||
         r->reconstructed_color.transfer != PL_COLOR_TRC_PQ ||
         !pack_hdmi_422(r, NULL, r->rgb, carrier, bits, true))

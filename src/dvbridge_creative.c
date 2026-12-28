@@ -365,9 +365,12 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
     for(int i=0;i<m->num_ext_blocks;i++){
         const AVDOVIDmData *e=av_dovi_get_ext(m,i);
         if(e->level!=8)continue;
-        struct dvbridge_cm4_anchor a={.present=true};has_controls=true;
+        struct dvbridge_cm4_anchor a={.present=true};
         const unsigned id=e->l8.target_display_index;
         if(!cm4_controls(e,&a.controls))return false;
+        /* Cinema trims cannot select a home grade or trigger legacy L2 fallback. */
+        if(player_led && (id==16 || id==18 || id==21 || id==42))continue;
+        has_controls=true;
         if(seen8[id]){
             if(!player_led)return false;
             continue;
@@ -416,7 +419,6 @@ static bool cm4_targets(const AVDOVIMetadata *m,struct dvbridge_creative_plan *p
             reference=a;
             continue;
         }
-        if(player_led && id==42)continue; /* PQ cinema trim, not a home display. */
         if(a.target.transfer!=PL_COLOR_TRC_UNKNOWN && a.target.transfer!=p->cm4_output.transfer)continue;
         if(player_led_bt709 && !cm4_same_gamut(&a.target.primaries,&display)){
             rejected_gamut=true;

@@ -309,7 +309,7 @@ bool dvbridge_render_hdr10_rgb(struct dvbridge_renderer *renderer,
 bool dvbridge_render_packed(struct dvbridge_renderer *renderer, const struct pl_frame *source,
                            const void *metadata, size_t bytes, double pts, double el_pts,
                            struct dvbridge_geometry geometry, pl_tex target, bool flip_y);
-#define DVBRIDGE_NATIVE_OVERLAY_API 1
+#define DVBRIDGE_NATIVE_OVERLAY_API 2
 /* Borrowed Kodi subtitle texture and sRGB transfer LUTs. Row zero is the logical bottom;
  * rect is a clipped, even-x screen rectangle in top-down output coordinates.
  * An all-zero rectangle keeps the same shader ready without drawing a subtitle.
@@ -319,6 +319,7 @@ struct dvbridge_native_overlay {
     float rect[4];
     bool input_pq; /* Premultiplied BT.2020 PQ; LUTs remain bound but unused. */
     bool optimized; /* Share GUI work between neighboring lanes when supported. */
+    bool sdr_premultiplied; /* Player-led SDR GUI stored as sRGB times coverage. */
 };
 bool dvbridge_render_packed_overlay(struct dvbridge_renderer *renderer,
     const struct pl_frame *source, const void *metadata, size_t bytes,
