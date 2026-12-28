@@ -163,53 +163,41 @@ Disable the TV's additional dynamic tone mapping when using this player-led mapp
 
 ### Tone and creative controls
 
-Both player-led outputs resolve the authored CM 4.0 minimum, maximum and
-average once in PQ12. Each L3 word contributes
-`(word - 2048) * 4095 / 2048` to its L1 statistic. Bound the mean by the
-resolved endpoints before rounding. After L8 Clip, cap the pivot at the
-adjusted scene maximum. The same pivot drives compression and L8 Mid
-Contrast. Equivalent encodings of the same scene select the same LUT.
-A synthetic carrier, an isolated trim or compatibility L2 does not opt a
-legacy analysis into CM 4.0 adaptation.
+Both LLDV Reference 2.0 outputs share a frame-local ST 2094-10 policy.
+For authored CM 4.0, CB1 evaluates two cubic Hermite spans in normalized
+PQ. This interpolation is specific to CB1. The generic ST 2094-10
+function still handles other eligible content. Synthetic carriers,
+isolated trims and compatibility L2 do not enable the CM4 curve.
 
-For compression, normalize input and output linear light from the same
-display floor B to the scene and display peaks S and T. The ST 2094-10
-rational is `f(x) = a*x / (1 + (a - 1)*x)`. A knee determines a by the
-ratio of its output and input odds, where `odds(x) = x / (1 - x)`.
+Each L3 offset adds `(word - 2048) / 2048` to its L1 statistic in
+normalized PQ. Preserve the fractional mean within [0, 1] for the curve.
+Keep the measured endpoints for L8 and bound its reported mean to that
+interval in PQ12. If the curve mean exceeds the measured maximum, extend
+the curve domain to the mean. Apply the same effective Clip displacement
+to the scene maximum and the extended endpoint, saturating at full scale.
+Mid Contrast remains bounded by the scene. The authored minimum enters
+the lower span once.
 
-CB1 selects this coefficient using the resolved mean. Let t be the ratio
-of mean PQ to scene peak PQ. The automatic knees at minimum, default d
-and maximum h provide three log coefficients. The low and default values
-can be out of order. Average those two in log space to get M, and keep the
-high value H as the shoulder anchor. With `L = log((S-B)/(T-B))` use
+For compression subtract display black from the curve peak S, target T,
+minimum F and mean M. Bound M to [0, S]. Compute the pivot displacement D
+and common slope R in these PQ coordinates.
 
 ```text
-s = min(L-M, H, M-H)
-z = clamp((t-d)/(h-d), 0, 1)
-log(a) = M - s*(t-d) + (H-M+s*(h-d))*z^3*(4-3*z)
+k = min(knee_minimum, T/2)
+u = max(0, M-k)/(S-k)
+g = S-T+k
+q = min(T/S, 2-sqrt(3))
+D = clamp(g*u²*(1+g*(1-u)/(S-k)), max(0,S-T-(1-q)*(S-M)), min(S-T,(1-q)*M))
+R = min(1-D, ((q+sqrt(3*q*(4-q)))/2)²)
 ```
 
-If the anchors do not satisfy `L > M > H > 0` and `h > d`, use
-`log(a) = (1-t)*L`. The adaptation stays ordered beyond the knee window.
-A higher mean cannot lift the base curve. Both endpoints remain fixed.
-At a fixed mean, increasing S must also preserve midtone order. For each
-compressed PQ12 peak up to S, compute the physical black tangent
-`G = a*(T-B)/(S-B)`. Use the lowest G through the current peak and recover
-`a = G*(S-B)/(T-B)` for that peak. This preserves the rational and its
-endpoints even where the unconstrained tangent would increase.
-For a raised display black, the default knee can leave its upper bound
-as the target increases. At each source peak, take the larger physical
-gain at the target and at that transition before applying the envelope
-over source peaks. Use the transition only below the target, with a
-minimum target of 50 nits.
-Only the CPU evaluator uses double precision for these PQ conversions.
-Scenes within the target retain the native clip path.
+Join (clamp(F, 0, D), 0), (M, M-D) and (S, T). Each outer slope is
+the square of its adjacent secant. The common slope keeps both spans
+monotone. Skip empty spans and restore display black after interpolation.
+The LUT depends only on the current metadata. Returning to the same
+inputs reproduces the same samples. Alternating peaks can still change
+the output on consecutive frames.
 
-In compression, let `u = PQ(S)`, `v = PQ(T)` and `b = PQ(B)`. The normalized
-shadow shift in the lowest quarter of the LUT is proportional to
-`(1-v/u)*max(0, PQ(scene_min)-b)/(u-b)`. This reaches its maximum at
-`u = v + sqrt(v*(v-b))`. Hold that strength at larger peaks. The shift is
-limited to half the affected span and vanishes as compression disappears.
 Missing/unusable L1 uses static descriptors from the same frame.
 Malformed or contradictory metadata is rejected.
 
@@ -298,7 +286,7 @@ All these operations share one LUT. The remaining
 player-led colour controls use the full linear RGB pixel in display primaries.
 The grading primaries identify the selected trim. Compatibility L2 uses
 the original L1 scene statistics without reapplying L3 offsets. On CM4, a
-signed L3 average beyond valid PQ endpoints saturates at the nearest endpoint.
+signed L3 average saturates at the limits of normalized PQ for compression.
 A measured L1 average of zero remains distinct from missing scene analysis. A player-led L3 maximum above full scale
 saturates at 4095 before the average is bounded. A maximum within half a
 code below black rounds to zero with or without a neutral L8. Crossed

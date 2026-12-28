@@ -108,6 +108,7 @@ struct dvbridge_creative_plan {
     enum dvbridge_creative_backend backend;
     enum dvbridge_creative_reason reason;
     struct dvbridge_policy policy;
+    float curve_mean_pq; /* Normalized L1 + L3 before bounding the L8 interval. */
     uint16_t analysis[3]; /* Effective L1 min,max,avg, with L3 applied once. */
     double target_pq, master_pq, codes[5]; /* SOP, chroma, saturation, 12-bit code domain. */
     struct pl_raw_primaries mastering_primaries;

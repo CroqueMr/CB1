@@ -12,7 +12,7 @@ HDR10 LLDV Reference and Dolby Vision LLDV Reference in R2.3.0, see the
 | Input | Operation | Domain |
 | --- | --- | --- |
 | L1 | Consume maximum/average; validate and preserve minimum | Unsigned PQ codes, 0 to 4095; partial numerical coverage |
-| L3 | Apply maximum/average offsets once; validate and preserve minimum | Decode `(code-2048)/2048` in normalized PQ; quantize effective L1 once |
+| L3 | Apply maximum/average offsets once; validate and preserve minimum | Apply `(code-2048)/2048` once in PQ and retain the fractional curve mean |
 | L2 target | Select exact, lower/upper, or master-neutral anchor | Interpolate in normalized PQ, not nits |
 | L2 slope, offset, power | Decode `code/4096 + 0.5`, `code/4096 - 0.5`, `code/4096 + 0.5` | Neutral code 2048 |
 | L2 chroma, saturation | Decode `code/4096 - 0.5` | Neutral code 2048 |
@@ -204,7 +204,7 @@ processing from quantization error; they do not establish Dolby equivalence.
 
 See [algorithms and metadata](ALGORITHMS.md) for the current equations.
 
-On the HDR10 LLDV output, CMv4.0 scene mapping applies valid L3 offsets once.
+Both LLDV Reference outputs apply valid L3 offsets once in CMv4.0 scene mapping.
 The CMv2.9 L2 compatibility path uses raw L1 statistics because its derived
 trims already account for the CMv4.0 offsets. Missing or unusable L1 falls
 back to valid static source descriptors from the same frame. All-black L1

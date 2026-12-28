@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/e98ee096cf4d25f08016e9ee3943d13fb5d82541.tar.gz",
-    "archive": "libplacebo-e98ee096cf4d25f08016e9ee3943d13fb5d82541.tar.gz",
-    "archive_sha256": "d806efbffa05d61365991c02f55d8a5e33506bddaa293aaf9545aa9c3d380947",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/995c20784adbfadba79d8a18b3f9a9345d9dcb8f.tar.gz",
+    "archive": "libplacebo-995c20784adbfadba79d8a18b3f9a9345d9dcb8f.tar.gz",
+    "archive_sha256": "1323c93c171a0e94a4a04f01f15526fff32d0cabd9e0b6220f52cb85475ea1a7",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -52,7 +52,7 @@
       "pl_render_params.cb1_fel_filter and pl_cb1_fel_filter_abi (generation 2, default zero, EL-only bilinear/reference selector)",
       "pl_dovi_metadata.cb1_native_bounds and cb1_nlq_max (default off, matched processing ABI 10)",
       "pl_render_params.cb1_dovi_reference (default null, contract 1, matched processing ABI 10)",
-      "pl_color_map_args.cb1_tone_map, cb1_cm4, cb1_tone_black_nits and pl_tone_map_params.cb1_cm4_pivot (Expert tone ABI 7, rebuild all consumers)",
+      "pl_color_map_args.cb1_tone_map, cb1_cm4, cb1_tone_black_nits and pl_tone_map_params.cb1_cm4_pivot / cb1_cm4_min_pq (Expert tone ABI 8, rebuild all consumers)",
       "pl_dovi_metadata.cb1_normalized_codes (explicit CB1 adapter; upstream integer code values remain the default)",
       "pl_opengl_create_with_gles_compute (explicit opt-in to core GLES compute; default constructor and parameters ABI unchanged)",
       "CB1 scene peak, dynamic compression and bounded highlight expansion (matched processing and renderer ABI)",
@@ -63,7 +63,7 @@
       "pl_render_image_rgb_headroom (explicit SDR RGB presentation, renderer parameter ABI unchanged)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "e98ee096cf4d25f08016e9ee3943d13fb5d82541",
+    "fork_revision": "995c20784adbfadba79d8a18b3f9a9345d9dcb8f",
     "overlay_provenance": {
       "base_fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
       "base_archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",

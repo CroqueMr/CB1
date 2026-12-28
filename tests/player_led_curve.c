@@ -2,6 +2,7 @@
 #include "reference_test.h"
 #include "dvbridge_metadata.h"
 #include "hdr10_expert_fixture.h"
+#include "cm4_reference.h"
 #include "cb1_hdr10_expert.h"
 #include <float.h>
 #include <libplacebo/shaders/sampling.h>
@@ -1122,7 +1123,7 @@ static void check_l8_scene_limit(pl_gpu gpu,struct dvbridge_renderer *r,
             assert(dvbridge_creative_cm4_coefficients(&c,&applied));
             assert(c.saturation_gain==1+sg/4096.);
             if(sg){
-                double limit=pass==1?1.0013105163:pass==3?.9826161696:1.1246111661;
+                double limit=pass==1?1.0013105163:pass==3?.9977532172:1.1246111661;
                 assert(fabs(c.saturation_limit-limit)<1e-6);
             }else assert(applied.cm4_scene_radius==0);
             float rgb[32];
@@ -3264,10 +3265,10 @@ static void check_l3_scene_codes(pl_gpu gpu,struct dvbridge_renderer *renderer,
 {
     AVDOVIMetadata *m=av_memdup(meta,bytes);
     assert(m);
-    const unsigned ramp[]={0,64,80,120,160,256,512,924};
+    const unsigned ramp[]={0,64,80,120,160,560,725,924};
     for(unsigned colour=0;colour<2;colour++){
         struct pl_frame src=ramp_frame(gpu,8,8,colour?472:512,colour?568:512,ramp);
-        uint8_t expected[2][32];
+        uint8_t expected[5][2][32];
         for(unsigned dv=0;dv<2;dv++){
             struct dvbridge_policy policy={.revision=1,
                 .mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
@@ -3290,7 +3291,9 @@ static void check_l3_scene_codes(pl_gpu gpu,struct dvbridge_renderer *renderer,
                 if(i && !colour){
                     assert(4095*(wire_pq(control[8],1000)-wire_pq(rgb[8],1000))>4);
                     assert(rgb[0]==control[0]);
-                    for(int x=5;x<8;x++)assert(rgb[4*x]==control[4*x]);
+                    /* Only the lower Hermite span depends on the minimum.
+                     * Changing the mean by a fractional code moves both spans. */
+                    if(!mid)for(int x=5;x<8;x++)assert(rgb[4*x]==control[4*x]);
                 }
                 for(unsigned depth=0;depth<2;depth++){
                     const unsigned bits=10+2*depth;
@@ -3298,8 +3301,9 @@ static void check_l3_scene_codes(pl_gpu gpu,struct dvbridge_renderer *renderer,
                     assert(dvbridge_pack_player_led_422(renderer,&policy,target,carrier,bits,false));
                     read_pack(gpu,carrier,row);
                     if(colour)check_pack_oracle(rgb,row,bits,&policy);
-                    if(!dv && i==1)memcpy(expected[depth],row,32);
-                    if(i)assert(!memcmp(row,expected[depth],32));
+                    if(!dv)memcpy(expected[i][depth],row,32);
+                    assert(!memcmp(row,expected[i][depth],32));
+                    if(i && !mid)assert(!memcmp(row,expected[1][depth],32));
                 }
                 if(!dv){
                     float hdr[32];
@@ -3310,7 +3314,7 @@ static void check_l3_scene_codes(pl_gpu gpu,struct dvbridge_renderer *renderer,
                         if(!colour)assert((hdr_reference[8]-hdr[8])*4095>4);
                         memcpy(hdr_reference,hdr,sizeof(hdr));
                     }
-                    if(i>1)assert(!memcmp(hdr_reference,hdr,sizeof(hdr)));
+                    if(i>1)assert((!memcmp(hdr_reference,hdr,sizeof(hdr)))==!mid);
                 }
             }
             /* A compatibility carrier alone cannot activate CM4 shadows. */
@@ -3416,10 +3420,23 @@ static void check_l3_mid_contrast(pl_gpu gpu,struct dvbridge_renderer *renderer,
                         assert(fabs(q-neutral[i][x]-bias*d*u*u)<.5);
                     }
                 }
-                assert(!memcmp(pixels[0],pixels[1],sizeof(pixels[0])));
-                if(!contrast && i>=2 && words[i]>words[i-1])
-                    for(int x=2;x<=6;x++)assert(pixels[0][4*x]<pixels[3][4*x]);
-                memcpy(pixels[3],pixels[0],sizeof(pixels[0]));
+                const double mean=v6_mean(words[i]);
+                if(words[i]==2048)assert(!memcmp(pixels[0],pixels[1],sizeof(pixels[0])));
+                if(!contrast){
+                    const double target=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,2600);
+                    for(unsigned canonical=0;canonical<2;canonical++){
+                        const double m0=canonical?pivots[i]/4095.:mean;
+                        const double step=fmax(3849./4095,m0)/1023;
+                        for(int x=2;x<=6;x++){
+                            double index=input[x]/4095/step,j=floor(index);
+                            double a=reference_cm4(j*step,3849./4095,target,m0,354./4095);
+                            double b=reference_cm4((j+1)*step,3849./4095,target,m0,354./4095);
+                            float value=pixels[canonical][4*x];
+                            double actual=hdr?value:wire_pq(value,2600);
+                            assert(fabs(actual-a-(b-a)*(index-j))*4095<.5);
+                        }
+                    }
+                }
                 if(!i)memcpy(pixels[2],pixels[0],sizeof(pixels[0]));
                 if(words[i]==2048)assert(!memcmp(pixels[2],pixels[0],sizeof(pixels[0])));
             }
