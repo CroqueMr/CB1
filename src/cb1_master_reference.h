@@ -23,6 +23,11 @@ struct cb1_master_el_source {
 int cb1_master_chroma_phase(const struct pl_frame *source);
 bool cb1_master_reference_select_el(struct pl_cb1_dovi_reference *raw,
     const struct pl_frame *source,const void *metadata,const struct cb1_master_el_source *el);
+/* Inspect source-domain codes on the original sampling grid before grading.
+ * Only [first,end) is defined. The caller supplies timestamp-paired layers. */
+bool cb1_master_probe_rows(pl_renderer renderer,const struct pl_frame *paired_source,
+    const void *metadata,size_t bytes,pl_tex target,const struct cb1_master_el_source *el,
+    int first,int end);
 /* Native-size RGBA32F. RGB lanes carry reconstructed source-domain codes
  * divided by (2^vdr_bit_depth - 1). An optional output hook can consume the
  * codes in the same pass before they are written to the target. Active rows

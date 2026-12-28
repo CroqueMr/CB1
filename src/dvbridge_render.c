@@ -164,7 +164,8 @@ struct dvbridge_renderer {
     uint64_t sdr_source_epoch;
     pl_renderer renderer;
     pl_dispatch player_led_dispatch;
-    pl_tex matte_lines;
+    pl_tex matte_lines, matte_codes, matte_counts;
+    pl_renderer matte_renderer;
     struct {
         struct dvbridge_identity id;
         int w,h;
@@ -440,7 +441,7 @@ struct reference_hook {
     pl_shader scaled_shader;
     struct reference_resolve *quantize;
     bool called, failed;
-    bool expert, detail_applied, base_replaced, curve_rejected, process_black;
+    bool expert, inferred, detail_applied, base_replaced, curve_rejected, process_black;
     struct pl_tone_map_params expert_tone;
     struct pl_cb1_cm4 expert_scene;
     float shadow_offset, mid_contrast_bias, detail, detail_area[4];
@@ -819,7 +820,7 @@ bool dvbridge_creative_cm4_shader(pl_shader sh,const struct dvbridge_cm4_coeffic
  * encoding or overlays. A common RGB gain preserves chromaticity and stays
  * within the mapped neighborhood's range, including at the display ceiling. */
 static bool player_led_detail_shader(pl_shader sh,const struct pl_hook_params *p,const float area[4],
-                                    float peak,float strength)
+                                    float peak,float strength,int inferred)
 {
     pl_tex image=p->tex;
     const int w=image->params.w, h=image->params.h;
@@ -830,6 +831,7 @@ static bool player_led_detail_shader(pl_shader sh,const struct pl_hook_params *p
         .data={corners[0],corners[1],corners[2],corners[3]}};
     const struct pl_shader_var vars[]={
         {.var=pl_var_vec4("detail_area"),.data=area,.dynamic=true},
+        {.var=pl_var_int("detail_inferred"),.data=&inferred,.dynamic=true},
         {.var=pl_var_float("detail_peak"),.data=&peak,.dynamic=true},
         {.var=pl_var_float("detail_strength"),.data=&strength,.dynamic=true}};
     const struct pl_shader_desc rgb={
@@ -837,13 +839,17 @@ static bool player_led_detail_shader(pl_shader sh,const struct pl_hook_params *p
         .binding={.object=image,.sample_mode=PL_TEX_SAMPLE_NEAREST}};
     const struct pl_custom_shader adjust={.input=PL_SHADER_SIG_NONE,.output=PL_SHADER_SIG_COLOR,
         .output_w=w,.output_h=h,.vertex_attribs=&position,.num_vertex_attribs=1,
-        .variables=vars,.num_variables=3,.descriptors=&rgb,.num_descriptors=1,
+        .variables=vars,.num_variables=4,.descriptors=&rgb,.num_descriptors=1,
         .description="Bounded player-led highlight detail",
         .header="float detail_max(vec3 v){return max(v.r,max(v.g,v.b));}\n",
         .body=
             "ivec2 lo=max(ivec2(ceil(detail_area.xy-0.5)),ivec2(0));\n"
             "ivec2 hi=min(ivec2(ceil(detail_area.zw-0.5))-1,textureSize(detail_image,0)-1);\n"
             "ivec2 pos=clamp(ivec2(detail_pos),ivec2(0),textureSize(detail_image,0)-1);color=texelFetch(detail_image,pos,0);float y=detail_max(color.rgb);\n"
+            /* Inferred bars must not change the neighbours of the first
+             * and last active rows. Blank them only after sampling. */
+            "if(detail_inferred!=0){if(any(lessThan(pos,lo))||any(greaterThan(pos,hi)))"
+            "color=vec4(0.0,0.0,0.0,1.0);lo=ivec2(0);hi=textureSize(detail_image,0)-1;}\n"
             "if(y>detail_peak*0.2 && all(greaterThanEqual(pos,lo)) && all(lessThanEqual(pos,hi))){\n"
             "vec3 a=texelFetch(detail_image,clamp(pos+ivec2(-1,0),lo,hi),0).rgb;\n"
             "vec3 b=texelFetch(detail_image,clamp(pos+ivec2(1,0),lo,hi),0).rgb;\n"
@@ -943,7 +949,7 @@ static struct pl_hook_res reference_detail(void *priv,const struct pl_hook_param
     struct reference_hook *h=priv;
     pl_shader sh=pl_dispatch_begin(p->dispatch);
     h->detail_applied=player_led_detail_shader(sh,p,h->detail_area,
-        cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),h->detail) &&
+        cb1_hdr10_expert_linear_cap(&h->creative_plan.policy),h->detail,h->inferred) &&
         pl_shader_custom(sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
             .header="bool dvbridge_signal_black;\n"
                     "vec3 dvbridge_reference_m2(vec3 v){return pow(v,vec3(78.84375));}\n",
@@ -1302,7 +1308,7 @@ bool dvbridge_profile_picture_area(struct dvbridge_renderer *r, const struct pl_
 /* Count every pixel, including isolated titles between the profile detector's
  * sample columns. Each texel holds two row segments (top and bottom). */
 static unsigned lldv_letterbox(struct dvbridge_renderer *r, const struct pl_frame *source,
-    int w, int h, bool full)
+    int w, int h)
 {
     if (w<64 || w>4096 || h<32 || h>4096 || source->num_planes<1) return 0;
     const struct pl_plane *plane=&source->planes[0];
@@ -1320,9 +1326,8 @@ static unsigned lldv_letterbox(struct dvbridge_renderer *r, const struct pl_fram
         pl_tex_params(.w=columns,.h=rows,.format=fmt,.renderable=true,.host_readable=true)))
         return 0;
     const float unit=ldexpf(1.0f,b.color_depth+b.bit_shift-10)/((1u<<b.sample_depth)-1);
-    const float black=full ? 0 : 64;
-    const float limits[4]={w,h,(black+3.5f)*unit,(black+10.5f)*unit};
-    const float floor_limit=(black+0.5f)*unit;
+    const float limits[4]={w,h,3.5f*unit,10.5f*unit};
+    const float floor_limit=0.5f*unit;
     const struct pl_shader_var vars[]={
         {.var=pl_var_vec4("edge_limits"),.data=limits,.dynamic=true},
         {.var=pl_var_float("floor_limit"),.data=&floor_limit,.dynamic=true},
@@ -1363,6 +1368,98 @@ static unsigned lldv_letterbox(struct dvbridge_renderer *r, const struct pl_fram
     return 0;
 }
 
+/* A decoded P5 floor may carry coding noise. Keep its original luma checks
+ * as a veto, then validate the reshaped intensity and both opponent channels.
+ * For YCC require exact black in every reconstructed sample, including FEL. */
+static unsigned reconstructed_edge(struct dvbridge_renderer *r, const struct pl_frame *source,
+    const AVDOVIMetadata *m,size_t bytes,int w,int h)
+{
+    if(w<64 || w>4096 || h<32 || h>4096 || source->crop.x1!=w || source->crop.y1!=h ||
+       !cb1_master_reference_transport(m,bytes))return 0;
+    const bool ipt=dvbridge_dv_profile5(m);
+    const bool residual=!av_dovi_get_header(m)->disable_residual_flag && !dvbridge_dv_is_mel(m);
+    if(residual!=!!source->enhancement_layer)return 0;
+    if(residual){
+        const AVDOVIDataMapping *map=av_dovi_get_mapping(m);
+        if(!map->nlq[0].vdr_in_max && !map->nlq[1].vdr_in_max && !map->nlq[2].vdr_in_max)return 0;
+    }
+    const int candidate=ipt ? lldv_letterbox(r,source,w,h) : 0;
+    if(ipt && !candidate)return 0;
+    const int rows=ipt ? candidate+1 : h/4, columns=(w+127)/128;
+    const pl_fmt counts=pl_find_fmt(r->gpu,PL_FMT_UNORM,4,8,8,
+        PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+    const unsigned caps=PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE;
+    pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_UNORM,4,16,16,caps);
+    if(!fmt)fmt=pl_find_fmt(r->gpu,PL_FMT_FLOAT,4,32,32,caps);
+    pl_dispatch dp=picture_dispatch(r);
+    /* Probe failures must not disable hooks on the playback renderer. */
+    if(!r->matte_renderer)r->matte_renderer=pl_renderer_create(NULL,r->gpu);
+    if(!r->matte_renderer || !counts || !fmt || !dp ||
+       !pl_tex_recreate(r->gpu,&r->matte_codes,pl_tex_params(.w=w,.h=h,.format=fmt,
+           .renderable=true,.sampleable=true)) ||
+       !pl_tex_recreate(r->gpu,&r->matte_counts,pl_tex_params(.w=columns,.h=rows,
+           .format=counts,.renderable=true,.host_readable=true)))return 0;
+    const struct pl_shader_desc input={.desc={.name="master",.type=PL_DESC_SAMPLED_TEX},
+        .binding={.object=r->matte_codes,.sample_mode=PL_TEX_SAMPLE_NEAREST}};
+    uint8_t lines[32*1024*4];
+    const bool clipped=w==3840 && h==2160;
+    int edge=0,clean=rows;
+    for(int side=0;side<2;side++){
+        /* A clipped render discards the opposite side. Consume this side
+         * before reconstructing the next. Smaller rasters render once. */
+        if((!side || clipped) &&
+           !cb1_master_probe_rows(r->matte_renderer,source,m,bytes,r->matte_codes,&r->reference_el,
+                                  side?h-rows:0,side || !clipped ? h:rows))return 0;
+        /* Count in VDR codes. Allow only sparse IPT noise away from the
+         * final four coded rows, where chroma interpolation crosses the edge. */
+        const float settings[4]={w,side?h-1:0,side?-1:1,candidate};
+        const struct pl_shader_var var={.var=pl_var_vec4("border"),.data=settings,.dynamic=true};
+        pl_dispatch_reset_frame(dp);
+        pl_shader sh=pl_dispatch_begin(dp);
+        bool ok=sh && pl_shader_custom(sh,&(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_NONE,.output=PL_SHADER_SIG_COLOR,.output_w=columns,.output_h=rows,
+            .descriptors=&input,.num_descriptors=1,.variables=&var,.num_variables=1,
+            .description="Verify Dolby Vision bars in reconstructed codes",
+            .body="int x0=int(gl_FragCoord.x)*128, row=int(gl_FragCoord.y);"
+                  "int y=int(border.y)+int(border.z)*row; bool ipt=border.w>0.0;"
+                  "vec3 floorCode=vec3(ipt?0.0:256.0,2048.0,2048.0);"
+                  "vec3 tolerance=!ipt?vec3(0.0):float(row)<border.w-4.0?"
+                  "vec3(32.0,16.0,16.0):vec3(64.0,96.0,96.0);"
+                  "vec3 count=vec3(0.0);"
+                  "for(int x=x0;x<min(x0+128,int(border.x));x++){"
+                  "vec3 v=round(texelFetch(master,ivec2(x,y),0).rgb*4095.0)-floorCode;"
+                  "count+=vec3(any(greaterThan(abs(v),tolerance)),v.x>64.0,"
+                  "any(greaterThan(abs(v),vec3(3.0))));}"
+                  "color=vec4(count/255.0,1.0);"})
+            && pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=r->matte_counts));
+        pl_dispatch_abort(dp,&sh);
+        if(!ok || !pl_tex_download(r->gpu,pl_tex_transfer_params(.tex=r->matte_counts,.ptr=lines)))
+            return 0;
+        int y=0;
+        for(;y<rows;y++){
+            int detail=0,lit=0,noise=0;
+            for(int x=0;x<columns;x++){
+                detail+=lines[4*(y*columns+x)];
+                lit+=lines[4*(y*columns+x)+1];
+                noise+=lines[4*(y*columns+x)+2];
+            }
+            if(ipt && (y<candidate-16 || y<candidate/2) && noise>w/2)return 0;
+            if(detail && y<clean)clean=y;
+            /* Preserve every non-black YCC row, including the resampling
+             * halo immediately before a strong picture boundary. */
+            if(y-clean>8)return 0;
+            if(lit>=w/4){
+                if((y&1) || (ipt && y!=candidate))return 0;
+                break;
+            }
+        }
+        if(y==rows || (side && edge!=y))return 0;
+        edge=y;
+    }
+    if(ipt && clean!=candidate)return 0;
+    return clean>=8 ? clean&~1 : 0;
+}
+
 void dvbridge_lldv_picture_area(struct dvbridge_renderer *r, const struct dvbridge_identity *id,
     const struct pl_frame *source, const void *metadata, size_t bytes, struct dvbridge_geometry *g)
 {
@@ -1371,11 +1468,11 @@ void dvbridge_lldv_picture_area(struct dvbridge_renderer *r, const struct dvbrid
     const AVDOVIMetadata *m=metadata;
     /* An explicit full frame is authored too. A base layer alone cannot
      * guarantee that there is no detail in a separate enhancement layer. */
-    bool infer=id && source && !source->enhancement_layer && dvbridge_dv_bounds(m,bytes);
+    bool infer=id && source && dvbridge_dv_bounds(m,bytes);
     for (int i=0;infer && i<m->num_ext_blocks;i++)
         if (av_dovi_get_ext(m,i)->level==5) infer=false;
     const int w=g->source_width,h=g->source_height;
-    unsigned edge=infer ? lldv_letterbox(r,source,w,h,av_dovi_get_header(m)->bl_video_full_range_flag) : 0;
+    unsigned edge=infer ? reconstructed_edge(r,source,m,bytes,w,h) : 0;
     const bool match=edge && edge==r->letterbox.edge && w==r->letterbox.w && h==r->letterbox.h &&
         id->stream==r->letterbox.id.stream && id->revision==r->letterbox.id.revision;
     /* A redraw cannot confirm its own boundary. Never hold a mask over a
@@ -1390,7 +1487,7 @@ void dvbridge_lldv_picture_area(struct dvbridge_renderer *r, const struct dvbrid
 }
 
 static bool reference_area(float rect[4], const void *metadata,
-                           struct dvbridge_geometry g,bool player_led)
+                           struct dvbridge_geometry g,bool player_led,bool *inferred)
 {
     int width,height;float crop[4],dest[4];
     if(!dvbridge_geometry_raster(g,&width,&height) || !dvbridge_geometry_source(g,crop) ||
@@ -1414,7 +1511,9 @@ static bool reference_area(float rect[4], const void *metadata,
             l=e->l5.left_offset;r=e->l5.right_offset;t=e->l5.top_offset;b=e->l5.bottom_offset;
         }
     }
+    if(inferred)*inferred=false;
     if (player_led && !g.ignore_l5 && !count) {
+        if(inferred)*inferred=g.picture_bars[2]!=0;
         t=g.picture_bars[2];b=g.picture_bars[3];
     }
     if (conflict || l>=(unsigned)g.source_width || r>=(unsigned)g.source_width-l ||
@@ -2317,6 +2416,9 @@ static void renderer_free(struct dvbridge_renderer *r)
     pl_tex_destroy(r->gpu, &r->p5_native);
     pl_tex_destroy(r->gpu, &r->native_picture);
     pl_tex_destroy(r->gpu, &r->matte_lines);
+    pl_tex_destroy(r->gpu, &r->matte_codes);
+    pl_tex_destroy(r->gpu, &r->matte_counts);
+    pl_renderer_destroy(&r->matte_renderer);
     pl_tex_destroy(r->gpu, &r->ai_rgb);
     pl_tex_destroy(r->gpu, &r->enhanced_input);
     dve_release_images(r);
@@ -2736,12 +2838,13 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     unsigned margins[4]={0};
     float policy_area[4];
+    bool inferred=false;
     if (policy) {
         if (policy->mode==DVBRIDGE_MODE_ENHANCED_DV) {
             if (!dvbridge_frame_area(margins,metadata,bytes,geometry)) return false;
             policy_area[0]=margins[0];policy_area[1]=margins[2];
             policy_area[2]=target_width-margins[1];policy_area[3]=target_height-margins[3];
-        } else if (!reference_area(policy_area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT)) return false;
+        } else if (!reference_area(policy_area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT,&inferred)) return false;
     }
     if (session) {
         if (!dvbridge_frame_area(margins, metadata, bytes, geometry))
@@ -3075,6 +3178,10 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
             processing=0;
             authored_fel=true;
             image.color.transfer=PL_COLOR_TRC_LINEAR;
+        }else if(paired && inferred){
+            /* The fallback does not share the probe's FEL reconstruction. */
+            memset(geometry.picture_bars,0,sizeof(geometry.picture_bars));
+            if(!reference_area(policy_area,metadata,geometry,true,&inferred))return false;
         }
     }
     /* Source-domain transport reshapes without PQ decoding or encoding. */
@@ -3153,6 +3260,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         native_detail=player_led_detail_strength(&expert.tone,&creative,&cm4);
         if(!(curve && pl_cb1_hdr_mapping_active(curve->hdr_mapping))){
             reference.detail=native_detail;
+            reference.inferred=inferred;
             // The scaled hook sees the video-local texture before placement.
             for(unsigned i=0;i<4;i++)
                 reference.detail_area[i]=policy_area[i]-destination[i%2];
@@ -3302,7 +3410,7 @@ static bool render(struct dvbridge_renderer *r, const struct pl_frame *source,
     r->ready=r->direct_output=r->policy_ready=false;
     unsigned margins[4]={0};float area[4];
     if(!source || !dvbridge_metadata_bounds(metadata,bytes) ||
-       !(policy?reference_area(area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT):dvbridge_frame_area(margins,metadata,bytes,geometry)) ||
+       !(policy?reference_area(area,metadata,geometry,policy->mode==DVBRIDGE_MODE_HDR10_EXPERT,NULL):dvbridge_frame_area(margins,metadata,bytes,geometry)) ||
        geometry.source_width<=0 || geometry.source_width>3840 ||
        geometry.source_height<=0 || geometry.source_height>2160)return false;
     struct active_mask mask={.rect={margins[0],margins[2],target_width-margins[1],target_height-margins[3]}};
@@ -3620,7 +3728,7 @@ struct player_led_render {
     unsigned depth;
     const struct dvbridge_native_overlay *gui;
     float detail;
-    bool masked, rendered, detail_applied, curve_rejected;
+    bool masked, inferred, rendered, detail_applied, curve_rejected;
 };
 
 /* An RGB to XYZ round trip can lift zero channels before PQ encoding. */
@@ -3748,7 +3856,7 @@ static struct pl_hook_res player_led_map(void *priv,const struct pl_hook_params 
     };
     if (!(render->gui && !render->detail ? player_led_gui(p->sh,render) : pl_shader_custom(p->sh,&without_gui)))
         return (struct pl_hook_res){.failed=true};
-    if(render->masked){
+    if(render->masked && !(render->detail && render->inferred)){
         const struct pl_shader_var area={.var=pl_var_vec4("player_led_area"),
             .data=render->area,.dynamic=true};
         const struct pl_custom_shader mask={.input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
@@ -3872,7 +3980,7 @@ static struct pl_hook_res player_led_detail(void *priv,const struct pl_hook_para
 {
     struct player_led_render *r=priv;
     pl_shader sh=pl_dispatch_begin(p->dispatch);
-    r->detail_applied=player_led_detail_shader(sh,p,r->area,1,r->detail);
+    r->detail_applied=player_led_detail_shader(sh,p,r->area,1,r->detail,r->inferred);
     if(r->detail_applied && r->studio_peak){
         const float scale=r->plan.creative.policy.tv.peak_nits/PL_COLOR_SDR_WHITE;
         const struct pl_shader_var var={.var=pl_var_float("detail_sample_units"),.data=&scale,.dynamic=true};
@@ -3926,7 +4034,7 @@ enum cb1_master_status dvbridge_render_player_led_frame(struct dvbridge_renderer
     const struct dvbridge_geometry geometry=picture ? source_geometry(*picture) :
         (struct dvbridge_geometry){w,h,0,0,w,h,w,h};
     if(!player_led_options(&render.plan,&render.cm4,r,policy,metadata,bytes,paired,render.curve) ||
-       !reference_area(render.area,metadata,geometry,true))
+       !reference_area(render.area,metadata,geometry,true,&render.inferred))
         return CB1_MASTER_INVALID;
     render.plan.source.dovi.cb1_canonical_rgb = dvbridge_dv_source_matches_output(metadata);
     const float *area=render.area;
@@ -4209,7 +4317,7 @@ pl_tex dvbridge_fit_player_led_frame(struct dvbridge_renderer *r, pl_tex source,
        !crop.x0 && !crop.y0 && crop.x1==width && crop.y1==height &&
        !mask.rect[0] && !mask.rect[1] && mask.rect[2]==width && mask.rect[3]==height)return source;
     if(metadata && (!dvbridge_metadata_bounds(metadata,bytes) ||
-       !reference_area(mask.rect,metadata,geometry,true)))return NULL;
+       !reference_area(mask.rect,metadata,geometry,true,NULL)))return NULL;
     if(policy && dvbridge_curve_active(config))
         mask.fit_limit=spatial_limit(&config->hdr_mapping,policy->tv.peak_nits);
     if(!metadata && mask.fit_limit>0)mask.converted=policy;
