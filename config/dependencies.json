@@ -11,9 +11,9 @@
     "upstream_tag_object": "ce8f11b9fac4cd7ccfb41ca7c01bc17f5cda8cc3",
     "inherited_notice_revision": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
     "source_authority": "The pinned source fork archive selects the exact compiled sources. The inherited 9.0 release archive divergence remains documented in the RC3 source inventory.",
-    "source_url": "https://github.com/CroqueMr/FFmpeg/archive/b9a797fe67999d0151fe052e7188485feceb4467.tar.gz",
-    "archive": "FFmpeg-b9a797fe67999d0151fe052e7188485feceb4467.tar.gz",
-    "archive_sha256": "144dd54800f007aeaa4448d10c237c4d055a4dac5d220f9f10bbb94d137df841",
+    "source_url": "https://github.com/CroqueMr/FFmpeg/archive/3140eb58c2045a6b650bd7f3da9bc2d93c9eef00.tar.gz",
+    "archive": "FFmpeg-3140eb58c2045a6b650bd7f3da9bc2d93c9eef00.tar.gz",
+    "archive_sha256": "ee953fb8f1d041beb8d117d268f7038ed40701c53ace79142806708122b6426e",
     "modified": true,
     "interfaces": [
       "AVDOVIDmData.dvbridge_raw_magic",
@@ -23,7 +23,7 @@
       "ff_dovi_attach_side_data"
     ],
     "compatibility": "Matched pinned modified headers and producer/consumer only; arbitrary binary mixes unsupported",
-    "fork_revision": "b9a797fe67999d0151fe052e7188485feceb4467"
+    "fork_revision": "3140eb58c2045a6b650bd7f3da9bc2d93c9eef00"
   },
   "libplacebo": {
     "version": "7.387.0",
@@ -150,7 +150,7 @@
     "libplacebo/src/shaders/dovi_reference.c": "ca898d2bdfa41c4679094611216c8dab22b089c48c192ee64a410625dab3d527",
     "libplacebo/src/shaders/meson.build": "f4ba519f76d227adabbab791814fb62f96d45236c08889409738de7eca31304e",
     "libplacebo/src/shaders.h": "c97cd55f7ee092b30c6398b0d385ad1314b16c1d742459dd09b7f30f2bfbe181",
-    "ffmpeg/libavformat/mpegts.c": "954bdc5076ab1a96b560b5d49633be00964b97964488b24336a413fb667a28e5",
+    "ffmpeg/libavformat/mpegts.c": "874add31b69d0e7cc684968fe4ed7e5229c39cb9ae808ea3b1e7fdd0a860a35c",
     "libplacebo/src/mmr_lut.h": "7d72e001b9c94b6b71aec11d76c19f686296b3fece23ab0123fc7061b4fefc8e",
     "ffmpeg/libavformat/matroskadec.c": "2fb80649290ddc27d275d1128f9122469014bc51c17df3a68eead9fdf5356b38",
     "ffmpeg/libavcodec/pgssubdec.c": "46f628e57af1c998b3654b11fe46d984db3f13e23127fd4044726216d91cf836",
