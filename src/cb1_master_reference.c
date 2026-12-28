@@ -153,7 +153,8 @@ bool cb1_master_reference_select_el(struct pl_cb1_dovi_reference *raw,
 static enum cb1_master_status master_reconstruct(pl_renderer renderer,
     const struct pl_frame *source,const void *metadata,size_t bytes,
     double pts,double el_pts,pl_tex target,const struct pl_hook *const *hooks,int num_hooks,
-    const int active_rows[2],pl_buf host,bool regrade,const struct cb1_master_el_source *el_source)
+    const int active_rows[2],pl_buf host,bool regrade,const struct cb1_master_el_source *el_source,
+    const pl_rect2d *probe)
 {
     if(!renderer || !source || !target || !isfinite(pts))return CB1_MASTER_INVALID;
     const struct pl_frame *el=source->enhancement_layer;
@@ -177,7 +178,7 @@ static enum cb1_master_status master_reconstruct(pl_renderer renderer,
     }else{
         bool fp32=fmt->type==PL_FMT_FLOAT && fmt->component_depth[0]==32 &&
                   fmt->component_depth[1]==32 && fmt->component_depth[2]==32;
-        bool compact=regrade && num_hooks && fmt->type==PL_FMT_UNORM;
+        bool compact=((regrade && num_hooks) || probe) && fmt->type==PL_FMT_UNORM;
         for(int i=0;i<4;i++)compact=compact && fmt->component_depth[i]==16;
         if(!fp32 && !compact)return CB1_MASTER_UNSUPPORTED;
     }
@@ -212,12 +213,28 @@ static enum cb1_master_status master_reconstruct(pl_renderer renderer,
     params.frame_mixer=NULL;
     params.hooks=hooks;
     params.num_hooks=num_hooks;
+#ifdef PL_HAVE_CB1_REFERENCE_REGION
+    if(probe && out->w==3840 && out->h==2160)
+        return pl_render_image_cb1_reference_region(renderer,&image,&output,&params,*probe)
+            ? CB1_MASTER_READY : CB1_MASTER_FAILED;
+#endif
     const bool prune=num_hooks && active_rows && out->w==3840 && out->h==2160 &&
         !output.crop.x0 && !output.crop.y0 && !image.rotation &&
         (active_rows[0]>0 || active_rows[1]<out->h);
     const bool ok=prune?pl_render_image_cb1_active_rows(renderer,&image,&output,&params,
         active_rows[0],active_rows[1]):pl_render_image(renderer,&image,&output,&params);
     return ok?CB1_MASTER_READY:CB1_MASTER_FAILED;
+}
+
+bool cb1_master_probe_rows(pl_renderer renderer,const struct pl_frame *paired_source,
+    const void *metadata,size_t bytes,pl_tex target,const struct cb1_master_el_source *el,
+    int first,int end)
+{
+    if(!target || first<0 || first>=end || end>target->params.h)return false;
+    const pl_rect2d region={0,first,target->params.w,end};
+    /* The decoder has already paired the layers before import. */
+    return master_reconstruct(renderer,paired_source,metadata,bytes,0,0,target,
+        NULL,0,NULL,NULL,false,el,&region)==CB1_MASTER_READY;
 }
 
 enum cb1_master_status cb1_master_reconstruct(pl_renderer renderer,
@@ -234,7 +251,7 @@ enum cb1_master_status cb1_master_reconstruct_hooks(pl_renderer renderer,
     int num_hooks,const int active_rows[2],pl_buf host)
 {
     return master_reconstruct(renderer,source,metadata,bytes,pts,el_pts,target,
-        hooks,num_hooks,active_rows,host,false,NULL);
+        hooks,num_hooks,active_rows,host,false,NULL,NULL);
 }
 
 enum cb1_master_status cb1_master_reconstruct_regrade_filtered(pl_renderer renderer,
@@ -243,7 +260,7 @@ enum cb1_master_status cb1_master_reconstruct_regrade_filtered(pl_renderer rende
     const struct cb1_master_el_source *el_source)
 {
     return master_reconstruct(renderer,source,metadata,bytes,pts,el_pts,target,
-        finish?&finish:NULL,finish?1:0,active_rows,NULL,true,el_source);
+        finish?&finish:NULL,finish?1:0,active_rows,NULL,true,el_source,NULL);
 }
 
 enum cb1_master_status cb1_master_reconstruct_regrade(pl_renderer renderer,

@@ -2366,6 +2366,133 @@ static struct dvbridge_creative_plan render_creative_receipt(struct dvbridge_ren
     return receipt;
 }
 
+static void matte_plane(pl_gpu gpu,struct pl_frame *frame,int p,const uint16_t *codes)
+{
+    struct pl_tex_params params=frame->planes[p].texture->params;
+    pl_tex_destroy(gpu,&frame->planes[p].texture);
+    params.initial_data=codes;
+    frame->planes[p].texture=pl_tex_create(gpu,&params);
+    assert(frame->planes[p].texture);
+}
+
+static void check_reconstructed_mattes(pl_gpu gpu,struct dvbridge_renderer *r,
+    const struct dvbridge_policy *base,const AVDOVIMetadata *metadata,size_t bytes,
+    int w,int h,int bars)
+{
+    struct pl_frame src=source_frame(gpu,w,h,false),el=source_frame(gpu,w/2,h/2,false);
+    AVDOVIMetadata *m=av_memdup(metadata,bytes);
+    uint16_t *codes=malloc((size_t)w*h*sizeof(*codes));
+    uint8_t *a=malloc((size_t)w*h*4),*b=malloc((size_t)w*h*4);
+    assert(m && codes && a && b);
+    m->num_ext_blocks=2;
+    av_dovi_get_ext(m,0)->l1.max_pq=3696;
+    av_dovi_get_ext(m,1)->l2.ms_weight=3072;
+    av_dovi_get_ext(m,1)->l2.target_max_pq=3079;
+    AVDOVIRpuDataHeader *header=av_dovi_get_header(m);
+    header->vdr_rpu_profile=1;
+    header->bl_video_full_range_flag=0;
+    av_dovi_get_color(m)->signal_color_space=0;
+    av_dovi_get_color(m)->ycc_to_rgb_offset[0]=(AVRational){1,16};
+    for(int c=0;c<3;c++)
+        av_dovi_get_mapping(m)->nlq[c]=(AVDOVINLQParams){
+            .vdr_in_max=2048,.nlq_offset=512,.linear_deadzone_slope=2};
+    for(int y=0;y<h;y++)
+        for(int x=0;x<w;x++)
+            codes[y*w+x]=(y<bars || y>=h-bars ? 64 : 160+((x*167+y*81)%720))<<6;
+    matte_plane(gpu,&src,0,codes);
+    for(int i=0;i<w*h/4;i++)codes[i]=512<<6;
+    matte_plane(gpu,&el,0,codes);
+    pl_tex output=reference_texture(gpu,w,h,NULL);
+    const pl_fmt fmt=pl_find_fmt(gpu,PL_FMT_UNORM,4,8,8,PL_FMT_CAP_RENDERABLE);
+    pl_tex carrier=pl_tex_create(gpu,pl_tex_params(.w=w,.h=h,.format=fmt,.renderable=true));
+    assert(carrier);
+    struct dvbridge_identity id={123,1,1};
+    for(int fel=0;fel<2;fel++){
+        header->disable_residual_flag=!fel;
+        header->el_spatial_resampling_filter_flag=fel;
+        src.enhancement_layer=fel?&el:NULL;
+        for(int hdr=0;hdr<2;hdr++)for(int bits=10;bits<=12;bits+=2){
+            struct dvbridge_policy p=*base;
+            p.expert_black_nits=0;
+            if(hdr){
+                p.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+                p.expert_output_bits=bits;
+                p.expert_output_limited=true;
+                p.lldv_edid_generation=p.lldv_edid_version=0;
+                memset(p.lldv_primaries,0,sizeof(p.lldv_primaries));
+            }
+            const struct cb1_master_el_source hint={.filter=hdr ?
+                PL_CB1_DOVI_EL_BILINEAR : PL_CB1_DOVI_EL_MASTER};
+            for(int probe=0;probe<2;probe++){
+                dvbridge_renderer_reset(r);
+                dvbridge_renderer_set_reference_el_source(r,&hint);
+                dvbridge_renderer_set_fel_filter(r,hdr?DVBRIDGE_FEL_BILINEAR:DVBRIDGE_FEL_REFERENCE);
+                struct dvbridge_geometry g={w,h,0,0,w,h,w,h};
+                if(probe){
+                    for(int i=0;i<2;i++){
+                        id.picture++;
+                        dvbridge_lldv_picture_area(r,&id,&src,m,bytes,&g);
+                        assert(g.picture_bars[2]==(unsigned)(i*bars) &&
+                               g.picture_bars[3]==g.picture_bars[2]);
+                    }
+                }
+                if(hdr){
+                    assert(dvbridge_render_hdr10_policy_rgb_curve(r,&p,&id,&src,m,bytes,1,1,g,NULL));
+                    assert(dvbridge_render_policy_output(r)->fel_reconstructed==fel);
+                    assert(dvbridge_render_policy_output(r)->creative.l2_coverage.applied & (1u<<5));
+                    assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+                }else{
+                    assert(dvbridge_render_player_led_frame(r,&p,&src,m,bytes,1,1,output,
+                        NULL,NULL,NULL,NULL,NULL,&g)==CB1_MASTER_READY);
+                    assert(dvbridge_pack_player_led_422(r,&p,output,carrier,bits,false));
+                }
+                GLuint fbo=0;
+                pl_opengl_unwrap(gpu,carrier,NULL,NULL,&fbo);
+                assert(fbo);
+                glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+                glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,probe?b:a);
+                assert(glGetError()==GL_NO_ERROR);
+                glBindFramebuffer(GL_FRAMEBUFFER,0);
+            }
+            assert(!memcmp(a+4*w*bars,b+4*w*bars,(size_t)4*w*(h-2*bars)));
+            for(int y=0;y<h;y++)if(y<bars || y>=h-bars)
+                for(int i=4*w*y;i<4*w*(y+1);i+=4)
+                    assert(b[i]==128 && b[i+1]==16 && !b[i+2]);
+        }
+    }
+    /* One EL-only mark must revoke an already confirmed mask immediately. */
+    struct dvbridge_geometry g={w,h,0,0,w,h,w,h};
+    for(int filter=0;filter<2;filter++)for(int plane=0;plane<2;plane++){
+        const struct cb1_master_el_source hint={.filter=filter ?
+            PL_CB1_DOVI_EL_BILINEAR : PL_CB1_DOVI_EL_MASTER};
+        dvbridge_renderer_set_reference_el_source(r,&hint);
+        for(int i=0;i<2;i++){
+            id.picture++;
+            dvbridge_lldv_picture_area(r,&id,&src,m,bytes,&g);
+        }
+        assert(g.picture_bars[2]==(unsigned)bars);
+        const int index=plane?w*h/8-1:0;
+        codes[index]=513<<6;
+        matte_plane(gpu,&el,plane,codes);
+        id.picture++;
+        dvbridge_lldv_picture_area(r,&id,&src,m,bytes,&g);
+        assert(!g.picture_bars[2] && !g.picture_bars[3]);
+        codes[index]=512<<6;
+        matte_plane(gpu,&el,plane,codes);
+    }
+    dvbridge_renderer_set_reference_el_source(r,NULL);
+    dvbridge_renderer_set_fel_filter(r,DVBRIDGE_FEL_DEFAULT);
+    dvbridge_renderer_reset(r);
+    free_source(gpu,src);
+    free_source(gpu,el);
+    pl_tex_destroy(gpu,&output);
+    pl_tex_destroy(gpu,&carrier);
+    av_free(m);
+    free(codes);
+    free(a);
+    free(b);
+}
+
 static void check_lldv_mattes(pl_gpu gpu,struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *base,const AVDOVIMetadata *metadata,size_t bytes)
 {
@@ -2379,13 +2506,16 @@ static void check_lldv_mattes(pl_gpu gpu,struct dvbridge_renderer *renderer,
     struct dvbridge_geometry g={W,H,0,0,W,H,W,H};
     pl_tex output=reference_texture(gpu,W,H,NULL);
     uint16_t y[H][W];
-    for (int variant=0;variant<9;variant++) {
-        const int black=variant==1 ? 64 : 0;
+    for (int variant=0;variant<11;variant++) {
+        const int black=variant==1 || variant==10 ? 64 : 0;
         av_dovi_get_header(meta)->bl_video_full_range_flag=!black;
+        av_dovi_get_header(meta)->vdr_rpu_profile=black ? 1 : 0;
+        av_dovi_get_color(meta)->signal_color_space=black ? 0 : 2;
+        av_dovi_get_color(meta)->ycc_to_rgb_offset[0]=(AVRational){!!black,16};
         for (int row=0;row<H;row++)
             for (int x=0;x<W;x++)
                 y[row][x]=((row<B || row>=H-B ? black : 512+x) << 6);
-        for (int x=0;x<W/20;x++) y[H-B][x]=(black+8)<<6;
+        if(!black)for (int x=0;x<W/20;x++) y[H-B][x]=8<<6;
         if (variant==2) y[2][W-1]=400<<6;
         if (variant==3) memset(y[B],0,sizeof(y[B]));
         if (variant==4) memset(y,0,sizeof(y));
@@ -2394,6 +2524,10 @@ static void check_lldv_mattes(pl_gpu gpu,struct dvbridge_renderer *renderer,
         if (variant==8)
             for (int row=0;row<B;row++)
                 for (int x=0;x<W;x++) y[row][x]=y[H-1-row][x]=2<<6;
+        if(variant==9)
+            for(int x=0;x<W;x++)y[5][x]=1<<6;
+        /* Perfect decoded black can become chromatic during reshaping. */
+        av_dovi_get_mapping(meta)->curves[1].poly_coef[0][0]=variant==10 ? 2 : 0;
         src.enhancement_layer=variant==6 ? &src : NULL;
         struct pl_tex_params params=src.planes[0].texture->params;
         pl_tex_destroy(gpu,&src.planes[0].texture);
@@ -3429,6 +3563,7 @@ int main(int argc,char **argv)
     check_detail_position(renderer,gpu,&policy,false);
     check_detail_position(renderer,gpu,&policy,true);
     check_lldv_mattes(gpu,renderer,&policy,meta,bytes);
+    check_reconstructed_mattes(gpu,renderer,&policy,meta,bytes,256,128,16);
     check_dynamic_samples(gpu,renderer,&policy,meta,bytes);
     check_unbracketed_hdr(&policy);
     check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);
