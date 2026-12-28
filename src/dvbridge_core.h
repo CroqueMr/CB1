@@ -78,6 +78,8 @@ void dvbridge_set_overlay_visible(struct dvbridge_context *context, bool visible
 void dvbridge_candidate_destroy(struct dvbridge_candidate *candidate);
 bool dvbridge_commit(struct dvbridge_context *context, const struct dvbridge_candidate *candidate);
 const uint32_t *dvbridge_packets(const struct dvbridge_candidate *candidate, unsigned *count);
+/* Presence in the serialized packet, including an explicit full-raster L5. */
+bool dvbridge_candidate_has_l5(const struct dvbridge_candidate *candidate);
 /* Color coefficients in this picture's serialized TV-led output declaration. */
 struct dvbridge_carrier_color {
     float nonlinear[3][3], offset[3], linear[3][3];

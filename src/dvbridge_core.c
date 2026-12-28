@@ -243,6 +243,11 @@ const uint32_t *dvbridge_packets(const struct dvbridge_candidate *candidate, uns
     return candidate ? candidate->state.packets : NULL;
 }
 
+bool dvbridge_candidate_has_l5(const struct dvbridge_candidate *candidate)
+{
+    return candidate && candidate->state.has_l5;
+}
+
 bool dvbridge_candidate_color(const struct dvbridge_candidate *candidate, struct dvbridge_carrier_color *color)
 {
     if (!candidate || !color || candidate->state.size < 71) return false;
