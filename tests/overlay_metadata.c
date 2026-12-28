@@ -84,6 +84,8 @@ static unsigned present(struct dvbridge_context *context, struct dvbridge_contex
     assert(a && b);
     unsigned size = payload(a, out), plain_size = payload(b, ref);
     assert(size == plain_size);
+    assert(dvbridge_candidate_has_l5(a) == (find_l5(out, size) != 0));
+    assert(dvbridge_candidate_has_l5(b) == (find_l5(ref, plain_size) != 0));
     unsigned area[4], plain_area[4];
     assert(dvbridge_active_area(a, area) && dvbridge_active_area(b, plain_area));
     assert(!memcmp(area, plain_area, sizeof(area)));
@@ -169,6 +171,7 @@ static void missing_and_zero(void)
     unsigned with = payload(a, p), without = payload(b, ref), l5 = find_l5(ref, without);
     static const uint8_t borders[8] = {0, 0, 0, 0, 0x01, 0x18, 0x01, 0x18}; /* top and bottom 280 */
     assert(!find_l5(p, with) && l5 == with + 5 && without == with + 13);
+    assert(!dvbridge_candidate_has_l5(a) && dvbridge_candidate_has_l5(b));
     assert(!memcmp(ref + l5, borders, 8) && p[70] + 1 == ref[70]);
     assert(!memcmp(p + 2, ref + 2, 68) && !memcmp(p + 71, ref + 71, with - 71));
     dvbridge_candidate_destroy(a);

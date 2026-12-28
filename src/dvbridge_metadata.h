@@ -41,6 +41,7 @@ struct dvbridge_dv {
     int target_w,target_h;
     bool fel_verified,source_transport,profile5_transport,ipt_transport;
     unsigned compatibility_omissions;
+    bool has_l5;
 };
 
 static inline bool dvbridge_dv_wire_rational(AVRational value,int64_t scale,int64_t low,int64_t high)
@@ -189,6 +190,7 @@ static inline bool cb1_wire_append(struct dvbridge_dv *state,unsigned level,cons
     dvbridge_dv_u32(state,count);state->payload[state->size++]=level;
     memcpy(state->payload+state->size,bytes,count);state->size+=count;
     state->payload[70]++;
+    if(level==5)state->has_l5=true;
     return true;
 }
 
@@ -224,6 +226,7 @@ static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const A
     AV_WB16(base+64,color->source_min_pq);AV_WB16(base+66,color->source_max_pq);
     AV_WB16(base+68,state->source_transport || state->ipt_transport?color->source_diagonal:42);
     memcpy(state->payload,base,sizeof(base));state->size=sizeof(base);
+    state->has_l5=false;
     struct cb1_wire_block blocks[AV_DOVI_MAX_EXT_BLOCKS];
     for(int index=0;index<metadata->num_ext_blocks;index++){
         const AVDOVIDmData *data=av_dovi_get_ext(metadata,index);
