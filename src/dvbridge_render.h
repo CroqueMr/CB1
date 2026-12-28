@@ -104,6 +104,10 @@ enum cb1_master_status dvbridge_render_player_led_host(struct dvbridge_renderer 
  * for a profiled picture with L5 disabled. No aspect-ratio or previous-frame guess. */
 bool dvbridge_profile_picture_area(struct dvbridge_renderer *r, const struct pl_frame *source,
     const void *metadata, size_t bytes, struct dvbridge_geometry *geometry);
+/* Resolve an unambiguous local matte for DV input on either player-led carrier.
+ * Keep the authored metadata and the user's L5 setting untouched. */
+void dvbridge_lldv_picture_area(struct dvbridge_renderer *r, const struct dvbridge_identity *id,
+    const struct pl_frame *source, const void *metadata, size_t bytes, struct dvbridge_geometry *g);
 /* The linear render precedes fitting. Only source-grid policy and protection
  * are inherited from picture, never placement in the final HDMI raster. */
 enum cb1_master_status dvbridge_render_player_led_frame(struct dvbridge_renderer *r,

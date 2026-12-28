@@ -2366,6 +2366,99 @@ static struct dvbridge_creative_plan render_creative_receipt(struct dvbridge_ren
     return receipt;
 }
 
+static void check_lldv_mattes(pl_gpu gpu,struct dvbridge_renderer *renderer,
+    const struct dvbridge_policy *base,const AVDOVIMetadata *metadata,size_t bytes)
+{
+    enum { W=260,H=128,B=16 };
+    struct pl_frame src=source_frame(gpu,W,H,false);
+    AVDOVIMetadata *meta=av_memdup(metadata,bytes);
+    assert(meta);
+    meta->num_ext_blocks=2;
+    av_dovi_get_ext(meta,1)->l2.trim_offset=4095;
+    av_dovi_get_ext(meta,1)->l2.target_max_pq=2081;
+    struct dvbridge_geometry g={W,H,0,0,W,H,W,H};
+    pl_tex output=reference_texture(gpu,W,H,NULL);
+    uint16_t y[H][W];
+    for (int variant=0;variant<9;variant++) {
+        const int black=variant==1 ? 64 : 0;
+        av_dovi_get_header(meta)->bl_video_full_range_flag=!black;
+        for (int row=0;row<H;row++)
+            for (int x=0;x<W;x++)
+                y[row][x]=((row<B || row>=H-B ? black : 512+x) << 6);
+        for (int x=0;x<W/20;x++) y[H-B][x]=(black+8)<<6;
+        if (variant==2) y[2][W-1]=400<<6;
+        if (variant==3) memset(y[B],0,sizeof(y[B]));
+        if (variant==4) memset(y,0,sizeof(y));
+        if (variant==5) memset(y[H-1],128,sizeof(y[H-1]));
+        if (variant==7) y[9][12]=6<<6;
+        if (variant==8)
+            for (int row=0;row<B;row++)
+                for (int x=0;x<W;x++) y[row][x]=y[H-1-row][x]=2<<6;
+        src.enhancement_layer=variant==6 ? &src : NULL;
+        struct pl_tex_params params=src.planes[0].texture->params;
+        pl_tex_destroy(gpu,&src.planes[0].texture);
+        params.initial_data=y;
+        src.planes[0].texture=pl_tex_create(gpu,&params);
+        assert(src.planes[0].texture);
+        struct dvbridge_identity id={1,1,1};
+        dvbridge_renderer_reset(renderer);
+        for (int i=0;i<2;i++) {
+            dvbridge_lldv_picture_area(renderer,&id,&src,meta,bytes,&g);
+            assert(!g.picture_bars[2] && !g.picture_bars[3]);
+        }
+        id.picture++;
+        dvbridge_lldv_picture_area(renderer,&id,&src,meta,bytes,&g);
+        const unsigned expected=variant<2 ? B : 0;
+        assert(g.picture_bars[2]==expected && g.picture_bars[3]==expected);
+        if (variant) continue;
+        id.stream++;
+        dvbridge_lldv_picture_area(renderer,&id,&src,meta,bytes,&g);
+        assert(!g.picture_bars[2]);
+        id.picture+=5;
+        dvbridge_lldv_picture_area(renderer,&id,&src,meta,bytes,&g);
+        assert(!g.picture_bars[2]);
+        for (int hdr=0;hdr<2;hdr++) {
+            struct dvbridge_policy p=*base;
+            p.expert_black_nits=0;
+            if (hdr) {
+                p.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+                p.lldv_edid_generation=p.lldv_edid_version=0;
+                memset(p.lldv_primaries,0,sizeof(p.lldv_primaries));
+            }
+            float sample[3][2][4];
+            for (int i=0;i<3;i++) {
+                dvbridge_renderer_reset(renderer);
+                meta->num_ext_blocks=i ? 3 : 2;
+                *av_dovi_get_ext(meta,2)=(AVDOVIDmData){.level=5,.l5={
+                    .top_offset=i==1 ? B : 0,.bottom_offset=i==1 ? B : 0}};
+                for(int j=0;j<2;j++) {
+                    id.picture++;
+                    dvbridge_lldv_picture_area(renderer,&id,&src,meta,bytes,&g);
+                }
+                assert(g.picture_bars[2]==(!i ? B : 0) && !g.ignore_l5);
+                if (hdr)
+                    assert(dvbridge_render_hdr10_policy_rgb_curve(renderer,&p,&id,&src,meta,bytes,
+                        1,0,g,NULL));
+                else
+                    assert(dvbridge_render_player_led_frame(renderer,&p,&src,meta,bytes,1,NAN,
+                        output,NULL,NULL,NULL,NULL,NULL,&g)==CB1_MASTER_READY);
+                pl_tex image=hdr ? dvbridge_render_texture(renderer) : output;
+                reference_read(gpu,image,4,H-B,1,1,sample[i][0]);
+                reference_read(gpu,image,4,H/2,1,1,sample[i][1]);
+            }
+            assert(!memcmp(sample[0],sample[1],sizeof(sample[0])));
+            assert(!memcmp(sample[0][1],sample[2][1],sizeof(sample[0][1])));
+            assert(sample[0][1][0]>sample[0][0][0]);
+            assert(memcmp(sample[0][0],sample[2][0],3*sizeof(float)));
+            meta->num_ext_blocks=2;
+        }
+    }
+    dvbridge_renderer_reset(renderer);
+    av_free(meta);
+    free_source(gpu,src);
+    pl_tex_destroy(gpu,&output);
+}
+
 static void check_dynamic_samples(pl_gpu gpu,struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *base,const AVDOVIMetadata *metadata,size_t bytes)
 {
@@ -3335,6 +3428,7 @@ int main(int argc,char **argv)
     check_home_colour_codes(gpu,renderer,&policy,meta,bytes,output,carrier);
     check_detail_position(renderer,gpu,&policy,false);
     check_detail_position(renderer,gpu,&policy,true);
+    check_lldv_mattes(gpu,renderer,&policy,meta,bytes);
     check_dynamic_samples(gpu,renderer,&policy,meta,bytes);
     check_unbracketed_hdr(&policy);
     check_l8_scene_contrast(renderer,gpu,&policy,&source,meta,bytes,output);

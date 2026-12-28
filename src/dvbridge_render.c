@@ -165,6 +165,12 @@ struct dvbridge_renderer {
     pl_renderer renderer;
     pl_dispatch player_led_dispatch;
     pl_tex matte_lines;
+    struct {
+        struct dvbridge_identity id;
+        int w,h;
+        unsigned edge;
+        bool confirmed;
+    } letterbox;
     struct player_led_compute player_led_compute;
     int target_width, target_height;
     bool target_identity;
@@ -1293,6 +1299,96 @@ bool dvbridge_profile_picture_area(struct dvbridge_renderer *r, const struct pl_
     return true;
 }
 
+/* Count every pixel, including isolated titles between the profile detector's
+ * sample columns. Each texel holds two row segments (top and bottom). */
+static unsigned lldv_letterbox(struct dvbridge_renderer *r, const struct pl_frame *source,
+    int w, int h, bool full)
+{
+    if (w<64 || w>4096 || h<32 || h>4096 || source->num_planes<1) return 0;
+    const struct pl_plane *plane=&source->planes[0];
+    const struct pl_bit_encoding b=source->repr.bits;
+    if (!plane->texture || plane->texture->params.w<w || plane->texture->params.h<h ||
+        b.color_depth<8 || b.sample_depth>16 || b.bit_shift<0 ||
+        b.color_depth>b.sample_depth-b.bit_shift) return 0;
+    const int channel=plane->component_mapping[0]==0 ? 0 : 1;
+    if (channel>=plane->components || plane->component_mapping[channel]!=0) return 0;
+    const int columns=(w+127)/128, rows=h/4;
+    const pl_fmt fmt=pl_find_fmt(r->gpu,PL_FMT_UNORM,4,8,8,
+        PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+    pl_dispatch dp=picture_dispatch(r);
+    if (!fmt || !dp || !pl_tex_recreate(r->gpu,&r->matte_lines,
+        pl_tex_params(.w=columns,.h=rows,.format=fmt,.renderable=true,.host_readable=true)))
+        return 0;
+    const float unit=ldexpf(1.0f,b.color_depth+b.bit_shift-10)/((1u<<b.sample_depth)-1);
+    const float black=full ? 0 : 64;
+    const float limits[4]={w,h,(black+3.5f)*unit,(black+10.5f)*unit};
+    const float floor_limit=(black+0.5f)*unit;
+    const struct pl_shader_var vars[]={
+        {.var=pl_var_vec4("edge_limits"),.data=limits,.dynamic=true},
+        {.var=pl_var_float("floor_limit"),.data=&floor_limit,.dynamic=true},
+        {.var=pl_var_int("edge_channel"),.data=&channel,.dynamic=true}};
+    const struct pl_shader_desc input={.desc={.name="edge_input",.type=PL_DESC_SAMPLED_TEX},
+        .binding={.object=plane->texture,.sample_mode=PL_TEX_SAMPLE_NEAREST}};
+    pl_dispatch_reset_frame(dp);
+    pl_shader sh=pl_dispatch_begin(dp);
+    bool ok=sh && pl_shader_custom(sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_NONE,.output=PL_SHADER_SIG_COLOR,.output_w=columns,.output_h=rows,
+        .descriptors=&input,.num_descriptors=1,.variables=vars,.num_variables=3,
+        .description="Check paired Dolby Vision letterbox edges",
+        .body="int x0=int(gl_FragCoord.x)*128, y=int(gl_FragCoord.y);"
+              "int bottom=int(edge_limits.y)-1-y; vec4 count=vec4(0.0);"
+              "vec2 limits=vec2(y<8 ? floor_limit : edge_limits.z,edge_limits.w);"
+              "for(int x=x0;x<min(x0+128,int(edge_limits.x));x++){"
+              "float a=texelFetch(edge_input,ivec2(x,y),0)[edge_channel];"
+              "float b=texelFetch(edge_input,ivec2(x,bottom),0)[edge_channel];"
+              "count+=vec4(greaterThan(vec4(a,a,b,b),limits.xyxy));}"
+              "color=count/255.0;"})
+        && pl_dispatch_finish(dp,pl_dispatch_params(.shader=&sh,.target=r->matte_lines));
+    pl_dispatch_abort(dp,&sh);
+    uint8_t lines[32*1024*4];
+    if (!ok || !pl_tex_download(r->gpu,pl_tex_transfer_params(.tex=r->matte_lines,.ptr=lines)))
+        return 0;
+    /* Require a black floor at both outer edges. Tolerate sparse codec
+     * ringing only within four rows of a strong, symmetric transition. */
+    int first_noise=rows;
+    for (int y=0;y<rows;y++) {
+        int count[4]={0};
+        for (int x=0;x<columns;x++)
+            for (int i=0;i<4;i++) count[i]+=lines[4*(y*columns+x)+i];
+        if (count[1] || count[3])
+            return y>=8 && !(y&1) && y-first_noise<=4 && count[1]>=w/4 && count[3]>=w/4 ? y : 0;
+        if (count[0]>w/16 || count[2]>w/16) return 0;
+        if ((count[0] || count[2]) && first_noise==rows) first_noise=y;
+    }
+    return 0;
+}
+
+void dvbridge_lldv_picture_area(struct dvbridge_renderer *r, const struct dvbridge_identity *id,
+    const struct pl_frame *source, const void *metadata, size_t bytes, struct dvbridge_geometry *g)
+{
+    if (!r || !g || g->ignore_l5) return;
+    memset(g->picture_bars,0,sizeof(g->picture_bars));
+    const AVDOVIMetadata *m=metadata;
+    /* An explicit full frame is authored too. A base layer alone cannot
+     * guarantee that there is no detail in a separate enhancement layer. */
+    bool infer=id && source && !source->enhancement_layer && dvbridge_dv_bounds(m,bytes);
+    for (int i=0;infer && i<m->num_ext_blocks;i++)
+        if (av_dovi_get_ext(m,i)->level==5) infer=false;
+    const int w=g->source_width,h=g->source_height;
+    unsigned edge=infer ? lldv_letterbox(r,source,w,h,av_dovi_get_header(m)->bl_video_full_range_flag) : 0;
+    const bool match=edge && edge==r->letterbox.edge && w==r->letterbox.w && h==r->letterbox.h &&
+        id->stream==r->letterbox.id.stream && id->revision==r->letterbox.id.revision;
+    /* A redraw cannot confirm its own boundary. Never hold a mask over a
+     * change of aspect ratio, a discontinuity or an ambiguous frame. */
+    r->letterbox.confirmed=match && (id->picture==r->letterbox.id.picture+1 ||
+        (id->picture==r->letterbox.id.picture && r->letterbox.confirmed));
+    r->letterbox.id=id ? *id : (struct dvbridge_identity){0};
+    r->letterbox.edge=edge;
+    r->letterbox.w=w;
+    r->letterbox.h=h;
+    if (r->letterbox.confirmed) g->picture_bars[2]=g->picture_bars[3]=edge;
+}
+
 static bool reference_area(float rect[4], const void *metadata,
                            struct dvbridge_geometry g,bool player_led)
 {
@@ -1317,6 +1413,9 @@ static bool reference_area(float rect[4], const void *metadata,
         }else {
             l=e->l5.left_offset;r=e->l5.right_offset;t=e->l5.top_offset;b=e->l5.bottom_offset;
         }
+    }
+    if (player_led && !g.ignore_l5 && !count) {
+        t=g.picture_bars[2];b=g.picture_bars[3];
     }
     if (conflict || l>=(unsigned)g.source_width || r>=(unsigned)g.source_width-l ||
         t>=(unsigned)g.source_height || b>=(unsigned)g.source_height-t) {
@@ -1934,6 +2033,7 @@ void dvbridge_renderer_reset(struct dvbridge_renderer *r)
     if (!r)
         return;
     dvbridge_render_dv_policy_cancel(r);
+    memset(&r->letterbox,0,sizeof(r->letterbox));
     r->dv_has_committed=false;
     r->sdr_l1_committed=(struct cb1_sdr_l1_history){0};
     reset_dynamic_peak(r);
