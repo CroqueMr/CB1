@@ -721,6 +721,20 @@ static void check_gui_samples(pl_gpu gpu,struct dvbridge_renderer *r,
                 256+step*lround(3504*wire_pq(lut[samples[x][0]],203)/step));
     }
     pl_tex_destroy(gpu,&gui.texture);
+    /* Kodi accumulates glyphs on transparent black. Coverage is applied once. */
+    const uint8_t alpha[]={0,1,16,128,192,254,255,0};
+    for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
+        memset(swatch[y][x],alpha[x],4);
+    gui.texture=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=pl_find_named_fmt(gpu,"rgba8"),
+        .sampleable=true,.initial_data=swatch));
+    gui.sdr_premultiplied=true;
+    assert(gui.texture && dvbridge_render_player_led_gui(r,&p,&src,m,bytes,1,1,output,&gui,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,1,mixed);
+    for(int i=0;i<8;i++)for(int j=0;j<3;j++){
+        double a=alpha[i]/255.;
+        assert(fabs(mixed[4*i+j]-((1-a)*film[4*i+j]+a*203/600))<2e-6);
+    }
+    pl_tex_destroy(gpu,&gui.texture);
     pl_tex_destroy(gpu,&gui.degamma);
     free_source(gpu,src);
     av_free(m);
@@ -2130,6 +2144,28 @@ static void check_fel(pl_gpu gpu,struct dvbridge_renderer *r,const struct pl_fra
         glDeleteTextures(1,&name);
     }
     dvbridge_render_policy_cancel(r);
+    for(unsigned depth=10;depth<=12;depth+=2){
+        struct dvbridge_policy grid=hdr;
+        grid.expert_output_bits=depth;
+        grid.expert_output_limited=false;
+        assert(dvbridge_render_hdr10_policy_rgb(r,&grid,&id,&source,meta,bytes,1,1,geometry));
+        assert(!dvbridge_render_hdr10_policy_pack422_depth(r,carrier,depth));
+        assert(!dvbridge_render_policy_commit(r,&id,carrier));
+        dvbridge_render_policy_cancel(r);
+        grid.expert_output_limited=true;
+        uint8_t expected[32];
+        assert(dvbridge_render_hdr10_policy_rgb(r,&grid,&id,&source,meta,bytes,1,1,geometry));
+        assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,depth));
+        read_pack(gpu,carrier,expected);
+        dvbridge_render_policy_cancel(r);
+        assert(dvbridge_render_hdr10_policy_rgb(r,&grid,&id,&source,meta,bytes,1,1,geometry));
+        assert(!dvbridge_render_hdr10_policy_pack422_depth(r,carrier,depth==10 ? 12 : 10));
+        assert(!dvbridge_render_policy_commit(r,&id,carrier));
+        assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,depth));
+        read_pack(gpu,carrier,compute);
+        assert(!memcmp(expected,compute,sizeof expected));
+        dvbridge_render_policy_cancel(r);
+    }
     pl_tex_destroy(gpu,&source.planes[1].texture);
     source.planes[1].texture=old;
     for(unsigned c=0;c<3;c++)av_dovi_get_mapping(meta)->nlq[c]=(AVDOVINLQParams){.vdr_in_max=4096};

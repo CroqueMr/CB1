@@ -85,6 +85,7 @@ static void check_neutral_ramp(pl_gpu gpu, const struct pl_frame *base,
         pl_tex dst=pl_tex_create(gpu, pl_tex_params(.w=W,.h=H,.format=fmt,.renderable=true));
         assert(dst);
         policy.expert_output_bits=bits;
+        policy.expert_output_limited=packed;
         if (player_led) {
             assert(dvbridge_pack_player_led_422(r,&policy,linear,dst,bits,false));
         } else {
@@ -499,6 +500,8 @@ int main(void)
     id.picture++;
     assert(dvbridge_render_hdr10_policy_direct(r,&policy,&id,&frame,m,bytes,0,0,raster,output,false,true,10));
     read_pixels(gl->gpu,output,before);
+    assert(!dvbridge_render_hdr10_policy_pack422_depth(r,carrier,10));
+    assert(!dvbridge_render_hdr10_policy_resolve(r,output,false,true,10));
     assert(dvbridge_render_policy_commit(r,&id,output));
 
     assert(dvbridge_pack_player_led_422(r,&policy,linear,carrier,10,false));

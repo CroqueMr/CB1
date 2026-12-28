@@ -61,12 +61,16 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     if(cm4->sop[2]!=1)active|=1u<<2;
     if(cm4->chroma_base!=1)active|=1u<<3;
     if(cm4->saturation_gain!=1)active|=1u<<4;
-    if(cm4->mid_bias!=0)active|=1u<<6;
     p->l2_coverage.applied=0;
     p->l2_coverage.preserved=p->l2_coverage.present;
     /* Pointwise HDR controls: slope through saturation, mid contrast and clip. */
     p->l8_coverage.applied=p->l8_coverage.present&active;
     for(unsigned i=0;i<5;i++)p->codes[i]=2048;
+}
+
+static bool contrast_span(unsigned minimum,unsigned maximum,float black_pq)
+{
+    return maximum>minimum && maximum/4095.0>black_pq;
 }
 
 static unsigned scene_clip(unsigned maximum,unsigned minimum,double strength)
@@ -126,6 +130,9 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     unsigned maximum=analysis?p.creative.analysis[1]:color->source_max_pq;
     unsigned l1_maximum=l1 ? l1->max_pq : 0;
     const unsigned minimum=p.creative.analysis[0];
+    const double peak=policy->tv.peak_nits,black=policy->expert_black_nits;
+    const float black_pq=black?pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,black):0;
+    const bool mid_requested=cm4->mid_bias!=0;
     p.creative.l1_present=analysis;
     if(analysis)p.creative.applied_levels|=1u<<1;
     if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
@@ -141,10 +148,17 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         if (analysis && cm4->clip_strength != 0) {
             const unsigned clipped=scene_clip(maximum,minimum,cm4->clip_strength);
             if(l1) l1_maximum=scene_clip(l1->max_pq,l1->min_pq,cm4->clip_strength);
-            if (clipped != maximum && (cm4->mid_bias || scene_saturation ||
-                nits(clipped > maximum ? clipped : maximum) > policy->tv.peak_nits))
+            const unsigned higher=clipped>maximum?clipped:maximum;
+            if (clipped != maximum && ((mid_requested && contrast_span(minimum,higher,black_pq)) ||
+                scene_saturation || nits(higher)>peak))
                 p.creative.l8_coverage.applied |= p.creative.l8_coverage.present & (1u << 7);
             maximum = clipped;
+        }
+        /* An empty scene interval has no contrast lobe. Keep the identity
+         * path instead of sampling a redundant tone LUT. */
+        if(mid_requested && (!analysis || contrast_span(minimum,maximum,black_pq))){
+            p.mid_contrast_bias=cm4->mid_bias;
+            p.creative.l8_coverage.applied|=p.creative.l8_coverage.present&(1u<<6);
         }
         p.creative.l8_coverage.preserved = p.creative.l8_coverage.present & ~p.creative.l8_coverage.applied;
         if (p.creative.l8_coverage.applied)
@@ -154,7 +168,6 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
          * the display peak. The neutral mapper may use a wider LUT. */
         p.scene = (struct pl_cb1_cm4){.active=true, .has_scene_avg=analysis,
             .min_pq=analysis ? p.creative.analysis[0] : 0, .max_pq=maximum};
-        p.mid_contrast_bias = cm4->mid_bias;
         cm4->mid_bias = 0;
         cm4->mid_exponent = 1;
     } else {
@@ -166,9 +179,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
             p.creative.reason==DVBRIDGE_CREATIVE_STATIC_MISSING_L1)
         p.creative.reason=!p.creative.anchor_present?DVBRIDGE_CREATIVE_NO_ANCHOR:
             p.creative.cm4?DVBRIDGE_CREATIVE_CM4_RENDER_PARTIAL:DVBRIDGE_CREATIVE_OK;
-    double peak=policy->tv.peak_nits,black=policy->expert_black_nits;
     float target_pq=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,peak);
-    float black_pq=black?pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,black):0;
     /* Clip bounds the resolved CM4 pivot, never the other way round. */
     const unsigned average=analysis ? fmin(maximum,p.creative.analysis[2]) : 0;
     /* L8 selects trims, not the provenance of the scene analysis. */
@@ -199,8 +210,8 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         const bool pivot_changed=average!=original_avg;
         const bool range_changed=maximum!=l1_maximum;
         const float old_floor=fmaxf(black_pq,l1->min_pq/4095.f);
-        const bool contrast_changed=p.mid_contrast_bias &&
-            (maximum/4095.f>floor || l1_maximum/4095.f>old_floor) &&
+        const bool contrast_changed=mid_requested &&
+            (p.mid_contrast_bias || contrast_span(l1->min_pq,l1_maximum,black_pq)) &&
             (range_changed || floor!=old_floor ||
              fmaxf(floor,p.tone.input_avg)!=fmaxf(old_floor,original_avg/4095.f));
         /* Generic ST also consumes the mean, but only inside its knee window. */
