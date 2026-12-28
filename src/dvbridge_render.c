@@ -1463,6 +1463,7 @@ struct active_mask {
     bool early_mask, source_domain, source_overlay, straight_overlay, linear_output;
     bool reference_transport, exact_reference, profile5_transport, scaled_quad;
     bool display_linear;
+    const struct dvbridge_policy *converted;
     bool ipt_quad, gui_quad, canonical_ipt, linear_zoom;
     const struct cb1_master_ipt *ipt;
     const pl_tex *ipt_pq;
@@ -1807,6 +1808,30 @@ static float spatial_limit(const struct pl_cb1_hdr_mapping *mapping,float peak)
     return fminf(mapping->target_peak/peak,1);
 }
 
+/* Converted sources have a BT.2020 maxRGB constraint. Clipping a negative
+ * display channel or resampling can exceed it. Measure back in BT.2020,
+ * applying just the common gain to display RGB before any overlays. */
+static bool limit_converted_peak(pl_shader sh,float limit,const struct pl_raw_primaries *gamut)
+{
+    const struct pl_raw_primaries *bt2020=pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+    if(pl_raw_primaries_equal(gamut,bt2020)){
+        pl_shader_cb1_dynamic_cap(sh,limit*PL_COLOR_SDR_WHITE);
+        return true;
+    }
+    const pl_matrix3x3 matrix=pl_get_color_mapping_matrix(gamut,bt2020,PL_INTENT_RELATIVE_COLORIMETRIC);
+    float columns[3][3];
+    for(int i=0;i<3;i++)for(int j=0;j<3;j++)columns[j][i]=matrix.m[i][j];
+    const struct pl_shader_var vars[]={
+        {.var=pl_var_float("source_limit"),.data=&limit,.dynamic=true},
+        {.var=pl_var_mat3("source_to_bt2020"),.data=columns,.dynamic=true}};
+    return pl_shader_custom(sh,&(struct pl_custom_shader){
+        .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+        .variables=vars,.num_variables=2,
+        .body="{vec3 v=source_to_bt2020*color.rgb;\n"
+              " float peak=max(max(v.r,v.g),max(v.b,1e-8));\n"
+              " color.rgb*=min(1.0,source_limit/peak);}\n"});
+}
+
 static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_params *p)
 {
     struct active_mask *mask = priv;
@@ -1816,7 +1841,11 @@ static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_para
     mask->called = true;
     /* A negative filter lobe can exceed a dynamic profile's maxRGB.
      * Reapply that constraint in its original space, before overlays. */
-    if(mask->fit_limit>0)
+    if(mask->converted){
+        const struct pl_raw_primaries gamut=cb1_display_primaries(mask->converted);
+        if(!limit_converted_peak(p->sh,mask->fit_limit,&gamut))
+            return (struct pl_hook_res){.failed=mask->failed=true};
+    }else if(mask->fit_limit>0)
         pl_shader_cb1_dynamic_cap(p->sh,mask->fit_limit*PL_COLOR_SDR_WHITE);
     if(mask->fit_peak>0){
         struct pl_shader_var fit_vars[]={
@@ -3044,7 +3073,10 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     reference.quantize=direct && direct->custom_quantize ? &direct->quantize : NULL;
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
-        pl_matrix3x3_mul(&reference.to_bt2020,&reference.to_xyz);
+        if(target.color.primaries==PL_COLOR_PRIM_BT_2020)
+            reference.to_bt2020=pl_matrix3x3_identity;
+        else
+            pl_matrix3x3_mul(&reference.to_bt2020,&reference.to_xyz);
         reference.composed_matrix=true;
     }
     /* Public matrices are row-major; shader uniforms consume column-major. */
@@ -3054,8 +3086,7 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     }
     if(native_stage && native_stage->fit_peak>0){
         reference.fit_peak=native_stage->fit_peak;
-        native_stage->fit_to_bt2020=target.color.primaries==PL_COLOR_PRIM_BT_2020 ?
-            pl_matrix3x3_identity : reference.to_bt2020;
+        native_stage->fit_to_bt2020=reference.to_bt2020;
     }
     const struct pl_hook ref_hook = {.stages=PL_HOOK_SCALED|PL_HOOK_PRE_OUTPUT,
         .input=PL_HOOK_SIG_COLOR,.priv=&reference,.hook=reference_output,.signature=reference_output_signature};
@@ -3484,7 +3515,7 @@ struct player_led_render {
     pl_buf studio_peak;
     struct cb1_hdr10_expert_plan plan;
     struct dvbridge_cm4_coefficients cm4;
-    float area[4], dynamic_area[4];
+    float area[4], dynamic_area[4], source_limit;
     pl_shader_obj *state;
     unsigned depth;
     const struct dvbridge_native_overlay *gui;
@@ -3557,11 +3588,13 @@ static bool player_led_gui(pl_shader shader, const struct player_led_render *r)
                 "  vec3 rgb=pow(max(q-3424.0/4096.0,0.0)/(2413.0/128.0-(2392.0/128.0)*q),\n"
                 "               vec3(16384.0/2610.0));\n"
                 "#else\n"
-                "  float red=textureLod(ll_gui_degamma,vec2(ui.r,.5),0.0).r;\n"
+                "  float width=float(textureSize(ll_gui_degamma,0).x);\n"
+                "  vec3 coord=(ui.rgb*(width-1.0)+0.5)/width;\n"
+                "  float red=textureLod(ll_gui_degamma,vec2(coord.r,.5),0.0).r;\n"
                 "  vec3 rgb=vec3(red);\n"
                 "  if(ui.r!=ui.g || ui.r!=ui.b){\n"
-                "    rgb.g=textureLod(ll_gui_degamma,vec2(ui.g,.5),0.0).r;\n"
-                "    rgb.b=textureLod(ll_gui_degamma,vec2(ui.b,.5),0.0).r;\n"
+                "    rgb.g=textureLod(ll_gui_degamma,vec2(coord.g,.5),0.0).r;\n"
+                "    rgb.b=textureLod(ll_gui_degamma,vec2(coord.b,.5),0.0).r;\n"
                 "  }\n"
                 "#endif\n"
                 "  rgb=clamp(ll_gui_matrix*rgb*ll_gui_scale,0.0,1.0);\n"
@@ -3951,6 +3984,8 @@ static struct pl_hook_res player_led_source_output(void *priv,const struct pl_ho
         pl_shader_custom(p->sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
             .output=PL_SHADER_SIG_COLOR,.variables=&scale,.num_variables=1,
             .body="color=vec4(clamp(color.rgb*lldv_source_relative,0.0,1.0),1.0);\n"});
+    if(render->rendered && render->source_limit>0)
+        render->rendered=limit_converted_peak(p->sh,render->source_limit,&gamut);
     if(render->rendered && render->studio_peak) {
         // The mapper has resolved the actual EDID gamut and clipped normalized
         // display samples. Recover light units for the scopes before GUI.
@@ -4009,6 +4044,8 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
         .min_luma=fmax(policy->expert_black_nits,PL_COLOR_HDR_BLACK),
         .prim=cb1_display_primaries(policy)};
     struct player_led_render render={.gui=gui,.plan.creative.policy=*policy,.plan.source.color=image.color};
+    if(profiled)
+        render.source_limit=spatial_limit(&config->hdr_mapping,policy->tv.peak_nits);
     // Keep the lightweight authored-curve peak probe on its normal mapping
     // stages. Full scopes need the actual LLDV signal after gamut conversion.
     if(r->studio_peak && (!profiled || r->studio_peak->params.size==PL_CB1_SCOPE_WORDS*sizeof(uint32_t)))
@@ -4060,7 +4097,7 @@ pl_tex dvbridge_fit_player_led_frame(struct dvbridge_renderer *r, pl_tex source,
 {
     int width,height;
     pl_rect2df crop;
-    struct active_mask mask={.exact_reference=true,.display_linear=policy!=NULL};
+    struct active_mask mask={.exact_reference=true,.display_linear=policy && metadata};
     if(!r || !fitted || !picture_crop(&crop,geometry,source) ||
        !dvbridge_geometry_raster(geometry,&width,&height) ||
        !dvbridge_geometry_destination(geometry,mask.rect))return NULL;
@@ -4071,13 +4108,14 @@ pl_tex dvbridge_fit_player_led_frame(struct dvbridge_renderer *r, pl_tex source,
        !reference_area(mask.rect,metadata,geometry,true)))return NULL;
     if(policy && dvbridge_curve_active(config))
         mask.fit_limit=spatial_limit(&config->hdr_mapping,policy->tv.peak_nits);
+    if(!metadata && mask.fit_limit>0)mask.converted=policy;
     if(!pl_tex_recreate(r->gpu,fitted,pl_tex_params(.w=width,.h=height,
         .format=source->params.format,.sampleable=true,.renderable=true)))return NULL;
     struct pl_frame image={.num_planes=1,
         .planes={{.texture=source,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=pl_color_space_srgb,.crop=crop};
     image.color.transfer=PL_COLOR_TRC_LINEAR;
-    if(policy){
+    if(mask.display_linear){
         image.color.primaries=policy->tv.gamut==DVBRIDGE_GAMUT_BT709?PL_COLOR_PRIM_BT_709:
             policy->tv.gamut==DVBRIDGE_GAMUT_P3_D65?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020;
         image.color.hdr=(struct pl_hdr_metadata){.prim=cb1_display_primaries(policy),

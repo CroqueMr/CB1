@@ -474,13 +474,15 @@ struct spatial_probe {
     pl_tex texture;
     unsigned calls;
     enum spatial_case test;
+    const float *converted;
 };
 
 static bool scale_display(void *priv,const struct pl_frame *src,const struct pl_frame *dst,
                           struct pl_frame *out,enum dvbridge_spatial_domain domain)
 {
     struct spatial_probe *probe=priv;
-    assert(domain==DVBRIDGE_SPATIAL_DISPLAY_LINEAR && src->color.transfer==PL_COLOR_TRC_LINEAR);
+    assert(domain==(probe->converted?DVBRIDGE_SPATIAL_COLOR:DVBRIDGE_SPATIAL_DISPLAY_LINEAR));
+    assert(src->color.transfer==PL_COLOR_TRC_LINEAR);
     assert(src->planes[0].texture->params.format->component_depth[0]==32);
     if(probe->test==BILINEAR || probe->test==PADDED){
         *out=*src;
@@ -494,7 +496,9 @@ static bool scale_display(void *priv,const struct pl_frame *src,const struct pl_
     glBindFramebuffer(GL_READ_FRAMEBUFFER,from);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,to);
     glBlitFramebuffer(0,0,8,8,0,0,16,16,GL_COLOR_BUFFER_BIT,GL_LINEAR);
-    if(probe->test==BOUNDED || probe->test==UNBOUNDED){
+    if(probe->converted){
+        glClearBufferfv(GL_COLOR,0,probe->converted);
+    }else if(probe->test==BOUNDED || probe->test==UNBOUNDED){
         /* A negative lobe can reconstruct a peak above the profile limit. */
         glClearBufferfv(GL_COLOR,0,(const float[]){.6f,.6f,.6f,1});
     }else if(probe->test==P3_LOBE){
@@ -607,10 +611,166 @@ static void check_spatial_light(pl_gpu gpu,struct dvbridge_renderer *r,
             assert(((row[29]<<4)|(row[30]&15))==(test==UNBOUNDED?y:256));
         }
     }
+    /* A converted picture has no RPU. This P3 red exceeds 500 in display RGB
+     * but fits in the BT.2020 space of the dynamic profile. */
+    const float plateau[]={.600585938f,.186645508f,.208374009f,1};
+    const float lobe[]={.6f,.6f,.6f,1};
+    p.mode=DVBRIDGE_MODE_PLAYER_LED;
+    p.tv.gamut=DVBRIDGE_GAMUT_BT2020;
+    memcpy(p.lldv_primaries,(double[]){.68,.32,.265,.69,.15,.06},sizeof(p.lldv_primaries));
+    const struct dvbridge_geometry g={8,8,0,0,16,16,16,16};
+    src.color=pl_color_space_hdr10;
+    src.repr.sys=PL_COLOR_SYSTEM_BT_2020_NC;
+    enum { FREE_LOBE, CAPPED_LOBE, P3_RED, CLIPPED_GREEN };
+    for(unsigned hlg=0;hlg<2;hlg++)
+    for(unsigned test=FREE_LOBE;test<=CLIPPED_GREEN;test++){
+        src.color.transfer=hlg?PL_COLOR_TRC_HLG:PL_COLOR_TRC_PQ;
+        const float green[]={0,1,0,0,1,0};
+        float projected[4];
+        p.revision++;
+        struct dvbridge_curve_config curve={.revision=p.revision,.source_hdr=true,.output_hdr10=true,
+            .target_nits=1000,.sdr_white_nits=203,.gamut=p.tv.gamut,.profile_id=1,.profile_revision=p.revision,
+            .processing={.profile_id=1,.profile_revision=p.revision},
+            .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=500,.expansion_start=.1f,
+                .dynamic={.strength=1,.fallback_peak=4000,.adaptation_speed=1,.limit_highlights=test!=FREE_LOBE}}};
+        if(test==CLIPPED_GREEN){
+            curve.processing.lut=green;
+            curve.processing.lut_count=2;
+            for(int i=0;i<3;i++)curve.processing.lut_max[i]=1;
+        }
+        assert(dvbridge_render_player_led_source_curve(r,&p,&src,output,NULL,&curve,1,1));
+        if(test==CLIPPED_GREEN){
+            /* Clipping the negative P3 channels can push BT.2020 green back
+             * above the limit, even with no resampling at all. */
+            reference_read(gpu,output,4,4,1,1,projected);
+            const struct pl_raw_primaries prim=cb1_display_primaries(&p);
+            const pl_matrix3x3 matrix=pl_get_color_mapping_matrix(&prim,
+                pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),PL_INTENT_RELATIVE_COLORIMETRIC);
+            assert(projected[0]==0 && projected[2]==0 && fabsf(projected[1]*matrix.m[1][1]-.5f)<1e-6f);
+        }
+        probe.converted=test==CLIPPED_GREEN?projected:test==P3_RED?plateau:lobe;
+        const unsigned calls=probe.calls;
+        pl_tex result=dvbridge_fit_player_led_frame(r,output,&fitted,g,NULL,0,&p,&curve);
+        assert(result && probe.calls==calls+1);
+        for(unsigned bits=10;bits<=12;bits+=2){
+            uint8_t row[32];
+            assert(dvbridge_pack_player_led_422(r,&p,result,carrier,bits,true));
+            read_pack_row(gpu,carrier,7,row);
+            if(test==P3_RED || test==CLIPPED_GREEN){
+                float rgb[32];
+                for(int i=0;i<8;i++)memcpy(rgb+4*i,probe.converted,sizeof(plateau));
+                check_pack_codes(rgb,row,bits,&p,true);
+            }else{
+                const int step=1<<(12-bits);
+                const double peak=test==CAPPED_LOBE?500:600;
+                assert(((row[1]<<4)|(row[2]&15))==256+step*lround(3504*wire_pq(1,peak)/step));
+            }
+        }
+    }
     dvbridge_renderer_set_spatial_fit(r,NULL,NULL);
     pl_tex_destroy(gpu,&carrier);
     pl_tex_destroy(gpu,&fitted);
     pl_tex_destroy(gpu,&probe.texture);
+    free_source(gpu,src);
+    av_free(m);
+}
+
+static void check_gui_samples(pl_gpu gpu,struct dvbridge_renderer *r,
+                              struct dvbridge_policy p,pl_tex output,pl_tex carrier)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=canonical_fixture(&bytes);
+    struct pl_frame src=source_frame(gpu,8,8,false);
+    src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+    p.tv.peak_nits=600;
+    p.revision++;
+    float lut[256];
+    for(unsigned i=0;i<256;i++){
+        double x=i/255.;
+        lut[i]=x<=.04045?x/12.92:pow((x+.055)/1.055,2.4);
+    }
+    const uint8_t samples[8][4]={{0,0,0,255},{1,1,1,255},{16,16,16,255},{128,128,128,255},
+        {255,255,255,255},{16,1,128,128},{1,16,128,255},{0,0,0,0}};
+    uint8_t swatch[8][8][4];
+    for(int y=0;y<8;y++)memcpy(swatch[y],samples,sizeof(samples));
+    struct dvbridge_native_overlay gui={
+        .texture=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=pl_find_named_fmt(gpu,"rgba8"),
+            .sampleable=true,.initial_data=swatch)),
+        .degamma=pl_tex_create(gpu,pl_tex_params(.w=256,.h=1,.sampleable=true,.initial_data=lut,
+            .format=pl_find_fmt(gpu,PL_FMT_FLOAT,1,16,32,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_LINEAR)))};
+    assert(gui.texture && gui.degamma);
+    float film[32],mixed[32];
+    assert(dvbridge_render_player_led(r,&p,&src,m,bytes,1,1,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,1,film);
+    assert(dvbridge_render_player_led_gui(r,&p,&src,m,bytes,1,1,output,&gui,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,1,mixed);
+    const pl_matrix3x3 matrix=pl_get_color_mapping_matrix(pl_raw_primaries_get(PL_COLOR_PRIM_BT_709),
+        pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),PL_INTENT_RELATIVE_COLORIMETRIC);
+    for(int i=0;i<8;i++)for(int j=0;j<3;j++){
+        double light=0,alpha=samples[i][3]/255.;
+        for(int k=0;k<3;k++)light+=matrix.m[j][k]*lut[samples[i][k]];
+        assert(fabs(mixed[4*i+j]-((1-alpha)*film[4*i+j]+alpha*light*203/600))<2e-6);
+    }
+    for(unsigned bits=10;bits<=12;bits+=2){
+        uint8_t row[32];
+        assert(dvbridge_pack_player_led_422(r,&p,output,carrier,bits,false));
+        read_pack(gpu,carrier,row);
+        const int step=1<<(12-bits);
+        for(unsigned x=0;x<5;x++)
+            assert(((row[4*x+1]<<4)|(row[4*x+2]&15))==
+                256+step*lround(3504*wire_pq(lut[samples[x][0]],203)/step));
+    }
+    pl_tex_destroy(gpu,&gui.texture);
+    pl_tex_destroy(gpu,&gui.degamma);
+    free_source(gpu,src);
+    av_free(m);
+}
+
+static void check_packed_grid(pl_gpu gpu,struct dvbridge_renderer *r,
+                              struct dvbridge_policy p,pl_tex carrier)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=canonical_fixture(&bytes);
+    av_dovi_get_color(m)->source_max_pq=3696;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2600,1500}};
+    m->num_ext_blocks=1;
+    struct pl_frame src=source_frame(gpu,8,8,false);
+    src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+    p.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+    p.expert_black_nits=0;
+    p.expert_output_limited=true;
+    const struct { double peak; float green; } cases[]={
+        {350,0},{600,0},{2484.7523795329257,0},{4000,0},{4000,.65f},{4000,.75f}};
+    for(size_t test=0;test<sizeof(cases)/sizeof(cases[0]);test++){
+        p.tv.peak_nits=cases[test].peak;
+        p.revision++;
+        const float v=cases[test].green;
+        const bool green=v>0;
+        const float lut[]={0,v,0,0,v,0};
+        const struct dvbridge_curve_config curve={.revision=p.revision,.source_hdr=true,.output_hdr10=true,
+            .target_nits=p.tv.peak_nits,.sdr_white_nits=203,.gamut=p.tv.gamut,.profile_id=1,.profile_revision=p.revision,
+            .processing={.profile_id=1,.profile_revision=p.revision,.lut=lut,.lut_count=2,.lut_max={1,1,1}}};
+        for(unsigned bits=10;bits<=12;bits+=2){
+            p.expert_output_bits=bits;
+            const struct dvbridge_identity id={123,bits,p.revision};
+            const struct dvbridge_geometry g={8,8,0,0,8,8,8,8};
+            assert(dvbridge_render_hdr10_policy_rgb_curve(r,&p,&id,&src,m,bytes,1,1,g,green?&curve:NULL));
+            assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+            assert(dvbridge_render_policy_commit(r,&id,carrier));
+            uint8_t row[32];
+            read_pack(gpu,carrier,row);
+            if(green){
+                /* The two zero channels must stay exactly zero before PQ. */
+                float rgb[32]={0};
+                for(int i=0;i<8;i++)rgb[4*i+1]=v;
+                check_pack_codes(rgb,row,bits,&p,true);
+            }else{
+                const int step=1<<(12-bits);
+                const int ceiling=256+step*floor(3504*wire_pq(1,p.tv.peak_nits)/step);
+                assert(((row[29]<<4)|(row[30]&15))==ceiling);
+            }
+        }
+    }
     free_source(gpu,src);
     av_free(m);
 }
@@ -3120,6 +3280,8 @@ int main(int argc,char **argv)
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     check_player_led_domains(gpu,renderer,policy,output,carrier);
     check_spatial_light(gpu,renderer,policy,output);
+    check_gui_samples(gpu,renderer,policy,output,carrier);
+    check_packed_grid(gpu,renderer,policy,carrier);
     check_neutral_floor(gpu,renderer,policy,output,carrier);
     check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
