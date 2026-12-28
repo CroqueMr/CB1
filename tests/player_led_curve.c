@@ -243,15 +243,20 @@ static void check_post_trim_gain(pl_gpu gpu,struct dvbridge_renderer *r,const st
     pl_tex_destroy(gpu,&degamma);
 }
 
-static void read_pack(pl_gpu gpu, pl_tex tex, uint8_t row[32])
+static void read_pack_row(pl_gpu gpu, pl_tex tex, int y, uint8_t row[32])
 {
     GLuint fbo=0;
     pl_opengl_unwrap(gpu,tex,NULL,NULL,&fbo);
     assert(fbo);
     glBindFramebuffer(GL_FRAMEBUFFER,fbo);
-    glReadPixels(0,0,8,1,GL_RGBA,GL_UNSIGNED_BYTE,row);
+    glReadPixels(0,y,8,1,GL_RGBA,GL_UNSIGNED_BYTE,row);
     assert(glGetError()==GL_NO_ERROR);
     glBindFramebuffer(GL_FRAMEBUFFER,0);
+}
+
+static void read_pack(pl_gpu gpu, pl_tex tex, uint8_t row[32])
+{
+    read_pack_row(gpu,tex,0,row);
 }
 
 /* The EDID test target is BT.2020. Decode packed bytes independently
@@ -315,8 +320,8 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
     av_dovi_get_color(m)->source_max_pq=3696;
     struct dvbridge_identity id={123,0,p.revision};
     enum { CHROMA, L2_WHITE, REJECT, RECOVER, STEEP_BLACK, STEEP_WHITE, FLAT_BLACK,
-           LCD_KNEE, OLED_KNEE, PLATEAU, LIFT, OFFSET, LIMITED };
-    for(int test=CHROMA;test<=LIMITED;test++){
+           LCD_KNEE, OLED_KNEE, PLATEAU, LIFT, OFFSET, LIMITED, DARK_KNOT };
+    for(int test=CHROMA;test<=DARK_KNOT;test++){
         /* A 4:2:0 average of Cb 512 and 820 drives B' above 1 on the
          * bright sample. Both original 4:4:4 colours fit below 1000 nits. */
         const unsigned edge[]={721,150,721,150,150,721,150,721};
@@ -328,9 +333,9 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
                                        test==CHROMA?edge:segment?shadow:ramp);
         src.repr.levels=PL_COLOR_LEVELS_LIMITED;
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,
-            .l1={0,test==CHROMA?3100:test==L2_WHITE?3696:3000,1500}};
+            .l1={0,test==CHROMA?3100:test==L2_WHITE?3696:test==DARK_KNOT?2600:3000,1500}};
         m->num_ext_blocks=test==L2_WHITE?2:1;
-        p.tv.peak_nits=test==STEEP_WHITE?2723:1000;
+        p.tv.peak_nits=test==STEEP_WHITE?2723:test==DARK_KNOT?600:1000;
         p.expert_black_nits=test==FLAT_BLACK?.283:test==STEEP_BLACK?.1493:test>=REJECT?.5:.005;
         if(segment)p.expert_black_nits=test==LCD_KNEE?.005:0;
         id.revision=++p.revision;
@@ -365,6 +370,11 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
             curve.processing.mask=PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_EXPOSURE)|PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_GAMMA);
             curve.processing.values[PL_CB1_TWEAK_EXPOSURE]=.25f;
             curve.processing.values[PL_CB1_TWEAK_GAMMA]=.9f;
+        }else if(test==DARK_KNOT){
+            curve.points[1]=(struct dvbridge_curve_point){.00009f,.000045f};
+            curve.points[2].output_nits=600;
+            curve.processing.mask=PL_CB1_TWEAK_BIT(PL_CB1_TWEAK_GAMMA);
+            curve.processing.values[PL_CB1_TWEAK_GAMMA]=2;
         }else if(segment){
             /* Sample immediately above a black plateau and across a flat
              * interior segment whose gain varies rapidly near zero. */
@@ -437,6 +447,8 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
                     }else if(test==LIMITED){
                         /* Limit after exposure, before gamma on the 1,000 nit domain. */
                         if(i==7)assert(y==256+step*lround(3504*wire_pq(pow(.5,1/.9),1000)/step));
+                    }else if(test==DARK_KNOT){
+                        if(i==1)assert(y==(bits==10?131*4:523));
                     }else if(segment){
                         const double light=profile_segment_nits(&curve,shadow[i]);
                         assert(y==256+step*lround(3504*wire_pq(1,light)/step));
@@ -449,6 +461,157 @@ static void check_player_led_domains(pl_gpu gpu,struct dvbridge_renderer *r,
         }
         free_source(gpu,src);
     }
+    av_free(m);
+}
+
+static void check_pack_codes(const float rgb[32],const uint8_t row[32],
+    unsigned bits,const struct dvbridge_policy *policy,bool exact);
+
+enum spatial_case { EDGE, BOUNDED, UNBOUNDED, BILINEAR, PADDED, P3_LOBE };
+static const float p3_lobe[4]={-.0103f,.1103f,0,1};
+struct spatial_probe {
+    pl_gpu gpu;
+    pl_tex texture;
+    unsigned calls;
+    enum spatial_case test;
+};
+
+static bool scale_display(void *priv,const struct pl_frame *src,const struct pl_frame *dst,
+                          struct pl_frame *out,enum dvbridge_spatial_domain domain)
+{
+    struct spatial_probe *probe=priv;
+    assert(domain==DVBRIDGE_SPATIAL_DISPLAY_LINEAR && src->color.transfer==PL_COLOR_TRC_LINEAR);
+    assert(src->planes[0].texture->params.format->component_depth[0]==32);
+    if(probe->test==BILINEAR || probe->test==PADDED){
+        *out=*src;
+        probe->calls++;
+        return true;
+    }
+    GLuint from,to;
+    pl_opengl_unwrap(probe->gpu,src->planes[0].texture,NULL,NULL,&from);
+    pl_opengl_unwrap(probe->gpu,probe->texture,NULL,NULL,&to);
+    assert(from && to);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,from);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,to);
+    glBlitFramebuffer(0,0,8,8,0,0,16,16,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+    if(probe->test==BOUNDED || probe->test==UNBOUNDED){
+        /* A negative lobe can reconstruct a peak above the profile limit. */
+        glClearBufferfv(GL_COLOR,0,(const float[]){.6f,.6f,.6f,1});
+    }else if(probe->test==P3_LOBE){
+        assert(src->color.primaries==PL_COLOR_PRIM_DISPLAY_P3);
+        glClearBufferfv(GL_COLOR,0,p3_lobe);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    assert(glGetError()==GL_NO_ERROR);
+    *out=*src;
+    out->crop=dst->crop;
+    out->planes[0].texture=probe->texture;
+    probe->calls++;
+    return true;
+}
+
+static void check_spatial_light(pl_gpu gpu,struct dvbridge_renderer *r,
+                                struct dvbridge_policy p,pl_tex output)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=canonical_fixture(&bytes);
+    av_dovi_get_color(m)->source_min_pq=0;
+    av_dovi_get_color(m)->source_max_pq=3696;
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3000,1500}};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=5,.l5={.top_offset=2}};
+    m->num_ext_blocks=2;
+    const unsigned edge[]={64,64,64,64,509,509,509,509};
+    struct pl_frame src=ramp_frame(gpu,8,8,512,512,edge);
+    src.repr.levels=PL_COLOR_LEVELS_LIMITED;
+    struct spatial_probe probe={.gpu=gpu,.texture=reference_texture(gpu,16,16,NULL)};
+    pl_tex fitted=NULL,carrier=pl_tex_create(gpu,pl_tex_params(.w=16,.h=16,.renderable=true,
+        .format=pl_find_fmt(gpu,PL_FMT_UNORM,4,8,8,PL_FMT_CAP_RENDERABLE)));
+    assert(carrier);
+    dvbridge_renderer_set_spatial_fit(r,scale_display,&probe);
+    p.expert_black_nits=0;
+    /* A boundary through pixel centre y=2.5 belongs to the active picture,
+     * even if the scanout target has an inverted origin. */
+    probe.test=BILINEAR;
+    p.mode=DVBRIDGE_MODE_HDR10_EXPERT;
+    p.expert_output_limited=true;
+    const struct dvbridge_geometry half={8,8,0,0,16,16,16,16,{0,1.375f,8,5.375f}};
+    pl_tex scanout=reference_texture(gpu,16,16,NULL);
+    for(unsigned bits=10;bits<=12;bits+=2){
+        p.expert_output_bits=bits;
+        p.revision++;
+        float boundary[2][4];
+        for(unsigned flip=0;flip<2;flip++){
+            struct dvbridge_identity id={123,probe.calls+1,p.revision};
+            assert(dvbridge_render_hdr10_policy_direct(r,&p,&id,&src,m,bytes,1,1,
+                half,scanout,flip,true,bits));
+            reference_read(gpu,scanout,14,flip?13:2,1,1,boundary[flip]);
+            assert(dvbridge_render_policy_commit(r,&id,scanout));
+        }
+        assert(boundary[0][0]>.4f && !memcmp(boundary[0],boundary[1],3*sizeof(float)));
+    }
+    pl_tex_destroy(gpu,&scanout);
+    for(enum spatial_case test=EDGE;test<=P3_LOBE;test++){
+        struct dvbridge_geometry g={8,8,0,0,16,16,16,16};
+        if(test==PADDED){
+            g.y=1;g.height=14;
+            g.crop[0]=.25f;g.crop[2]=7.75f;g.crop[3]=8;
+        }
+        probe.test=test;
+        m->num_ext_blocks=test==UNBOUNDED || test==P3_LOBE?1:2;
+        if(test==P3_LOBE){
+            p.tv.gamut=DVBRIDGE_GAMUT_P3_D65;
+            memcpy(p.lldv_primaries,(double[]){.68,.32,.265,.69,.15,.06},sizeof(p.lldv_primaries));
+        }
+        p.revision++;
+        struct dvbridge_curve_config curve={.revision=p.revision,.source_hdr=true,.output_hdr10=true,
+            .target_nits=1000,.sdr_white_nits=203,.gamut=p.tv.gamut,.profile_id=1,.profile_revision=p.revision,
+            .processing={.profile_id=1,.profile_revision=p.revision},
+            .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_EXPANSION,.target_peak=500,.expansion_start=.1f,
+                .dynamic={.strength=1,.fallback_peak=4000,.adaptation_speed=1,.limit_highlights=test==BOUNDED}}};
+        const struct dvbridge_curve_config *profile=test==BOUNDED || test==UNBOUNDED?&curve:NULL;
+        for(unsigned dv=0;dv<2;dv++)
+        for(unsigned bits=10;bits<=12;bits+=2){
+            p.mode=dv?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT;
+            p.expert_output_bits=dv?0:bits;
+            p.expert_output_limited=!dv;
+            const unsigned previous=probe.calls;
+            if(dv){
+                assert(dvbridge_render_player_led_frame(r,&p,&src,m,bytes,1,1,output,NULL,
+                    NULL,NULL,NULL,profile,&g)==CB1_MASTER_READY);
+                pl_tex result=dvbridge_fit_player_led_frame(r,output,&fitted,g,m,bytes,&p,profile);
+                assert(result && dvbridge_pack_player_led_422(r,&p,result,carrier,bits,true));
+            }else{
+                struct dvbridge_identity id={123,previous+1,p.revision};
+                assert(dvbridge_render_hdr10_policy_rgb_curve(r,&p,&id,&src,m,bytes,1,1,g,profile));
+                assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+                assert(dvbridge_render_policy_commit(r,&id,carrier));
+            }
+            assert(probe.calls==previous+1);
+            uint8_t row[32];
+            read_pack_row(gpu,carrier,7,row);
+            if(test==P3_LOBE){
+                /* A red-to-green transition can have a negative red lobe
+                 * in P3 while all three BT.2020 channels remain positive. */
+                float rgb[32];
+                for(int x=0;x<8;x++)memcpy(rgb+4*x,p3_lobe,sizeof(p3_lobe));
+                check_pack_codes(rgb,row,bits,&p,true);
+                continue;
+            }
+            int step=1<<(12-bits);
+            int y=(row[29]<<4)|(row[30]&15);
+            /* The fractional crop puts x=7.5 exactly 17/64 into the edge. */
+            if(test==PADDED)assert(y==(bits==10?398*4:1594));
+            else if(!profile)assert(y==(bits==10?394*4:1575));
+            else assert(y==256+step*lround(3504*wire_pq(1,test==BOUNDED?500:600)/step));
+            read_pack_row(gpu,carrier,12,row);
+            assert(((row[29]<<4)|(row[30]&15))==(test==UNBOUNDED?y:256));
+        }
+    }
+    dvbridge_renderer_set_spatial_fit(r,NULL,NULL);
+    pl_tex_destroy(gpu,&carrier);
+    pl_tex_destroy(gpu,&fitted);
+    pl_tex_destroy(gpu,&probe.texture);
+    free_source(gpu,src);
     av_free(m);
 }
 
@@ -2956,6 +3119,7 @@ int main(int argc,char **argv)
         .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020},.expert_black_nits=.01,
         .lldv_edid_generation=1,.lldv_edid_version=2,.lldv_primaries={.708,.292,.170,.797,.131,.046}};
     check_player_led_domains(gpu,renderer,policy,output,carrier);
+    check_spatial_light(gpu,renderer,policy,output);
     check_neutral_floor(gpu,renderer,policy,output,carrier);
     check_l8_projection(gpu,renderer,meta,bytes,output,carrier);
     check_l8_source_radius(gpu,renderer,meta,bytes,output);
