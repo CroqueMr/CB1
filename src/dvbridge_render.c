@@ -4709,8 +4709,19 @@ bool dvbridge_resolve_player_led_rgb10(struct dvbridge_renderer *r,
             "vec3 rgb=texelFetch(lldv_input,p,0).rgb;\n"
             "color=vec4(clamp(lldv_matrix*rgb,0.0,1.0)*lldv_scale,1.0);\n",
     });
+    ok = ok && player_led_pq(shader);
+    /* A render target can round via FP16 on export. Resolve the 10-bit
+     * code before that step, leaving deeper intermediates untouched. */
+    const pl_fmt fmt = rgb10->params.format;
+    if (ok && fmt->type == PL_FMT_UNORM && fmt->component_depth[0] == 10 &&
+        fmt->component_depth[1] == 10 && fmt->component_depth[2] == 10) {
+        ok = pl_shader_custom(shader, &(struct pl_custom_shader){
+            .input=PL_SHADER_SIG_COLOR, .output=PL_SHADER_SIG_COLOR,
+            .description="Resolve player-led RGB10 codes",
+            .body="color.rgb=floor(color.rgb*1023.0+0.5)/1023.0;\n",
+        });
+    }
     if (ok) {
-        pl_shader_delinearize(shader, &pl_color_space_hdr10);
         GLint draw, viewport[4], scissor[4];
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
         glGetIntegerv(GL_VIEWPORT, viewport);

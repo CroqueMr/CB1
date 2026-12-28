@@ -171,6 +171,47 @@ static void check_mid_contrast_inputs(void)
     av_free(m);
 }
 
+static void check_pq_boundary(void)
+{
+    static const struct { double peak; unsigned code; bool compressed; } cases[]={
+        {2484.7523795329257,3483,false},
+        {2484.7523795329257,3485,false},
+        {2484.7523795329257,3487,true},
+        {397,2669,false},
+        {355,2620,true},
+    };
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    m->num_ext_blocks=4;
+    *av_dovi_get_ext(m,2)=clip_anchor(49,2048);
+    *av_dovi_get_ext(m,3)=l3_offsets(2048,2048,2048);
+    for(unsigned route=0;route<2;route++){
+        struct dvbridge_policy policy={.revision=1,.expert_black_nits=.005,
+            .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
+            .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+        for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
+            policy.tv.peak_nits=cases[i].peak;
+            const unsigned code=cases[i].code;
+            *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,code,code}};
+            struct cb1_hdr10_expert_plan p;
+            struct dvbridge_cm4_coefficients c;
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(p.creative.analysis[1]==code && p.creative.analysis[2]==code);
+            assert(!(p.creative.applied_levels&(1u<<3)));
+            assert(p.tone.input_avg<=p.tone.input_max);
+            if(cases[i].compressed){
+                assert(p.tone.function==&pl_tone_map_st2094_10 && p.tone.lut_size==1024);
+                assert(p.tone.input_max==code/4095.f && p.tone.output_max<p.tone.input_max);
+                if(cases[i].peak==355)assert(fabs(p.tone.output_max*4095.0-2619.984927)<.0002);
+            }else{
+                assert(p.tone.function==&pl_tone_map_clip && p.tone.lut_size==4096);
+                assert(p.tone.input_max==p.tone.output_max);
+            }
+        }
+    }
+    av_free(m);
+}
+
 static void check_empty_contrast_range(void)
 {
     size_t bytes;
@@ -204,6 +245,39 @@ static void check_empty_contrast_range(void)
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert((p.mid_contrast_bias!=0)==step);
             assert(!!(p.creative.l8_coverage.applied&(1u<<6))==step);
+        }
+        // The scene can extend beyond black without reaching a single LUT sample.
+        static const struct { unsigned maximum; double black; bool active; } scenes[]={
+            {2110,.005,false},{2111,.005,true},{2291,.224,false},{2291,.223,true},
+        };
+        for(unsigned i=0;i<sizeof(scenes)/sizeof(scenes[0]);i++){
+            policy.expert_black_nits=scenes[i].black;
+            *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,
+                .l1={i<2?0:354,scenes[i].maximum,i<2?1229:2290}};
+            for(unsigned word=1024;word<=3072;word+=2048){
+                *a=clip_anchor(49,0);
+                a->l8.target_mid_contrast=word;
+                a->dvbridge_original_bytes[10]=word>>4;
+                assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+                assert((p.mid_contrast_bias!=0)==scenes[i].active);
+                assert(!!(p.creative.l8_coverage.applied&(1u<<6))==scenes[i].active);
+                assert(p.creative.l8_coverage.applied&(1u<<7));
+                assert(!(p.creative.applied_levels&(1u<<3)));
+            }
+        }
+        // The last interior knot can be too close to the pivot to move
+        // even one float by the smallest authored Mid step.
+        for(unsigned word=2047;word<=2049;word+=2){
+            *a=clip_anchor(49,0);
+            a->l8.target_mid_contrast=word;
+            a->dvbridge_original_bytes[10]=word>>4;
+            a->dvbridge_original_bytes[11]=(word&15)<<4;
+            for(unsigned visible=0;visible<2;visible++){
+                policy.expert_black_nits=visible?.223:.2233;
+                assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+                assert(!!p.mid_contrast_bias==visible);
+                assert(p.creative.l8_coverage.applied==((1u<<7)|(visible<<6)));
+            }
         }
         // Clip moves the maximum from 121 to 122. Both remain below black.
         policy.expert_black_nits=.05;
@@ -1965,6 +2039,7 @@ int main(void)
     check_scene_saturation();
     check_scene_clip();
     check_mid_contrast_inputs();
+    check_pq_boundary();
     check_empty_contrast_range();
     player_led_clip_sign();
     l9_equivalent_primaries();

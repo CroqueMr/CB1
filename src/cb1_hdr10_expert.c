@@ -4,6 +4,7 @@
 #include "dvbridge_metadata_bounds.h"
 #include <libplacebo/shaders/custom.h>
 #include <libavutil/dovi_meta.h>
+#include <float.h>
 #include <math.h>
 
 static double nits(unsigned code)
@@ -23,10 +24,15 @@ struct pl_raw_primaries cb1_display_primaries(const struct dvbridge_policy *poli
         policy->tv.gamut==DVBRIDGE_GAMUT_P3_D65?PL_COLOR_PRIM_DISPLAY_P3:PL_COLOR_PRIM_BT_2020);
 }
 
+static double pq_from_nits(double luminance)
+{
+    double v=pow(luminance/10000,2610.0/16384);
+    return pow((3424.0/4096+(2413.0/128)*v)/(1+(2392.0/128)*v),2523.0/32);
+}
+
 float cb1_hdr10_expert_ceiling(const struct dvbridge_policy *policy)
 {
-    double v=pow(policy->tv.peak_nits/10000,2610.0/16384);
-    double ceiling=pow((3424.0/4096+(2413.0/128)*v)/(1+(2392.0/128)*v),2523.0/32);
+    double ceiling=pq_from_nits(policy->tv.peak_nits);
     if(policy->expert_output_bits){
         unsigned span=policy->expert_output_limited ? 219u<<(policy->expert_output_bits-8) :
             (1u<<policy->expert_output_bits)-1;
@@ -68,9 +74,58 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     for(unsigned i=0;i<5;i++)p->codes[i]=2048;
 }
 
-static bool contrast_span(unsigned minimum,unsigned maximum,float black_pq)
+static struct pl_tone_map_params scene_tone(double peak,float black_pq,unsigned maximum,
+                                             unsigned average,bool analysis)
 {
-    return maximum>minimum && maximum/4095.0>black_pq;
+    const bool compressed=nits(maximum)>peak;
+    const float source=maximum/4095.f;
+    float target=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,peak);
+    /* Preserve the decision in nits across float PQ rounding. Clip requires
+     * equal bounds and even the smallest compression needs a positive span. */
+    if(compressed && target>=source)
+        target=fminf(pq_from_nits(peak),nextafterf(source,0));
+    const float upper=compressed?source:target;
+    return (struct pl_tone_map_params){
+        .function=compressed?&pl_tone_map_st2094_10:&pl_tone_map_clip,
+        .constants={PL_TONE_MAP_CONSTANTS},.input_scaling=PL_HDR_PQ,.output_scaling=PL_HDR_PQ,
+        /* Both families map the same display-adapted domain. This is not
+         * authored source minimum metadata. As compression vanishes, the
+         * rational therefore tends to the same max(L,B) as native clip. */
+        .input_min=black_pq,.input_max=upper,
+        .input_avg=fminf(average/4095.f,upper),.input_avg_present=analysis,
+        .output_min=black_pq,.output_max=target,.lut_size=compressed?1024:4096};
+}
+
+static bool contrast_sampled(const struct pl_tone_map_params *t,unsigned minimum,unsigned maximum,
+                             float mid,const float shape[3])
+{
+    const double lo=fmax(t->input_min,minimum/4095.0),hi=maximum/4095.0;
+    if(hi<=lo)return false;
+    const double avg=fmin(hi,fmax(lo,t->input_avg));
+    const double span=(double)t->input_max-t->input_min;
+    const size_t last=t->lut_size-1;
+    /* A lobe four steps wide contains a sample between 1/4 and 1/2
+     * of its radius. There the cubic moves by at least |mid|*radius/8. */
+    const double radius=fmax(avg-lo,hi-avg);
+    if(radius>=4*span/last && fabs(mid)*radius>4*FLT_EPSILON)return true;
+    /* Match cm4_contrast's LUT grid. Test the first interior samples, not
+     * the continuous interval, including the lower neighbour for rounding. */
+    const size_t first=(lo-t->input_min)*last/span;
+    for(size_t i=first;i<=last;i++){
+        const double u=(double)i/last;
+        const double x=u*t->input_max+(1-u)*t->input_min;
+        if(x>=hi)break;
+        const double d=x-avg,side=d<0?avg-lo:hi-avg;
+        if(!d || fabs(d)>=side)continue;
+        if(t->function!=&pl_tone_map_clip || shape[0] || shape[1] || shape[2])return true;
+        /* An isolated Mid adjustment must survive storage in the float
+         * LUT to justify leaving the direct Clip path. */
+        const double w=1-fabs(d)/side,delta=mid*d*w*w;
+        const float f=(float)i/last;
+        const float node=pl_tone_map_sample(f*t->input_max+(1-f)*t->input_min,t);
+        if((float)(node+delta)!=node)return true;
+    }
+    return false;
 }
 
 static unsigned scene_clip(unsigned maximum,unsigned minimum,double strength)
@@ -132,9 +187,20 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
     const unsigned minimum=p.creative.analysis[0];
     const double peak=policy->tv.peak_nits,black=policy->expert_black_nits;
     const float black_pq=black?pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,black):0;
-    const bool mid_requested=cm4->mid_bias!=0;
+    const float mid=cm4->mid_bias;
     p.creative.l1_present=analysis;
     if(analysis)p.creative.applied_levels|=1u<<1;
+    const unsigned unclipped=maximum;
+    /* Clip adjusts the scene bound in PQ, before compression. Keep
+     * L1/L3 intact and do not apply the control again in linear RGB. */
+    if(p.creative.backend==DVBRIDGE_CREATIVE_CM4 && analysis && cm4->clip_strength!=0){
+        maximum=scene_clip(maximum,minimum,cm4->clip_strength);
+        if(l1)l1_maximum=scene_clip(l1->max_pq,l1->min_pq,cm4->clip_strength);
+    }
+    /* Clip bounds the resolved CM4 pivot, never the other way round. */
+    const unsigned average=analysis ? fmin(maximum,p.creative.analysis[2]) : 0;
+    p.tone=scene_tone(peak,black_pq,maximum,average,analysis);
+    const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
     if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
         /* Preserve the three independent L8 words. A coupled lift already
          * contains its slope compensation in the authored metadata. */
@@ -143,22 +209,23 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         p.tone_shape[2] = 2 * (cm4->sop[2] - 1);
         cm4->sop[0] = cm4->sop[2] = 1;
         cm4->sop[1] = 0;
-        /* Clip adjusts the scene bound in PQ, before compression. Keep
-         * L1/L3 intact and do not apply the control again in linear RGB. */
-        if (analysis && cm4->clip_strength != 0) {
-            const unsigned clipped=scene_clip(maximum,minimum,cm4->clip_strength);
-            if(l1) l1_maximum=scene_clip(l1->max_pq,l1->min_pq,cm4->clip_strength);
-            const unsigned higher=clipped>maximum?clipped:maximum;
-            if (clipped != maximum && ((mid_requested && contrast_span(minimum,higher,black_pq)) ||
-                scene_saturation || nits(higher)>peak))
-                p.creative.l8_coverage.applied |= p.creative.l8_coverage.present & (1u << 7);
-            maximum = clipped;
-        }
         /* An empty scene interval has no contrast lobe. Keep the identity
          * path instead of sampling a redundant tone LUT. */
-        if(mid_requested && (!analysis || contrast_span(minimum,maximum,black_pq))){
-            p.mid_contrast_bias=cm4->mid_bias;
+        if(mid && (!analysis || contrast_sampled(&p.tone,minimum,maximum,mid,p.tone_shape))){
+            p.mid_contrast_bias=mid;
             p.creative.l8_coverage.applied|=p.creative.l8_coverage.present&(1u<<6);
+        }
+        if(unclipped!=maximum){
+            bool used=scene_saturation || compressed || p.mid_contrast_bias;
+            if(!used && mid){
+                const struct pl_tone_map_params before=scene_tone(peak,black_pq,unclipped,
+                    p.creative.analysis[2],true);
+                used=before.function==&pl_tone_map_st2094_10 ||
+                    contrast_sampled(&before,minimum,unclipped,mid,p.tone_shape);
+            }else if(!used){
+                used=nits(unclipped)>peak;
+            }
+            if(used)p.creative.l8_coverage.applied|=p.creative.l8_coverage.present&(1u<<7);
         }
         p.creative.l8_coverage.preserved = p.creative.l8_coverage.present & ~p.creative.l8_coverage.applied;
         if (p.creative.l8_coverage.applied)
@@ -179,23 +246,8 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
             p.creative.reason==DVBRIDGE_CREATIVE_STATIC_MISSING_L1)
         p.creative.reason=!p.creative.anchor_present?DVBRIDGE_CREATIVE_NO_ANCHOR:
             p.creative.cm4?DVBRIDGE_CREATIVE_CM4_RENDER_PARTIAL:DVBRIDGE_CREATIVE_OK;
-    float target_pq=pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,peak);
-    /* Clip bounds the resolved CM4 pivot, never the other way round. */
-    const unsigned average=analysis ? fmin(maximum,p.creative.analysis[2]) : 0;
     /* L8 selects trims, not the provenance of the scene analysis. */
     const bool scene_pivot=use_cm4_analysis && analysis && p.creative.authored_cm4_analysis;
-    p.tone=(struct pl_tone_map_params){
-        .function=nits(maximum)<=peak?&pl_tone_map_clip:&pl_tone_map_st2094_10,
-        .constants={PL_TONE_MAP_CONSTANTS},.input_scaling=PL_HDR_PQ,.output_scaling=PL_HDR_PQ,
-        /* Both families map the same display-adapted domain. This is not
-         * authored source minimum metadata. As compression vanishes, the
-         * rational therefore tends to the same max(L,B) as native clip. */
-        .input_min=black_pq,.input_max=fmaxf(maximum/4095.0f,target_pq),
-        .input_avg=average/4095.0f,
-        .input_avg_present=analysis,
-        .output_min=black_pq,
-        .output_max=target_pq,.lut_size=nits(maximum)<=peak?4096:1024};
-    const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
     const float floor=fmaxf(black_pq,minimum/4095.f);
     if(compressed && scene_pivot){
         p.tone.cb1_cm4_pivot=true;
@@ -210,10 +262,14 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         const bool pivot_changed=average!=original_avg;
         const bool range_changed=maximum!=l1_maximum;
         const float old_floor=fmaxf(black_pq,l1->min_pq/4095.f);
-        const bool contrast_changed=mid_requested &&
-            (p.mid_contrast_bias || contrast_span(l1->min_pq,l1_maximum,black_pq)) &&
-            (range_changed || floor!=old_floor ||
-             fmaxf(floor,p.tone.input_avg)!=fmaxf(old_floor,original_avg/4095.f));
+        bool contrast_changed=false;
+        if(mid && (range_changed || floor!=old_floor || pivot_changed)){
+            const struct pl_tone_map_params old=scene_tone(peak,black_pq,l1_maximum,original_avg,true);
+            contrast_changed=(p.mid_contrast_bias ||
+                              contrast_sampled(&old,l1->min_pq,l1_maximum,mid,p.tone_shape)) &&
+                (range_changed || floor!=old_floor ||
+                 fmaxf(floor,p.tone.input_avg)!=fmaxf(old_floor,old.input_avg));
+        }
         /* Generic ST also consumes the mean, but only inside its knee window. */
         bool used_pivot=pivot_changed;
         if(!scene_pivot && compressed && pivot_changed){
