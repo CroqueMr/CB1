@@ -675,7 +675,8 @@ bool cb1_player_led_scene_saturation(struct cb1_hdr10_expert_plan *plan,
         memcpy(args.cb1_tone_shape,plan->tone_shape,sizeof(args.cb1_tone_shape));
         /* A shared PQ code cannot provide extra headroom through rounding
          * alone (e.g. code 3079 decodes to 1000.6 nits on a 1000-nit target). */
-        const bool identity=(same_peak || plan->tone.function==&pl_tone_map_clip) &&
+        const bool identity=((same_peak && plan->tone.input_max==peak/4095.f) ||
+                             plan->tone.function==&pl_tone_map_clip) &&
             i>=plan->tone.output_min && i<=plan->tone.output_max &&
             !plan->shadow_offset && !plan->mid_contrast_bias &&
             !plan->tone_shape[0] && !plan->tone_shape[1] && !plan->tone_shape[2];
@@ -1363,6 +1364,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
         /* A maximum that rounds to black is still a representable endpoint. */
         if((typed_cm4 || implicit_cm4) && effective[1]<0 && effective[1]>-.5)effective[1]=0;
         if(player_led && l3 && effective[1]>4095)effective[1]=4095;
+        const double curve_mean=effective[2]/4095.0;
         /* An extreme midtone offset can cross either valid scene bound.
          * Keep independently authored endpoints on the player-led curve. */
         if(player_led && l3 && effective[0]<=effective[1])
@@ -1376,6 +1378,7 @@ static enum dvbridge_creative_status resolve_creative(struct dvbridge_creative_p
             for(int j=0;j<3;j++)effective[j]=0;
         }
         for(int j=0;j<3;j++)p.analysis[j]=(uint16_t)floor(effective[j]+.5);
+        if(player_led && !invalid)p.curve_mean_pq=bound(curve_mean);
         p.analysis_valid=!invalid;
         p.authored_cm4_analysis=typed_cm4 || (implicit_cm4 && !invalid);
         p.l1_present=policy->mode!=DVBRIDGE_MODE_HDR10_EXPERT || p.analysis[1]>0;

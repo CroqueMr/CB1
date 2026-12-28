@@ -7,7 +7,7 @@
 #include <float.h>
 #include <math.h>
 
-static double nits(unsigned code)
+static double nits(double code)
 {
     double v=pow(code/4095.0,32.0/2523);
     return 10000*pow(fmax(v-3424.0/4096,0)/(2413.0/128-(2392.0/128)*v),16384.0/2610);
@@ -74,7 +74,7 @@ static void player_led_trims(struct dvbridge_creative_plan *p,
     for(unsigned i=0;i<5;i++)p->codes[i]=2048;
 }
 
-static struct pl_tone_map_params scene_tone(double peak,float black_pq,unsigned maximum,
+static struct pl_tone_map_params scene_tone(double peak,float black_pq,double maximum,
                                              unsigned average,bool analysis)
 {
     const bool compressed=nits(maximum)>peak;
@@ -90,7 +90,7 @@ static struct pl_tone_map_params scene_tone(double peak,float black_pq,unsigned 
         .constants={PL_TONE_MAP_CONSTANTS},.input_scaling=PL_HDR_PQ,.output_scaling=PL_HDR_PQ,
         /* Both families map the same display-adapted domain. This is not
          * authored source minimum metadata. As compression vanishes, the
-         * rational therefore tends to the same max(L,B) as native clip. */
+         * curve therefore tends to the same max(L,B) as native clip. */
         .input_min=black_pq,.input_max=upper,
         .input_avg=fminf(average/4095.f,upper),.input_avg_present=analysis,
         .output_min=black_pq,.output_max=target,.lut_size=compressed?1024:4096};
@@ -137,20 +137,6 @@ static unsigned scene_clip(unsigned maximum,unsigned minimum,double strength)
     return lround(fmin(4095, fmax(lower, adjusted)));
 }
 
-static float scene_shadow(const struct pl_tone_map_params *t,float floor)
-{
-    const float s=t->input_max,b=t->input_min,d=t->output_max;
-    /* The warp is normalized by s-b. Its strength peaks where
-     * s*s - 2*d*s + d*b = 0. Hold that strength beyond the peak. */
-    const float turn=d+sqrtf(d*(d-b));
-    const float stop=fminf(s,turn);
-    float offset=(stop-d)/stop*(floor-b);
-    if(s>turn)offset*=(s-b)/(turn-b);
-    /* Match the half-span limit of the lower-quarter LUT warp. */
-    const float step=(s-b)/(t->lut_size-1);
-    return fminf(offset,.5f*((t->lut_size-1)/4)*step);
-}
-
 static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coefficients *cm4,
     const struct dvbridge_policy *policy,const void *metadata,size_t bytes,bool paired,bool disable_l2,bool base_replaced)
 {
@@ -181,6 +167,7 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         p.creative.analysis[1]=analysis?l1->max_pq:0;
         p.creative.analysis[2]=analysis?l1->avg_pq:0;
         p.creative.analysis_valid=analysis;
+        p.creative.curve_mean_pq=p.creative.analysis[2]/4095.f;
     }
     unsigned maximum=analysis?p.creative.analysis[1]:color->source_max_pq;
     unsigned l1_maximum=l1 ? l1->max_pq : 0;
@@ -197,10 +184,22 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
         maximum=scene_clip(maximum,minimum,cm4->clip_strength);
         if(l1)l1_maximum=scene_clip(l1->max_pq,l1->min_pq,cm4->clip_strength);
     }
-    /* Clip bounds the resolved CM4 pivot, never the other way round. */
+    /* The mean may extend the tone domain, never the measured L8 interval.
+     * Move both bounds by the same Clip delta so a one-word edit cannot
+     * discard the extension or cancel a negative Clip. */
+    const bool scene_pivot=use_cm4_analysis && analysis && p.creative.authored_cm4_analysis;
+    const double mean=p.creative.curve_mean_pq;
+    const double extension=scene_pivot && mean>unclipped/4095.f ? mean*4095-unclipped : 0;
+    const double curve_max=fmin(4095,maximum+extension);
     const unsigned average=analysis ? fmin(maximum,p.creative.analysis[2]) : 0;
-    p.tone=scene_tone(peak,black_pq,maximum,average,analysis);
+    p.tone=scene_tone(peak,black_pq,curve_max,average,analysis);
     const bool compressed=p.tone.function==&pl_tone_map_st2094_10;
+    const float floor=fmaxf(black_pq,minimum/4095.f);
+    if(compressed && scene_pivot){
+        p.tone.cb1_cm4_pivot=true;
+        p.tone.cb1_cm4_min_pq=minimum;
+        p.tone.input_avg=fminf(p.tone.input_max,mean);
+    }
     if (p.creative.backend == DVBRIDGE_CREATIVE_CM4) {
         /* Preserve the three independent L8 words. A coupled lift already
          * contains its slope compensation in the authored metadata. */
@@ -216,14 +215,14 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
             p.creative.l8_coverage.applied|=p.creative.l8_coverage.present&(1u<<6);
         }
         if(unclipped!=maximum){
-            bool used=scene_saturation || compressed || p.mid_contrast_bias;
-            if(!used && mid){
+            bool used=scene_saturation || (compressed && curve_max!=unclipped+extension) || p.mid_contrast_bias;
+            if(!used && !compressed && mid){
                 const struct pl_tone_map_params before=scene_tone(peak,black_pq,unclipped,
                     p.creative.analysis[2],true);
                 used=before.function==&pl_tone_map_st2094_10 ||
                     contrast_sampled(&before,minimum,unclipped,mid,p.tone_shape);
-            }else if(!used){
-                used=nits(unclipped)>peak;
+            }else if(!used && !compressed){
+                used=nits(unclipped+extension)>peak;
             }
             if(used)p.creative.l8_coverage.applied|=p.creative.l8_coverage.present&(1u<<7);
         }
@@ -246,15 +245,6 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
             p.creative.reason==DVBRIDGE_CREATIVE_STATIC_MISSING_L1)
         p.creative.reason=!p.creative.anchor_present?DVBRIDGE_CREATIVE_NO_ANCHOR:
             p.creative.cm4?DVBRIDGE_CREATIVE_CM4_RENDER_PARTIAL:DVBRIDGE_CREATIVE_OK;
-    /* L8 selects trims, not the provenance of the scene analysis. */
-    const bool scene_pivot=use_cm4_analysis && analysis && p.creative.authored_cm4_analysis;
-    const float floor=fmaxf(black_pq,minimum/4095.f);
-    if(compressed && scene_pivot){
-        p.tone.cb1_cm4_pivot=true;
-        /* Anchor the shadow warp at display black, independently of how
-         * the scene minimum was split between L1 and L3. */
-        p.shadow_offset=scene_shadow(&p.tone,floor);
-    }
     if(use_cm4_analysis && analysis && l1 && p.creative.l3_present){
         /* Mid Contrast uses the scene range and pivot even without highlight
          * compression. Compare effective bounds after applying the same Clip. */
@@ -271,7 +261,9 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
                  fmaxf(floor,p.tone.input_avg)!=fmaxf(old_floor,old.input_avg));
         }
         /* Generic ST also consumes the mean, but only inside its knee window. */
-        bool used_pivot=pivot_changed;
+        bool used_pivot=compressed && scene_pivot
+            ? fmaxf(black_pq,p.tone.input_avg)!=fmaxf(black_pq,original_avg/4095.f)
+            : pivot_changed;
         if(!scene_pivot && compressed && pivot_changed){
             const float span=p.tone.input_max-black_pq;
             const float low=black_pq+span*p.tone.constants.knee_minimum;
@@ -279,8 +271,13 @@ static bool prepare(struct cb1_hdr10_expert_plan *out,struct dvbridge_cm4_coeffi
             used_pivot=fmaxf(p.tone.input_avg,original_avg/4095.f)>low &&
                        fminf(p.tone.input_avg,original_avg/4095.f)<high;
         }
-        const bool shadow_changed=compressed && scene_pivot && floor!=old_floor &&
-            p.shadow_offset!=scene_shadow(&p.tone,old_floor);
+        bool shadow_changed=false;
+        if(compressed && scene_pivot && floor!=old_floor){
+            struct pl_tone_map_params previous=p.tone;
+            previous.cb1_cm4_min_pq=l1->min_pq;
+            const float edge=fmaxf(floor,old_floor);
+            shadow_changed=pl_tone_map_sample(edge,&p.tone)!=pl_tone_map_sample(edge,&previous);
+        }
         if((compressed && used_pivot) || shadow_changed || contrast_changed ||
            (range_changed && (compressed || scene_saturation || nits(l1_maximum)>peak)))
             p.creative.applied_levels|=1u<<3;

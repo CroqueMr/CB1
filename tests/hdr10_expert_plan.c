@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "hdr10_expert_fixture.h"
+#include "cm4_reference.h"
 
 /* V6 uses a 13-byte L8 with Clip at opposite endpoints and neutral L2. */
 static AVDOVIDmData clip_anchor(unsigned id,unsigned clip)
@@ -42,7 +43,7 @@ static void check_scene_saturation(void)
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
         assert(c.saturation_gain==.9375 && p.scene.max_pq==3696);
         assert(fabs(c.saturation_radius-.4682943551)<1e-7);
-        assert(fabs(c.saturation_limit-.9729873845)<1e-6);
+        assert(fabs(c.saturation_limit-.9838534860)<1e-6);
         /* Slope, offset, power and midpoint move the projected intensity,
          * never the red-axis radius or the authored gain. */
         for(unsigned field=1;field<=8;field*=2){
@@ -51,8 +52,8 @@ static void check_scene_saturation(void)
             player_led_saturation_shape(m,field);
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert(c.saturation_gain==.9375 && fabs(c.saturation_radius-.4682943551)<1e-7);
-            if(field==1 || field==8)assert(c.saturation_limit<.971);
-            else assert(c.saturation_limit>.972);
+            const double limits[]={0,.9527727392,1.0490312363,0,.9919795975,0,0,0,0.9803865307059195};
+            assert(fabs(c.saturation_limit-limits[field])<1e-6);
         }
         for(int i=2;i<=3;i++)*av_dovi_get_ext(m,i)=player_led_colour_anchor(i==2?1:49,2048,1792);
         av_dovi_get_ext(m,0)->l1.max_pq=3079;
@@ -62,7 +63,7 @@ static void check_scene_saturation(void)
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert(c.saturation_gain==.9375 && p.scene.max_pq==3079);
             assert(fabs(c.saturation_radius-.4509063211)<1e-7);
-            assert(fabs(c.saturation_limit-.9920604440)<1e-6);
+            assert(fabs(c.saturation_limit-1.009645037)<1e-6);
             assert(dvbridge_creative_cm4_coefficients(&decoded,&p.creative));
             assert(decoded.saturation_radius==c.saturation_radius &&
                    decoded.saturation_limit==c.saturation_limit);
@@ -78,7 +79,7 @@ static void check_scene_saturation(void)
             trim->dvbridge_original_bytes[11]=7;
         }
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
-        assert(p.scene.max_pq==3335 && fabs(c.saturation_limit-.9839405385)<1e-6);
+        assert(p.scene.max_pq==3335 && fabs(c.saturation_limit-.998798305)<1e-6);
         assert(cb1_player_led_prepare_options(&p,&c,&policy,m,bytes,false,false,true));
         assert(p.creative.cm4_scene_radius==0 && fabs(c.saturation_limit-.9321221214)<1e-7);
         for(int i=2;i<=3;i++)*av_dovi_get_ext(m,i)=player_led_colour_anchor(i==2?1:49,2048,1792);
@@ -569,7 +570,7 @@ static void player_led_l10_edid_cell(void)
             }
             assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4 && !plan.creative.l2_coverage.applied);
             assert(plan.creative.cm4_lower.target.display_index==70 && plan.creative.cm4_upper.target.display_index==70);
-            assert(plan.tone_shape[0]==0 && plan.tone.input_avg==1628.f/4095 && (plan.creative.applied_levels&(1u<<3)));
+            assert(plan.tone_shape[0]==0 && plan.tone.input_avg==(float)(1500./4095+64./2048) && (plan.creative.applied_levels&(1u<<3)));
             assert(plan.creative.l8_coverage.applied==16 && (c.saturation_gain-1)*4096==384);
             assert(lround(plan.creative.cm4_lower.target.primaries.red.x*32767)==xy[0]);
         }
@@ -661,7 +662,7 @@ static void player_led_l10_edid_cell(void)
             assert(plan.creative.backend==DVBRIDGE_CREATIVE_CM4 && !plan.creative.l2_coverage.applied);
             assert(plan.creative.cm4_lower.target.display_index==70 &&
                    plan.creative.cm4_upper.target.display_index==70);
-            assert((c.saturation_gain-1)*4096==384 && plan.tone.input_avg==1628.f/4095);
+            assert((c.saturation_gain-1)*4096==384 && plan.tone.input_avg==(float)(1500./4095+64./2048));
 
             *av_dovi_get_ext(m,9)=clip_anchor(42,4095);
             *av_dovi_get_ext(m,10)=clip_anchor(42,0);
@@ -1341,8 +1342,14 @@ static void player_led_plan(void)
     assert(!(p.creative.applied_levels&(1u<<3)));
     av_dovi_get_ext(m,0)->l1.min_pq=100;
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
-    assert(p.creative.analysis[0]==68 && p.shadow_offset>0);
+    assert(p.creative.analysis[0]==68 && p.tone.cb1_cm4_min_pq==68 && !p.shadow_offset);
+    /* With less than one PQ code of compression both floors saturate.
+     * With enough headroom they must produce distinct shadow values. */
+    assert(!(p.creative.applied_levels&(1u<<3)));
+    policy.tv.peak_nits=600;
+    assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
     assert(p.creative.applied_levels&(1u<<3));
+    policy.tv.peak_nits=1000;
     av_dovi_get_ext(m,2)->level=0;
     *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,0,0}};
     assert(cb1_player_led_prepare(&p,&cm4,&policy,m,bytes,false));
@@ -1373,14 +1380,18 @@ static void player_led_effective_scene(void)
             m->num_ext_blocks=3;
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert(p.tone.function==&pl_tone_map_st2094_10 && p.tone.lut_size==1024);
-            assert(p.tone.input_avg==2081.f/4095 && p.tone.cb1_cm4_pivot);
+            assert(p.tone.input_avg==(float)(2081./4095-d/(2048.*4095)) && p.tone.cb1_cm4_pivot);
             assert(p.scene.min_pq==354 && p.scene.max_pq==3696);
-            const float pressure=(p.tone.input_max-p.tone.output_max)/p.tone.input_max;
-            assert(fabsf(p.shadow_offset-pressure*(354.f/4095))<1e-8f);
+            assert(!p.shadow_offset && p.tone.cb1_cm4_min_pq==354);
             assert(!!(p.creative.applied_levels&(1u<<3))==(d!=0));
             pl_tone_map_generate(curve,&p.tone);
             if(!i)memcpy(reference,curve,sizeof(curve));
-            assert(!memcmp(reference,curve,sizeof(curve)));
+            if(!d)assert(!memcmp(reference,curve,sizeof(curve)));
+            for(int j=0;j<1024;j++){
+                double expected=reference_cm4(j*3696./4095/1023,3696./4095,
+                    p.tone.output_max,2081./4095-d/(2048.*4095),354./4095);
+                assert(fabs(curve[j]-expected)<5e-7);
+            }
         }
         /* An isolated trim on legacy analysis does not select CM4 adaptation. */
         m->num_ext_blocks=2;
@@ -1403,15 +1414,15 @@ static void player_led_effective_scene(void)
         assert(!p.shadow_offset && !(p.creative.applied_levels&(1u<<3)));
         av_dovi_get_ext(m,2)->l254.dm_version_index=2;
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
-        assert(p.shadow_offset>0 && !(p.creative.applied_levels&(1u<<3)));
-        const float floor=p.shadow_offset;
+        assert(p.tone.cb1_cm4_min_pq==354 && !p.shadow_offset && !(p.creative.applied_levels&(1u<<3)));
+        const unsigned floor=p.tone.cb1_cm4_min_pq;
         *av_dovi_get_ext(m,1)=l3_offsets(4095,2048,2048);
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
-        assert(p.shadow_offset==floor && !(p.creative.applied_levels&(1u<<3)));
+        assert(p.tone.cb1_cm4_min_pq==floor && !(p.creative.applied_levels&(1u<<3)));
         *av_dovi_get_ext(m,1)=*av_dovi_get_ext(m,2);
         m->num_ext_blocks=2;
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
-        assert(p.shadow_offset==floor && !p.creative.l3_present);
+        assert(p.tone.cb1_cm4_min_pq==floor && !p.creative.l3_present);
 
         /* L3 still moves the compressed pivot above the automatic knee. */
         m->num_ext_blocks=3;
@@ -1455,7 +1466,7 @@ static void player_led_analysis_without_l8(void)
                 assert(cb1_player_led_prepare_options(&ref,&c,&policy,m,bytes,false,true,false));
                 assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
                 assert(p.tone.function==&pl_tone_map_st2094_10 && p.tone.cb1_cm4_pivot);
-                assert(p.creative.analysis[2]==2209 && p.tone.input_avg==2209.f/4095);
+                assert(p.creative.analysis[2]==2209 && p.tone.input_avg==(float)(2081./4095+64./2048));
                 assert(p.creative.applied_levels&(1u<<3));
                 assert(!(p.creative.applied_levels&(1u<<2)) && !p.creative.anchor_present);
                 assert(!p.creative.l2_detail.num_anchors && p.creative.preserved_levels&(1u<<2));
@@ -1558,7 +1569,7 @@ static void player_led_peak_order(void)
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
         for(unsigned i=0;i<sizeof(peaks)/sizeof(*peaks);i++){
             policy.tv.peak_nits=peaks[i];
-            float light=0,shift=0,lut[1024],ref[1024];
+            float lut[1024],ref[1024];
             /* #339 V6. Change the peak via L8 Clip, then via L3 alone. */
             for(unsigned j=0;j<3;j++){
                 *av_dovi_get_ext(m,1)=l3_offsets(2219,j==2?2171:2048,2048);
@@ -1568,16 +1579,17 @@ static void player_led_peak_order(void)
                 assert(p.tone.cb1_cm4_pivot && p.tone.input_avg==2290.f/4095);
                 assert(p.scene.max_pq==(j?4095:3849));
                 const float y=pl_tone_map_sample(probe,&p.tone);
-                const float warp=p.shadow_offset/(p.tone.input_max-p.tone.input_min);
-                if(!j){light=y;shift=warp;}
-                else{
-                    assert(y<light && warp+1e-7f>=shift);
+                assert(!p.shadow_offset && p.tone.cb1_cm4_min_pq==354);
+                double expected=reference_cm4(probe,(j?4095:3849)/4095.,p.tone.output_max,
+                                              2290./4095,354./4095);
+                assert(fabs(y-expected)<5e-7);
+                if(j){
                     pl_tone_map_generate(j==1?ref:lut,&p.tone);
                     if(j==2)assert(!memcmp(ref,lut,sizeof(lut)));
                 }
             }
         }
-        /* L3 cannot move an already saturated warp or a pivot below black. */
+        /* Once the floor reaches the pivot displacement, raising it has no effect. */
         m->num_ext_blocks=3;
         policy.tv.peak_nits=50;
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={1000,4095,2290}};
@@ -1585,7 +1597,7 @@ static void player_led_peak_order(void)
         AVDOVIDmData *trim=av_dovi_get_ext(m,2);
         *trim=clip_anchor(49,2048);
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
-        assert(p.shadow_offset>0 && !(p.creative.applied_levels&(1u<<3)));
+        assert(p.tone.cb1_cm4_min_pq==1256 && !p.shadow_offset && !(p.creative.applied_levels&(1u<<3)));
         policy.tv.peak_nits=1000;
         policy.expert_black_nits=.005;
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,10}};
@@ -1608,24 +1620,23 @@ static void player_led_l3_progression(void)
     *av_dovi_get_ext(m,2)=clip_anchor(1,2048);
     const unsigned words[]={0,903,1296,1648,2048,2443,2672,2951,4095};
     const unsigned means[]={354,354,786,1490,2290,3080,3538,3849,3849};
-    for(unsigned route=0;route<2;route++){
+    const double targets[]={600,1000,2484.752,2600};
+    for(unsigned route=0;route<2;route++)for(unsigned k=0;k<sizeof(targets)/sizeof(*targets);k++){
         const struct dvbridge_policy policy={.revision=1,
             .mode=route?DVBRIDGE_MODE_PLAYER_LED:DVBRIDGE_MODE_HDR10_EXPERT,
-            .tv={2600,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
-        float prev=1;
+            .tv={targets[k],DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
         for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++){
             *av_dovi_get_ext(m,1)=l3_offsets(2219,2048,words[i]);
             struct cb1_hdr10_expert_plan p;
             struct dvbridge_cm4_coefficients c;
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert(p.tone.function==&pl_tone_map_st2094_10 && p.scene.max_pq==3849);
-            assert(p.tone.cb1_cm4_pivot && p.tone.input_avg==means[i]/4095.f);
+            const double mean=v6_mean(words[i]);
+            assert(p.tone.cb1_cm4_pivot && p.tone.input_avg==(float)mean);
             assert(p.creative.analysis[2]==means[i] && p.tone.constants.knee_adaptation==.4f);
-            const float light=pl_tone_map_sample(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,100),&p.tone);
-            if(i)assert(means[i]==means[i-1]?light==prev:light<prev);
-            prev=light;
-            /* The same bounded analysis encoded in L1 alone must select
-             * exactly the same ST curve, even at the two endpoints. */
+            assert(p.tone.input_max==(float)fmax(3849./4095,mean));
+            /* L8 retains bounded PQ12 statistics. Only the tone curve sees
+             * the full mean, including the fractional signed L3 offset. */
             *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={354,3849,means[i]}};
             *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2048);
             struct cb1_hdr10_expert_plan ref;
@@ -1634,7 +1645,11 @@ static void player_led_l3_progression(void)
             assert(p.tone.lut_size==1024 && ref.tone.lut_size==1024);
             pl_tone_map_generate(lut,&p.tone);
             pl_tone_map_generate(native,&ref.tone);
-            assert(!memcmp(lut,native,sizeof(lut)) && p.shadow_offset==ref.shadow_offset);
+            assert((!memcmp(lut,native,sizeof(lut)))==(words[i]==2048));
+            for(unsigned j=0;j<1024;j++){
+                double x=fmax(3849./4095,mean)*j/1023;
+                assert(fabs(lut[j]-reference_cm4(x,3849./4095,p.tone.output_max,mean,354./4095))<5e-7);
+            }
             for(unsigned j=1;j<1024;j++)assert(lut[j]>=lut[j-1] && lut[j]<=p.tone.output_max);
             *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={12,3849,2290}};
         }
@@ -1662,6 +1677,15 @@ static void player_led_clip_sign(void)
             /* A saturated L3 mean cannot cancel a negative Clip word. */
             assert(p.scene.max_pq==3079+word-2048);
             assert(!!(p.creative.l8_coverage.applied&(1u<<7))==(word!=2048));
+            av_dovi_get_ext(m,0)->l1=(AVDOVIDmLevel1){12,3849,2290};
+            *av_dovi_get_ext(m,1)=l3_offsets(2219,2048,2951);
+            assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
+            assert(p.scene.max_pq==3849+word-2048);
+            assert(p.tone.input_max==(word<2048?4094.f/4095:1));
+            assert(p.tone.input_avg==p.tone.input_max);
+            assert(!!(p.creative.l8_coverage.applied&(1u<<7))==(word<2048));
+            av_dovi_get_ext(m,0)->l1=(AVDOVIDmLevel1){0,3079,2851};
+            *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2162);
         }
     }
     av_free(m);
@@ -1684,7 +1708,7 @@ static void player_led_l3_average_limits(void)
             *av_dovi_get_ext(m,1)=l3_offsets(2219,word,2048);
             assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
             assert(p.creative.analysis[0]==354 && p.creative.analysis[1]==4095);
-            assert(p.creative.analysis[2]==2290 && p.shadow_offset>0);
+            assert(p.creative.analysis[2]==2290 && !p.shadow_offset && p.tone.cb1_cm4_min_pq==354);
             assert(p.tone.function==&pl_tone_map_st2094_10);
         }
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,4094,2048}};
@@ -1698,7 +1722,7 @@ static void player_led_l3_average_limits(void)
             assert(p.creative.analysis[0]==354 && p.creative.analysis[1]==3849);
             assert(p.creative.analysis[2]==(i?3849:354));
             assert(p.creative.applied_levels&(1u<<3));
-            assert(p.shadow_offset>0 && p.tone.function==&pl_tone_map_st2094_10);
+            assert(!p.shadow_offset && p.tone.cb1_cm4_min_pq==354 && p.tone.function==&pl_tone_map_st2094_10);
         }
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3849,2290}};
         *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,0);
@@ -1716,7 +1740,9 @@ static void player_led_l3_average_limits(void)
         av_dovi_get_ext(m,0)->l1.avg_pq=1;
         assert(cb1_player_led_prepare(&p,&c,&policy,m,bytes,false));
         assert(p.tone.input_avg_present && p.tone.input_avg>0);
-        assert(pl_tone_map_sample(.5f,&p.tone)<black);
+        assert(fabs(black-reference_cm4(.5,3849./4095,p.tone.output_max,0,0))<5e-7);
+        assert(fabs(pl_tone_map_sample(.5f,&p.tone)-
+                    reference_cm4(.5,3849./4095,p.tone.output_max,1./4095,0))<5e-7);
 
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,2081,1229}};
         *av_dovi_get_ext(m,1)=l3_offsets(2048,2048,2112);
@@ -1861,7 +1887,7 @@ static void player_led_preserves_l3_when_minimum_is_below_black(void)
     l1->l1.min_pq = 100;
     assert(cb1_player_led_prepare(&video, &cm4, &lldv, m, bytes, false));
     assert(video.creative.analysis[0] == 0 && video.creative.analysis[2] == 2209);
-    assert(!video.shadow_offset && video.tone.input_avg == 2209.f/4095);
+    assert(!video.shadow_offset && video.tone.input_avg == (float)(2081./4095+64./2048));
 
     const AVDOVIDmData saved = *l3;
     *l3 = (AVDOVIDmData){.level = 2, .l2 = {.target_max_pq = 3079, .trim_slope = 2050,

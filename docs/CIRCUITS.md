@@ -10,8 +10,8 @@ Kodi displays the same legacy circuit name for Dolby Vision modes 4 and 6.
 | Dolby Vision | Dolby Vision Master Reference (YCbCr) | `CB1-DVDVMR.1.2` |
 | Dolby Vision | Dolby Vision Master Reference (IPT-PQc2) | `CB1-DVDVMRI.1.3` |
 | Dolby Vision | HDR10 Rendering | `CB1-DVHDR10B.1.1` |
-| Dolby Vision | HDR10 LLDV Reference | `CB1-DVHDR10X.1.7` |
-| Dolby Vision | Dolby Vision LLDV Reference | `CB1-DVLLDV.1.7` |
+| Dolby Vision | HDR10 LLDV Reference | `CB1-DVHDR10X.2.0` |
+| Dolby Vision | Dolby Vision LLDV Reference | `CB1-DVLLDV.2.0` |
 | Dolby Vision | HDR10+ Conversion | `CB1-DVHDR10P.1.1` |
 | Dolby Vision | SDR Conversion | `CB1-DVSDR.1.0` |
 | Dolby Vision | Dolby Vision Adaptive HDR Mapping (Legacy), mode 4 | `CB1-DVDVA.1.0` |
