@@ -142,6 +142,7 @@ bool dvbridge_render_player_led_source_curve(struct dvbridge_renderer *r,
 pl_tex dvbridge_fit_player_led(struct dvbridge_renderer *renderer, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry);
 /* Fit a decoded DV frame with the same metadata and profile used to render it. */
+/* For a converted source pass NULL, 0 for the RPU and retain its policy and profile. */
 pl_tex dvbridge_fit_player_led_frame(struct dvbridge_renderer *renderer, pl_tex source,
     pl_tex *fitted, struct dvbridge_geometry geometry,const void *metadata,size_t bytes,
     const struct dvbridge_policy *policy,const struct dvbridge_curve_config *config);
