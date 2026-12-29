@@ -55,11 +55,11 @@ display peak or an output brightness cap.
 | Metadata | Dolby Vision Reference | HDR10 conversion | Authored Dolby Vision Adaptive HDR Mapping |
 | --- | --- | --- | --- |
 | RPU reconstruction data | Reconstruct source pixels | Reconstruct before conversion | Same reconstruction as Reference |
-| L1 min/max/average | Transport | Maximum/average guide scene mapping; minimum validated and retained | Guide expansion; transform authored scene descriptors through the applied curve |
+| L1 min/max/average | Transport when present | Maximum/average guide scene mapping; minimum validated and retained | Guide expansion; transform authored scene descriptors through the applied curve |
 | L3 offsets | Transport | Valid maximum/average offsets guide scene mapping | Fold once; emit neutral offsets when the block is present |
 | L2 CM2.9 trims | Transport | HDR10 LLDV Reference applies compatible primary controls | Guide luminance retention and color protection |
 | L5 active area | Transport and mask borders | Preserve active-area geometry | Output geometry; full-raster signalling while overlays are visible |
-| L6 HDR mastering | Transport | Source reference and static HDR descriptors | Retained if present; not relabelled as measured output |
+| L6 HDR mastering | Retain in the source metadata only | Source reference and static HDR descriptors | Retained if present; not relabelled as measured output |
 | L8 CM4 trims | Transport | Applicable pointwise HDR controls; L2 compatibility otherwise | Guide luminance retention and color protection |
 | L9 mastering primaries | Transport | Resolve indices 0–8 and validated signed xy (255) on the same grid, including white | Retained; no output signal-gamut override |
 | L10 target descriptions | Transport | Resolve eligible HDR trim targets | Resolve source anchors; retained if present |
@@ -77,6 +77,10 @@ alone does not disable reconstruction or expansion.
 ## Dolby Vision Reference
 
 **Purpose.** Play Dolby Vision on a TV-led display with full applicable FEL reconstruction and less GPU work than Master Reference.
+
+Both Reference modes accept an authored L5 active area without L1 scene
+analysis. They preserve the source PQ bounds and leave L1 absent. A present
+L1 must still be unique and contain ordered 12-bit values.
 
 BL samples are reshaped using the RPU's piecewise polynomial or MMR mapping.
 For applicable Profile 7 FEL, the timestamp-matched EL contributes the decoded
