@@ -32,6 +32,68 @@ static void nonkey_dispositions(AVBufferRef *device)
     dvbridge_fel_destroy(f);
 }
 
+static void restart(struct dvbridge_fel *f, AVPacket *packet)
+{
+    AVFrame *frame = NULL;
+    reorder_depth = 2;
+    for (unsigned epoch = 1; epoch <= 2; ++epoch) {
+        dvbridge_fel_reset(f);
+        const unsigned before = submissions;
+        for (int i = 0; i < 6; ++i) {
+            struct dvbridge_fel_source src = {100+i, 100+i, {1,90000}, epoch, true};
+            assert(submit_source(f, packet, &src));
+        }
+        assert(submissions == before);
+        for (int i = 0; i < 2; ++i) {
+            assert(dvbridge_fel_take(f, 100+i, &frame) == 1 && frame->pts == 100+i);
+            assert(submissions == before + 3 + i && f->num_packets == 3 - i);
+            av_frame_free(&frame);
+        }
+        if (epoch == 1)
+            continue; // Reset with both queued packets and reordered pictures.
+        assert(dvbridge_fel_drain(f, NULL));
+        for (int i = 2; i < 6; ++i) {
+            assert(dvbridge_fel_take(f, 100+i, &frame) == 1 && frame->pts == 100+i);
+            av_frame_free(&frame);
+        }
+        assert(dvbridge_fel_exhausted(f) && !f->packet_bytes);
+    }
+    reorder_depth = 0;
+    dvbridge_fel_reset(f);
+
+    for (int i = 0; i < 3; ++i) {
+        struct dvbridge_fel_source src = {100+i, 100+i, {1,90000}, 3, true};
+        assert(submit_source(f, packet, &src));
+    }
+    const unsigned before = submissions;
+    assert(take_source(f, 100, &frame, true) == 3 && !frame);
+    assert(submissions == before && !f->el_started);
+    assert(dvbridge_fel_take(f, 101, &frame) == 1 && frame->pts == 101);
+    assert(submissions == before + 3 && !f->num_packets);
+    av_frame_free(&frame);
+    assert(dvbridge_fel_take(f, 102, &frame) == 1 && frame->pts == 102);
+    av_frame_free(&frame);
+    dvbridge_fel_reset(f);
+
+    for (unsigned i = 0; i < QUEUE_MAX + 2; ++i) {
+        struct dvbridge_fel_source src = {100+i, 100+i, {1,90000}, 4, true};
+        assert(submit_source(f, packet, &src));
+        if (i == 1) {
+            assert(dvbridge_fel_take(f, 100, &frame) == 1 && frame->pts == 100);
+            av_frame_free(&frame);
+        }
+    }
+    assert(f->num_frames == QUEUE_MAX && f->num_packets == 1);
+    for (unsigned i = 1; i < QUEUE_MAX + 2; ++i) {
+        assert(dvbridge_fel_take(f, 100+i, &frame) == 1 && frame->pts == 100+i);
+        if (i <= QUEUE_MAX)
+            assert(f->num_packets == 1);
+        av_frame_free(&frame);
+    }
+    assert(!f->num_packets && !f->packet_bytes && !f->num_frames);
+    dvbridge_fel_reset(f);
+}
+
 int main(void)
 {
     for (int offset=-1000;offset<=0;offset+=1000)
@@ -56,6 +118,8 @@ int main(void)
         assert(av_bsf_send_packet(fixture_split,packet)==0);
         assert(av_bsf_receive_packet(fixture_split,packet)==0);
         av_bsf_free(&fixture_split);
+        if (!offset && !primer)
+            restart(f, packet);
         const int64_t base[]={103,101,102},kodi[]={3000,1000,2000};
         for(int i=0;i<3;++i) {
             packet->pts=packet->dts=kodi[i];

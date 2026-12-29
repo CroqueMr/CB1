@@ -450,7 +450,7 @@ static bool open_queued_enhancement(struct dvbridge_fel *f)
     return true;
 }
 
-static bool pump(struct dvbridge_fel *f)
+static bool pump_until(struct dvbridge_fel *f, int64_t target)
 {
     if (f->failed || !open_queued_enhancement(f))
         return false;
@@ -465,6 +465,13 @@ static bool pump(struct dvbridge_fel *f)
     if (f->harvesting)
         return true;
     while (f->num_packets && f->num_frames < QUEUE_MAX) {
+        /* A fresh BL decoder may have queued several future AUs. Returning the
+         * exact EL now avoids blocking VA surface export on their submission. */
+        if (target != AV_NOPTS_VALUE && !f->draining && !f->recovering) {
+            for (unsigned i = 0; i < f->num_frames; ++i)
+                if (f->frames[i]->pts == target)
+                    return true;
+        }
         AVPacket *packet = f->packets[0].packet;
         unsigned match = 0;
         while (match < f->num_times && f->times[match].order != f->packets[0].order)
@@ -611,6 +618,11 @@ fail:
     return false;
 }
 
+static bool pump(struct dvbridge_fel *f)
+{
+    return pump_until(f, AV_NOPTS_VALUE);
+}
+
 bool dvbridge_fel_device(struct dvbridge_fel *f, AVBufferRef *device)
 {
     if (!f || f->failed || !device || ((AVHWDeviceContext *)device->data)->type != AV_HWDEVICE_TYPE_VAAPI)
@@ -683,7 +695,7 @@ bool dvbridge_fel_submit_layers(struct dvbridge_fel *f, const AVPacket *enhancem
         return true;
 
     const unsigned limit = f->mel_deferred ? MEL_PACKET_MAX : QUEUE_MAX;
-    if (f->mel_deferred && !f->el_started &&
+    if ((f->mel_deferred || f->el_started) &&
         (f->num_packets >= limit || (size_t)enhancement->size > PACKET_BYTES_MAX - f->packet_bytes) &&
         !pump(f))
         goto fail;
@@ -965,7 +977,8 @@ static int take_source(struct dvbridge_fel *f, int64_t pts, AVFrame **frame, boo
                 break;
             }
     }
-    if (presentable && !metadata_only && !f->failed) pump(f);
+    if (presentable && !metadata_only && !f->failed)
+        pump_until(f, no_residual || f->mel_deferred ? AV_NOPTS_VALUE : source);
     int result = 0;
     if (!presentable)
         result = 2;

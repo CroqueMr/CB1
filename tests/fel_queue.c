@@ -9,7 +9,7 @@
 
 /* Real FFmpeg splitter and ownership; deterministic decoder replaces VAAPI ioctls. */
 static int64_t ready[64];
-static unsigned count, submissions, decoder_opens;
+static unsigned count, submissions, decoder_opens, reorder_depth;
 static bool end, bad_pts, send_error, invalid_send_once, invalid_receive_once, open_error;
 static int native_pool, initialized_pool = -1;
 /* Owned synthetic HEVC: nonkey BL prefix and a present EL CRA before its IDR. */
@@ -100,7 +100,7 @@ int __wrap_avcodec_receive_frame(AVCodecContext *ctx, AVFrame *frame)
         invalid_receive_once = false;
         return AVERROR_INVALIDDATA;
     }
-    if (!count)
+    if (!count || (!end && count <= reorder_depth))
         return end ? AVERROR_EOF : AVERROR(EAGAIN);
     frame->format = AV_PIX_FMT_VAAPI;
     frame->width = 1920;
