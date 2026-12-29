@@ -182,18 +182,44 @@ static void check_dynamic_replay(pl_gpu gpu)
     struct cb1_hdr10_ai_scene initial={0},current={0};
     uint16_t first[PELS*4],replay[PELS*4];
     const struct pl_frame* surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,
-        &profile,&initial,11,true);
+        &profile,&initial,11,true,0);
     assert(surface && initial.peak==0 && initial.mastering_peak==4000);
     read_surface(gpu,surface,first);
     for(unsigned i=0;i<5;i++){
         pl_gpu_finish(gpu);
-        surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,11,true);
+        surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,11,true,0);
         assert(surface);
     }
     assert(current.peak>0 && current.average>0);
     read_surface(gpu,surface,replay);
     assert(memcmp(first,replay,sizeof(first)));
-    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&initial,11,false);
+    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&initial,11,false,0);
+    assert(surface);
+    read_surface(gpu,surface,replay);
+    assert(!memcmp(first,replay,sizeof(first)));
+
+    // Sparse measurements must still advance the curve between samples.
+    // Re-presenting an older picture uses its own transition, not the latest.
+    struct dvbridge_curve_config adaptive=profile;
+    adaptive.revision++;
+    adaptive.hdr_mapping.mode=PL_CB1_BASE_DYNAMIC_ADAPTIVE_HDR;
+    adaptive.hdr_mapping.dynamic.limit_highlights=false;
+    adaptive.hdr_mapping.expansion_start=0;
+    for(unsigned i=0;i<3;i++){
+        pl_gpu_finish(gpu);
+        surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,
+            &adaptive,&current,11,true,i/24.);
+        assert(surface);
+        if(i==1){
+            assert(current.adaptive.moving);
+            initial=current;
+            read_surface(gpu,surface,first);
+        }
+    }
+    read_surface(gpu,surface,replay);
+    assert(memcmp(first,replay,sizeof(first)));
+    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,
+        &adaptive,&initial,11,false,1./24);
     assert(surface);
     read_surface(gpu,surface,replay);
     assert(!memcmp(first,replay,sizeof(first)));
@@ -214,7 +240,7 @@ static void check_dynamic_replay(pl_gpu gpu)
     assert(source.planes[0].texture && source.planes[1].texture);
     for (unsigned i=0;i<5;i++) {
         surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,
-            &profile,&current,13,true);
+            &profile,&current,13,true,0);
         assert(surface);
         pl_gpu_finish(gpu);
     }
@@ -222,7 +248,7 @@ static void check_dynamic_replay(pl_gpu gpu)
     assert(fabsf(current.peak-pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,pq))<0.2f);
     assert(fabsf(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,current.average)-pq/2)<0.0001f);
     source.color.transfer=PL_COLOR_TRC_HLG;
-    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,12,true);
+    surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,12,true,0);
     assert(surface && current.mastering_peak==1000 && current.peak==0);
     pl_gpu_finish(gpu);
     cb1_hdr10_ai_curve_destroy(&scratch);
