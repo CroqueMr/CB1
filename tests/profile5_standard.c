@@ -119,6 +119,32 @@ int main(void)
     c->ycc_to_rgb_offset[0]=(AVRational){0,1};m->num_ext_blocks=2;
     *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=5,.l5={.left_offset=1,.right_offset=1}};
     check_standard_output(r,&source,m,bytes,7,geo,out);
+    /* P5 and P8 test signals carry full-raster L5 and static L6 without L1. */
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=5};
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=6,.l6={.max_luminance=1000,
+        .min_luminance=1,.max_cll=1000,.max_fall=400}};
+    for(int p8=0;p8<2;p8++){
+        if(p8){
+            h->vdr_rpu_profile=1;h->bl_video_full_range_flag=0;c->signal_color_space=0;
+            c->ycc_to_rgb_offset[0]=(AVRational){1,16};
+            for(int i=0;i<9;i++){
+                c->ycc_to_rgb_matrix[i]=(AVRational){dvbridge_output_ycc[i],8192};
+                c->rgb_to_lms_matrix[i]=(AVRational){dvbridge_output_lms[i],16384};
+            }
+        }
+        memcpy(saved,m,bytes);
+        assert(dvbridge_render_master_reference(r,&source,m,bytes,8+p8,NAN,geo,out,false,NULL)==CB1_MASTER_READY);
+        unsigned count;
+        const uint32_t *packets=dvbridge_packets(dvbridge_render_candidate(r),&count);
+        assert(count==1 && packets[5+61]==(p8?0:2) && packets[5+70]==1 && packets[5+75]==5);
+        assert(dvbridge_render_commit(r));
+        if(p8)check_standard_output(r,&source,m,bytes,9.04,geo,out);
+        else{
+            assert(dvbridge_render_packed(r,&source,m,bytes,8.04,NAN,geo,out,false));
+            assert(dvbridge_render_commit(r));
+        }
+        assert(!memcmp(saved,m,bytes));
+    }
     for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&source.planes[p].texture);
     pl_tex_destroy(g.gl->gpu,&out);dvbridge_renderer_destroy(r);av_free(saved);av_free(m);
     reference_gpu_destroy(&g);puts("PASS P5 Standard IPT admission and immutable metadata");

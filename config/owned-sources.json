@@ -30,7 +30,7 @@
   "src/dvbridge_core.h": "0106820fda87fb9b7f714a284dde544b236b0ba0e33bf4382f248d9233b63287",
   "src/dvbridge_creative.c": "7e0d264968cabdfe1b37fab0f7727f2fd4ce559114cc329ddb7cf8f984483db3",
   "src/dvbridge_creative.h": "62bebf5c6d4878497b39ed7178b68bc19d40fa7e709c295c3a547fe37f9c0ed0",
-  "src/dvbridge_metadata.h": "a3d8df4bf264b94551881e6a17ff5cae6b76a6c609bb8cdc6199091a8a5224d1",
+  "src/dvbridge_metadata.h": "c583e725b1f34ba22a4a27845f7a928d7bbefd1adf37b96e46040adf96424ac6",
   "src/dvbridge_pack_sources.h.in": "167f03c10669f5ce95eb96373bab80fafaca165a13a5f1478c620d01158a907a",
   "src/dvbridge_placebo.c": "2bf00941a30e2620a911c2873b25a6dd2ce672708e959d93efa9edf1908c2bd4",
   "src/dvbridge_placebo.h": "7a6d76fc157288b296128a6eea352c8eaa0754a2b08333cace4f7f7ded170d33",
