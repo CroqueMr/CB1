@@ -4,7 +4,7 @@
 
 const char *cb1_engine_version(void)
 {
-    return "CB1 2.5";
+    return "CB1 2.6";
 }
 
 const char *cb1_circuit_version(enum cb1_circuit circuit)

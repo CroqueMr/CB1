@@ -1,6 +1,6 @@
 # Engine and circuits
 
-**CB1 2.5** is the engine for [LibreELEC × CB1 R2.3.1](https://github.com/CroqueMr/libreelec-CB1/releases/tag/R2.3.1).
+**CB1 2.6** powers [LibreELEC × CB1 R3.0.0](https://github.com/CroqueMr/libreelec-CB1).
 Use the source format and the active circuit in Player Info to find its identifier.
 Kodi displays the same legacy circuit name for Dolby Vision modes 4 and 6.
 

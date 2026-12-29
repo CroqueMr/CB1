@@ -20,7 +20,7 @@ int main(void)
         "CB1-SDRDVR.1.1", "CB1-SDRLLDV.1.3", "CB1-HDR10LLDV.1.3", "CB1-HDR10PLLDV.1.3",
         "CB1-HLGLLDV.1.3",
     };
-    assert(strcmp(cb1_engine_version(), "CB1 2.5") == 0);
+    assert(strcmp(cb1_engine_version(), "CB1 2.6") == 0);
     assert(CB1_CIRCUIT_COUNT == (int)(sizeof(expected)/sizeof(*expected)));
     for (int i = 0; i < CB1_CIRCUIT_COUNT; ++i)
         if (expected[i]) assert(strcmp(cb1_circuit_version((enum cb1_circuit)i), expected[i]) == 0);

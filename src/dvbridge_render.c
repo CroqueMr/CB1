@@ -6780,8 +6780,12 @@ static struct pl_hook_res master_curve_map(void *priv,const struct pl_hook_param
     params.force_tone_mapping_lut=true;
     params.cb1_fp32_tone_lut=true;
     params.lut_size=4096;
+    // The output hook can run before the shader knows its size. Scope cells
+    // need the active picture bounds even when the frame has no borders.
+    const float *scope_area = render->studio_peak &&
+        render->studio_peak->params.size == PL_CB1_SCOPE_WORDS * sizeof(uint32_t) ? render->area : NULL;
     pl_shader_color_map_cb1_curve_peak(p->sh,&params,pl_color_map_args(
-        .src=render->pq,.dst=render->pq,.prelinearized=true,.state=render->state),render->curve,render->studio_peak,NULL);
+        .src=render->pq,.dst=render->pq,.prelinearized=true,.state=render->state),render->curve,render->studio_peak,scope_area);
     if(render->compact && !reference_curve_validity(p->sh))
         return (struct pl_hook_res){.failed=true};
     render->rendered=true;
