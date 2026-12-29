@@ -28,9 +28,9 @@
   "libplacebo": {
     "version": "7.387.0",
     "upstream_revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
-    "source_url": "https://github.com/CroqueMr/libplacebo/archive/809ed7be4618a3d64962ff930cf8c2916c7db1d8.tar.gz",
-    "archive": "libplacebo-809ed7be4618a3d64962ff930cf8c2916c7db1d8.tar.gz",
-    "archive_sha256": "4e609a42eeabbbe705af1d2c81da9a3d219e3395a61da9bb45143d9a83b894e2",
+    "source_url": "https://github.com/CroqueMr/libplacebo/archive/1b092c09be53c563178856002e2bdc1b5f259100.tar.gz",
+    "archive": "libplacebo-1b092c09be53c563178856002e2bdc1b5f259100.tar.gz",
+    "archive_sha256": "b0d56034fe2394bbc306e04d911329e106adea3f5cefabb1b74a2c1ca803182d",
     "modified": true,
     "numerical_realization": "Existing default-off cb1_stable_pq uses the original ST2084 operator/constants/domain. Its shared inverse helper uses a fixed general expm1 P5(z/16) seed and four deficit doublings, an explicitly bounded primitive approximation, not an exact identity or fitted curve. Original nonpositive-to-zero behavior is retained with positive-only log; negative super-white deficits and the final power remain. Forward emission and native/Basic are unchanged.",
     "interfaces": [
@@ -63,7 +63,7 @@
       "pl_render_image_rgb_headroom (explicit SDR RGB presentation, renderer parameter ABI unchanged)"
     ],
     "upstream_tag": "v7.387.0",
-    "fork_revision": "809ed7be4618a3d64962ff930cf8c2916c7db1d8",
+    "fork_revision": "1b092c09be53c563178856002e2bdc1b5f259100",
     "overlay_provenance": {
       "base_fork_revision": "5f00846ac146d6afd8dd024ca070230994913e89",
       "base_archive_sha256": "92f53ec7e5f5f83cd6e27d30cfc584ed3eb14452aa7a3ed56d69845b2949bb16",
@@ -137,7 +137,7 @@
     "libplacebo/src/renderer.c": "358d3d3755c30bc26cbede3b9586e123f5557e5c3f5da3597bbb1a7402007b81",
     "libplacebo/src/shaders/colorspace.c": "c8608ea8815e5fcd7bd4480d782b158006ef7226487c0efadc78b0b91cbf58bd",
     "libplacebo/src/include/libplacebo/tone_mapping.h": "c474698460e644b2102dc62a3a44c4f8315bb88d171c4cdc31f883f3f0c758d7",
-    "libplacebo/src/tone_mapping.c": "58b5372845f2e22a58d2c631760be38e8a2206f4153009d93d07592b7b17d0de",
+    "libplacebo/src/tone_mapping.c": "dad62105175928ee2b2514ff57f3156c3a8af5b37b88967114962ae7102e8845",
     "libplacebo/src/include/libplacebo/shaders/colorspace.h": "cb9490075e157cdb1d0242d3c5a9bebde1e0cbec92593b7919d1888f09d9b1cd",
     "libplacebo/src/shaders/sampling.c": "4b76e7ec895d3cd19f83ec02357f64fbd34222af4d462d652335463673b2d6bc",
     "ffmpeg/libavcodec/itut35.c": "37147695cfb37df916a4a58859c496ca225b3602fdd483a0ea277564b7a39f02",
@@ -145,7 +145,7 @@
     "ffmpeg/libavutil/frame.h": "0ce5f16261e98fd7b821e19674b74c0debe2e795e8405f9564650e36eaedea0b",
     "libplacebo/src/include/libplacebo/colorspace.h": "e9e2b5e59dbceab2f1ca89a90aa2a16cfc01b673937b8f02bbd89c17fadaf71f",
     "libplacebo/src/include/libplacebo/utils/libav_internal.h": "1ba46921b058e90c5d1ab0f01af61a66a489b8a2fe39b5bdd0b358ce3d683209",
-    "libplacebo/src/tests/tone_mapping.c": "cc1f07d6f70fc0f395efbfb2f5654fdd968a277ca195c4b6bb55911ae4a1e161",
+    "libplacebo/src/tests/tone_mapping.c": "8bd2e48f4e65bbecdf8cc0d2e9e454535cd43b34eb13e23dc39874f970f8457e",
     "libplacebo/src/tests/gpu_tests.c": "f85764ede7bf0c160fd5596d2874d21e250c9a1119c1306e80fc95ac36e12d93",
     "libplacebo/src/shaders/dovi_reference.c": "ca898d2bdfa41c4679094611216c8dab22b089c48c192ee64a410625dab3d527",
     "libplacebo/src/shaders/meson.build": "f4ba519f76d227adabbab791814fb62f96d45236c08889409738de7eca31304e",
@@ -164,7 +164,7 @@
     "libplacebo/src/opengl/stubs.c": "56055d40d30105c567df4807eae6167e09274ed9af95ff3e5a0cc6de42b8bfec",
     "libplacebo/src/tests/test_gles_compute_optin.py": "01ef73269fa60fabd18e5e16cda4ad3d794b9011111d7f4b1ce118a39802452c",
     "libplacebo/src/meson.build": "e13fedcc871e53232d9c9719cf5c73f827bc7d6ca24be83b2ba0ac9cabd21ee9",
-    "libplacebo/src/include/libplacebo/cb1_processing.h": "aa031aa42dc1514efdbd504585010d352b71e635003c7ee0849e5feab895127b",
+    "libplacebo/src/include/libplacebo/cb1_processing.h": "6daeb11559a11b84ed04324afa78263a69657678901c1597a29109b45e4b54c1",
     "libplacebo/src/tests/colorspace.c": "e0a00a607dd0ca184ce21a69cc228d9d746baf64f1eb2b3d7fff6dfdf3e0120f",
     "libplacebo/src/dispatch.h": "481105c4f2de782ec92d2060761473d6fe3cefc6bc46b059ab0b8cf802f879ae"
   }
