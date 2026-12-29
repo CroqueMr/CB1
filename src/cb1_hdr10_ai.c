@@ -245,6 +245,7 @@ struct cb1_hdr10_ai_curve {
     pl_tex hlg_pq;
     pl_buf histogram;
     struct pl_cb1_scene_peak scene;
+    struct pl_cb1_adaptive_curve adaptive;
     uint64_t stream,revision;
     unsigned cadence;
     bool pending, discard_pending, sampling_unavailable;
@@ -266,7 +267,8 @@ void cb1_hdr10_ai_curve_destroy(struct cb1_hdr10_ai_curve **scratch)
 }
 const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve **scratch,
     pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
-    const struct dvbridge_curve_config *curve,struct cb1_hdr10_ai_scene *scene,uint64_t stream,bool analyse)
+    const struct dvbridge_curve_config *curve,struct cb1_hdr10_ai_scene *scene,uint64_t stream,bool analyse,
+    double pts_seconds)
 {
     if(!curve || cb1_hdr10_ai_curve_identity(curve))return source;
     if(!scratch || !gpu || !source || (*scratch && (*scratch)->gpu!=gpu))return NULL;
@@ -289,6 +291,7 @@ const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve
             ctx->stream=stream;
             ctx->revision=curve->revision;
             ctx->scene=(struct pl_cb1_scene_peak){0};
+            ctx->adaptive=(struct pl_cb1_adaptive_curve){0};
             ctx->cadence=0;
             ctx->discard_pending=ctx->pending;
         }
@@ -305,7 +308,9 @@ const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve
             master=source->color.hdr.max_cll;
         if(!isfinite(master) || master<=0 || master>10000)
             master=curve->hdr_mapping.dynamic.fallback_peak;
-        *scene=(struct cb1_hdr10_ai_scene){ctx->scene.mapped_nits,ctx->scene.average_nits,master};
+        scene->peak=ctx->scene.mapped_nits;
+        scene->average=ctx->scene.average_nits;
+        scene->mastering_peak=master;
         if(!ctx->sampling_unavailable && !ctx->pending && ctx->cadence++%3==0 &&
            (curve->hdr_mapping.dynamic.strength || curve->hdr_mapping.dynamic.limit_highlights)){
             const uint32_t zero[PL_CB1_DYNAMIC_WORDS]={0};
@@ -327,13 +332,21 @@ const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve
     resolved.hdr_mapping.source_peak=scene->peak;
     resolved.hdr_mapping.dynamic.scene_average=scene->average;
     resolved.hdr_mapping.dynamic.fallback_peak=scene->mastering_peak;
+    const struct pl_cb1_adaptive_curve *adaptive=NULL;
+    if(resolved.hdr_mapping.mode==PL_CB1_BASE_DYNAMIC_ADAPTIVE_HDR){
+        if(analyse){
+            pl_cb1_adaptive_advance(&ctx->adaptive,resolved.hdr_mapping,pts_seconds);
+            scene->adaptive=ctx->adaptive;
+        }
+        if(scene->adaptive.moving)adaptive=&scene->adaptive;
+    }
     bool ok=cb1_ai_curve_render_measured(gpu,ctx->renderer,source,chroma,&resolved,
-        &ctx->frame,&ctx->hlg_pq,histogram);
+        &ctx->frame,&ctx->hlg_pq,histogram,adaptive);
     if(histogram && !ok && !pl_gpu_is_failed(gpu)){
         ctx->sampling_unavailable=true;
         pl_renderer_reset_errors(ctx->renderer,NULL);
         ok=cb1_ai_curve_render_measured(gpu,ctx->renderer,source,chroma,&resolved,
-            &ctx->frame,&ctx->hlg_pq,NULL);
+            &ctx->frame,&ctx->hlg_pq,NULL,adaptive);
     }
     ctx->pending|=histogram && !ctx->sampling_unavailable;
     return ok?&ctx->frame:NULL;
@@ -344,5 +357,5 @@ const struct pl_frame *cb1_hdr10_ai_curve_render(struct cb1_hdr10_ai_curve **scr
     pl_gpu gpu,const struct pl_frame *source,enum pl_chroma_location chroma,
     const struct dvbridge_curve_config *curve)
 {
-    return cb1_hdr10_ai_curve_render_frame(scratch,gpu,source,chroma,curve,NULL,0,false);
+    return cb1_hdr10_ai_curve_render_frame(scratch,gpu,source,chroma,curve,NULL,0,false,0);
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "reference_test.h"
 #include "hdr10_expert_fixture.h"
+#include "dvbridge_metadata.h"
 
 static void image_row(pl_gpu gpu, pl_tex target, float row[32])
 {
@@ -31,10 +32,89 @@ static void check_video_codes(const float *direct, const float *staged, unsigned
     }
 }
 
+// Render whole dither tiles. A column from a ramp alone has a different
+// subset of thresholds for each input code and can appear non-monotonic.
+static void check_pq_floor(pl_gpu gpu)
+{
+    enum { W=64, N=W*W };
+    struct dvbridge_renderer *r=dvbridge_renderer_create(gpu);
+    assert(r);
+    const struct dvbridge_geometry g={W,W,0,0,W,W,W,W};
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_SDR,
+        .sdr={.preset=DVBRIDGE_SDR_CUSTOM,.peak_nits=200,.black_nits=.1,
+              .gamma=2.2,.gamut=DVBRIDGE_GAMUT_BT709}};
+    struct dvbridge_identity id={1,1,1};
+    float input[N*4], direct[N*4], staged[N*4];
+    pl_tex out=reference_texture(gpu,W,W,NULL);
+    size_t bytes;
+    AVDOVIMetadata *meta=expert_fixture(&bytes,false);
+    meta->num_ext_blocks=1;
+    av_dovi_get_header(meta)->vdr_rpu_profile=1;
+    AVDOVIColorMetadata *c=av_dovi_get_color(meta);
+    c->signal_bit_depth=12;
+    c->signal_full_range_flag=1;
+    for(int i=0;i<9;i++){
+        c->ycc_to_rgb_matrix[i]=(AVRational){dvbridge_output_ycc[i],8192};
+        c->rgb_to_lms_matrix[i]=(AVRational){dvbridge_output_lms[i],16384};
+    }
+    for(int i=0;i<3;i++)c->ycc_to_rgb_offset[i]=(AVRational){1,i?2:16};
+    assert(dvbridge_dv_source_matches_output(meta));
+    for(int hdr=0;hdr<2;hdr++){
+        if(hdr){av_freep(&meta);bytes=0;}
+        unsigned last[3][2][3]={0};
+        for(int level=0;level<=8;level++){
+            for(int i=0;i<N;i++){
+                input[4*i]=(256.f+level)/4095;
+                input[4*i+1]=input[4*i+2]=2048.f/4095;
+                input[4*i+3]=1;
+            }
+            pl_tex tex=reference_texture(gpu,W,W,input);
+            struct pl_frame frame=reference_frame(tex,W,W);
+            if(hdr){
+                frame.color=pl_color_space_hdr10;
+                frame.color.hdr.min_luma=.005f;
+                frame.repr=(struct pl_color_repr){.levels=PL_COLOR_LEVELS_LIMITED,
+                    .sys=PL_COLOR_SYSTEM_BT_2020_NC};
+            }
+            frame.repr.alpha=PL_ALPHA_NONE;
+            frame.repr.bits=(struct pl_bit_encoding){.sample_depth=12,.color_depth=12};
+            for(unsigned bits=8;bits<=12;bits+=2)for(int limited=0;limited<=1;limited++){
+                const unsigned max=(1u<<bits)-1, black=limited ? 16u<<(bits-8) : 0;
+                ++id.picture;
+                assert(dvbridge_render_sdr_policy_direct_curve(r,&policy,&id,&frame,meta,bytes,
+                    0,0,g,out,false,limited,bits,NULL));
+                reference_read(gpu,out,0,0,W,W,direct);
+                assert(dvbridge_render_policy_commit(r,&id,out));
+                ++id.picture;
+                assert(dvbridge_render_sdr_policy_rgb(r,&policy,&id,&frame,meta,bytes,0,0,g));
+                assert(dvbridge_render_sdr_policy_resolve_curve(r,out,false,limited,bits,NULL));
+                reference_read(gpu,out,0,0,W,W,staged);
+                assert(dvbridge_render_policy_commit(r,&id,out));
+                for(unsigned channel=0;channel<3;channel++){
+                    unsigned sum=0;
+                    for(unsigned i=channel;i<N*4;i+=4){
+                        const long code=lroundf(direct[i]*max);
+                        assert(code>=black && code==lroundf(staged[i]*max));
+                        if(!level)assert(code==black);
+                        sum+=code-black;
+                    }
+                    unsigned *prev=&last[(bits-8)/2][limited][channel];
+                    if(level)assert(sum>*prev);
+                    *prev=sum;
+                }
+            }
+            pl_tex_destroy(gpu,&tex);
+        }
+    }
+    pl_tex_destroy(gpu,&out);
+    dvbridge_renderer_destroy(r);
+}
+
 int main(void)
 {
     struct reference_gpu gl = reference_gpu_create();
     pl_gpu gpu = gl.gl->gpu;
+    check_pq_floor(gpu);
     struct dvbridge_renderer *r = dvbridge_renderer_create(gpu);
     assert(r);
     float pixels[8*8*4];

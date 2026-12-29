@@ -55,7 +55,8 @@ static inline void cb1_ai_curve_release(pl_gpu gpu, struct pl_frame *surface)
 
 static inline bool cb1_ai_curve_render_measured(pl_gpu gpu, pl_renderer renderer,
     const struct pl_frame *input, enum pl_chroma_location chroma,
-    const struct dvbridge_curve_config *c, struct pl_frame *surface, pl_tex *hlg_pq, pl_buf histogram)
+    const struct dvbridge_curve_config *c, struct pl_frame *surface, pl_tex *hlg_pq, pl_buf histogram,
+    const struct pl_cb1_adaptive_curve *adaptive)
 {
   if (!gpu || !renderer || !surface || !input || input->num_planes<2 || surface==input || !c || !c->source_hdr || !c->output_hdr10 ||
       !dvbridge_curve_active(c) || !dvbridge_curve_controls_validate(c) ||
@@ -134,6 +135,7 @@ static inline bool cb1_ai_curve_render_measured(pl_gpu gpu, pl_renderer renderer
   curve.processing=&c->processing;
   curve.hdr_mapping=c->hdr_mapping;
   curve.dynamic_peak=histogram;
+  curve.adaptive=adaptive;
   if (pl_cb1_hdr_peak_expansion(curve.hdr_mapping)) {
     if (input->color.transfer == PL_COLOR_TRC_HLG)
       curve.hdr_mapping.source_peak=1000;
@@ -174,7 +176,7 @@ static inline bool cb1_ai_curve_render_source(pl_gpu gpu, pl_renderer renderer,
     const struct pl_frame *input, enum pl_chroma_location chroma,
     const struct dvbridge_curve_config *c, struct pl_frame *surface, pl_tex *hlg_pq)
 {
-  return cb1_ai_curve_render_measured(gpu,renderer,input,chroma,c,surface,hlg_pq,NULL);
+  return cb1_ai_curve_render_measured(gpu,renderer,input,chroma,c,surface,hlg_pq,NULL,NULL);
 }
 static inline bool cb1_ai_curve_render(pl_gpu gpu, pl_renderer renderer,
     const struct pl_frame *input, enum pl_chroma_location chroma,
