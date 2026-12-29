@@ -293,10 +293,10 @@ const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve
             ctx->discard_pending=ctx->pending;
         }
         if(ctx->pending && !pl_buf_poll(gpu,ctx->histogram,0)){
-            uint32_t bins[PL_CB1_DYNAMIC_BINS];
+            uint32_t bins[PL_CB1_DYNAMIC_WORDS];
             if(!ctx->discard_pending){
                 memcpy(bins,ctx->histogram->data,sizeof(bins));
-                pl_cb1_update_scene_peak_with_speed(&ctx->scene,bins,curve->hdr_mapping.dynamic.adaptation_speed);
+                pl_cb1_update_scene_stats(&ctx->scene,bins,curve->hdr_mapping.dynamic.adaptation_speed);
             }
             ctx->pending=ctx->discard_pending=false;
         }
@@ -308,7 +308,7 @@ const struct pl_frame *cb1_hdr10_ai_curve_render_frame(struct cb1_hdr10_ai_curve
         *scene=(struct cb1_hdr10_ai_scene){ctx->scene.mapped_nits,ctx->scene.average_nits,master};
         if(!ctx->sampling_unavailable && !ctx->pending && ctx->cadence++%3==0 &&
            (curve->hdr_mapping.dynamic.strength || curve->hdr_mapping.dynamic.limit_highlights)){
-            const uint32_t zero[PL_CB1_DYNAMIC_BINS]={0};
+            const uint32_t zero[PL_CB1_DYNAMIC_WORDS]={0};
             if(!ctx->histogram && gpu->limits.max_ssbo_size>=sizeof(zero) &&
                gpu->glsl.version>=(gpu->glsl.gles?310:430))
                 ctx->histogram=pl_buf_create(gpu,pl_buf_params(.size=sizeof(zero),.storable=true,
