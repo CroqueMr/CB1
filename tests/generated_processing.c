@@ -197,6 +197,30 @@ static void check_dynamic_replay(pl_gpu gpu)
     assert(surface);
     read_surface(gpu,surface,replay);
     assert(!memcmp(first,replay,sizeof(first)));
+
+    // A flat neutral P010 patch must not move to a log histogram bin centre.
+    for (unsigned i=0;i<PELS;i++)
+        luma[i]=(i<PELS/2 ? 64 : 509)<<6;
+    uint16_t neutral[PELS/2];
+    for (unsigned i=0;i<PELS/2;i++)
+        neutral[i]=512<<6;
+    const pl_fmt uv=source.planes[1].texture->params.format;
+    pl_tex_destroy(gpu,&source.planes[0].texture);
+    pl_tex_destroy(gpu,&source.planes[1].texture);
+    source.planes[0].texture=pl_tex_create(gpu,pl_tex_params(.w=WIDTH,.h=HEIGHT,
+        .format=format,.sampleable=true,.initial_data=luma));
+    source.planes[1].texture=pl_tex_create(gpu,pl_tex_params(.w=WIDTH/2,.h=HEIGHT/2,
+        .format=uv,.sampleable=true,.initial_data=neutral));
+    assert(source.planes[0].texture && source.planes[1].texture);
+    for (unsigned i=0;i<5;i++) {
+        surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,
+            &profile,&current,13,true);
+        assert(surface);
+        pl_gpu_finish(gpu);
+    }
+    const float pq=(509-64)/876.0f;
+    assert(fabsf(current.peak-pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,pq))<0.2f);
+    assert(fabsf(pl_hdr_rescale(PL_HDR_NITS,PL_HDR_PQ,current.average)-pq/2)<0.0001f);
     source.color.transfer=PL_COLOR_TRC_HLG;
     surface=cb1_hdr10_ai_curve_render_frame(&scratch,gpu,&source,PL_CHROMA_LEFT,&profile,&current,12,true);
     assert(surface && current.mastering_peak==1000 && current.peak==0);

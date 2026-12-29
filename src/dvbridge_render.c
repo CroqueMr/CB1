@@ -327,12 +327,12 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
         r->dynamic_cadence = 0;
     }
     r->dynamic_position = position;
-    if (!r->dynamic_peak && r->gpu->limits.max_ssbo_size >= PL_CB1_DYNAMIC_BINS * sizeof(uint32_t) &&
+    if (!r->dynamic_peak && r->gpu->limits.max_ssbo_size >= PL_CB1_DYNAMIC_WORDS * sizeof(uint32_t) &&
         r->gpu->glsl.version >= (r->gpu->glsl.gles ? 310 : 430)) {
         GLint blocks = 0;
         glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
         if (blocks > 0) {
-            const uint32_t zero[PL_CB1_DYNAMIC_BINS] = {0};
+            const uint32_t zero[PL_CB1_DYNAMIC_WORDS] = {0};
             r->dynamic_peak = pl_buf_create(r->gpu,pl_buf_params(.size=sizeof(zero),
                 .storable=true,.host_writable=true,.host_mapped=true,.initial_data=zero));
         }
@@ -344,16 +344,16 @@ static void resolve_dynamic_peak(struct dvbridge_renderer *r, struct pl_cb1_lumi
         return;
     }
     if (next && r->dynamic_pending && !pl_buf_poll(r->gpu,r->dynamic_peak,0)) {
-        uint32_t bins[PL_CB1_DYNAMIC_BINS];
+        uint32_t bins[PL_CB1_DYNAMIC_WORDS];
         memcpy(bins,r->dynamic_peak->data,sizeof(bins));
-        pl_cb1_update_scene_peak_with_speed(&r->dynamic_scene, bins, m->dynamic.adaptation_speed);
+        pl_cb1_update_scene_stats(&r->dynamic_scene, bins, m->dynamic.adaptation_speed);
         r->dynamic_pending = false;
     }
     m->source_peak = r->dynamic_applied_peak = r->dynamic_scene.mapped_nits;
     if (m->mode == PL_CB1_BASE_DYNAMIC_LIBPLACEBO || pl_cb1_dynamic_expansion_mapping(m->mode))
         m->dynamic.scene_average = r->dynamic_scene.average_nits;
     if (next && (r->dynamic_cadence++ % 3 == 0) && !r->dynamic_pending) {
-        const uint32_t zero[PL_CB1_DYNAMIC_BINS] = {0};
+        const uint32_t zero[PL_CB1_DYNAMIC_WORDS] = {0};
         pl_buf_write(r->gpu,r->dynamic_peak,0,zero,sizeof(zero));
         curve->dynamic_peak = r->dynamic_peak;
         r->dynamic_pending = true;
