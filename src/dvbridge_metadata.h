@@ -241,8 +241,8 @@ static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const A
         unsigned values[7],words=0;uint8_t bytes[32];
         switch(data->level){
         case 1:
-            if(l5_count)return false;
-            l1_count++;words=3;
+            if(l5_count || l1_count++)return false;
+            words=3;
             values[0]=data->l1.min_pq;values[1]=data->l1.max_pq;values[2]=data->l1.avg_pq;
             if(values[0]>values[2] || values[2]>values[1])return false;
             break;
@@ -255,7 +255,7 @@ static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const A
             for(unsigned t=0;t<target_count;t++)if(targets[t]==values[0])return false;
             targets[target_count++]=values[0];break;
         case 5:
-            if(l1_count!=1 || l5_count++)return false;
+            if(l5_count++)return false;
             words=4;memcpy(values,margins,4*sizeof(*margins));break;
         case 6:continue;
         case 3:case 4:case 8:case 9:case 10:case 11:case 254:{
@@ -277,7 +277,9 @@ static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const A
         }
         if(!cb1_wire_append(state,data->level,bytes,words*2))return false;
     }
-    if(l1_count!=1)return false;
+    /* Some RPUs carry active area and mastering data without scene analysis.
+     * Transport the authored L5 without inventing L1 from static bounds. */
+    if(!l1_count && !l5_count)return false;
     /* An RPU without L5 states no active area, and none is invented for it: a
      * full-raster L5 it never carried makes a display apply positive L2 lift to
      * the whole frame, letterbox bars included. Borders added by the player's
