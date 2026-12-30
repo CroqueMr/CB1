@@ -295,6 +295,7 @@ endforeach()
 
 add_executable(enhanced_dv_records enhanced_dv_records.c)
 add_test(NAME fel_adaptive_transfer COMMAND p5_adaptive_images --fel)
+add_test(NAME p5_adaptive_overrange COMMAND p5_adaptive_images --overrange)
 add_test(NAME fel_adaptive_black_l1 COMMAND p5_adaptive_images --fel-black)
 add_test(NAME placed_adaptive_transfer COMMAND p5_adaptive_images --placed)
 add_test(NAME placed_adaptive_unknown_mastering COMMAND p5_adaptive_images --placed-unknown-mastering)

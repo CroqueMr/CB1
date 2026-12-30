@@ -14,11 +14,12 @@ static enum dvbridge_dv_policy_status finish(struct dvbridge_renderer*r)
 }
 int main(int argc,char **argv)
 {
+    const bool overrange=argc==2 && !strcmp(argv[1],"--overrange");
     const bool black=argc==2 && !strcmp(argv[1],"--fel-black");
     const bool fel=black || (argc==2 && !strcmp(argv[1],"--fel"));
     const bool missing_mastering=argc==2 && !strcmp(argv[1],"--placed-unknown-mastering");
     const bool placed=missing_mastering || (argc==2 && !strcmp(argv[1],"--placed"));
-    assert(argc==1 || fel || placed);
+    assert(argc==1 || fel || placed || overrange);
     const unsigned height=placed?1920:2160;
     const struct dvbridge_geometry geometry={3840,height,0,placed?80:0,3840,height};
     struct reference_gpu g=reference_gpu_create();size_t bytes;
@@ -75,7 +76,7 @@ int main(int argc,char **argv)
         pl_fmt f=pl_find_fmt(g.gl->gpu,PL_FMT_UNORM,components,16,16,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
         source.planes[p]=(struct pl_plane){.components=components,.component_mapping={p,2},.shift_x=p?-.5f:0,
             .texture=pl_tex_create(g.gl->gpu,pl_tex_params(.w=w,.h=hh,.format=f,.sampleable=true,.renderable=true,
-                .host_writable=true,.blit_dst=black,.initial_data=data))};
+                .host_writable=true,.blit_dst=black || overrange,.initial_data=data))};
         free(data);assert(source.planes[p].texture);
     }
     struct pl_frame enhancement=source;
@@ -91,6 +92,76 @@ int main(int argc,char **argv)
     pl_fmt f=pl_find_named_fmt(g.gl->gpu,"rgba8");
     pl_tex target=pl_tex_create(g.gl->gpu,pl_tex_params(.w=3840,.h=2160,.format=f,.renderable=true));assert(target);
     GLuint fbo;pl_opengl_unwrap(g.gl->gpu,target,NULL,NULL,&fbo);
+    if(overrange){
+        /* P5 IPT highlights can reconstruct a finite RGB component above
+         * 10000 nits. All authored Adaptive paths must retain the source. */
+        const struct dvbridge_curve_config curve={.revision=1,.profile_id=1,.profile_revision=1,
+            .source_hdr=true,.output_hdr10=true,.target_nits=10000,.sdr_white_nits=203,
+            .adjust_dv_metadata=true,.adaptive_display={2000,DVBRIDGE_PANEL_UNSET,DVBRIDGE_GAMUT_BT2020},
+            .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_ADAPTIVE_HDR,.target_peak=2000,
+                .dynamic={.strength=1,.fallback_peak=4000,.adaptation_speed=1}}};
+        av_dovi_get_color(m)->source_max_pq=3696;
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.min_pq=2,.max_pq=4093,.avg_pq=916}};
+        const pl_fmt compact=pl_find_fmt(g.gl->gpu,PL_FMT_UNORM,4,16,16,
+            PL_FMT_CAP_RENDERABLE|PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_BLENDABLE);
+        for(int profile=0;profile<=3;profile++){
+            struct dvbridge_retirement_owner*owner=dvbridge_retirement_owner_create(g.gl->gpu);assert(owner);
+            struct dvbridge_renderer*r=dvbridge_renderer_create_with_owner(owner);assert(r);
+            struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_MASTER_REFERENCE};
+            if(profile==2)policy.mode=DVBRIDGE_MODE_REFERENCE_COMPACT;
+            if(profile==3)policy.mode=DVBRIDGE_MODE_STANDARD;
+            if(!profile)policy=(struct dvbridge_policy){.revision=1,.mode=DVBRIDGE_MODE_ENHANCED_DV,
+                .adaptive=DVBRIDGE_ADAPTIVE_B_FP16,.tv=curve.adaptive_display};
+            struct cb1_dv_enhanced_plan plan={0};
+            for(unsigned i=0;i<3;i++){
+                /* Re-enter after a seek on a dark identity frame. */
+                av_dovi_get_ext(m,0)->l1.max_pq=i==2?1000:4093;
+                const float unit=64.f/65535;
+                pl_tex_clear(g.gl->gpu,source.planes[0].texture,(float[4]){(i==1?512:1002)*unit,0,0,1});
+                pl_tex_clear(g.gl->gpu,source.planes[1].texture,(float[4]){(i==1?512:450)*unit,(i==1?512:473)*unit,0,1});
+                struct dvbridge_identity id={77,1+i,1};
+                const double pts=i==2?3.:i*1001./24000;
+                enum dvbridge_dv_policy_status status=profile?
+                    dvbridge_render_dv_reference_curve_prepare(r,&policy,&id,&source,m,bytes,pts,pts,geometry,&curve):
+                    i==2?dvbridge_render_dv_policy_prepare(r,&policy,&id,&source,m,bytes,pts,pts,geometry):
+                    dvbridge_render_dv_policy_prepare_packed(r,&policy,&id,&source,m,bytes,pts,pts,geometry,target,false,NULL);
+                if(status==DVBRIDGE_DV_PENDING)status=finish(r);
+                assert(status==DVBRIDGE_DV_READY);
+                if(profile>=2 && compact_reference_format(compact))
+                    assert(compact_reference_format(r->rgb->params.format));
+                const struct dvbridge_dv_policy_output*out=dvbridge_render_dv_policy_output(r);
+                assert(out && out->value.expansion_reason==(i==2?CB1_DVE_DARK_SCENE:i?CB1_DVE_ACTIVE:CB1_DVE_SOURCE_BOUND));
+                if(i!=1){
+                    assert(out->value.output_generation==DVBRIDGE_SOURCE_METADATA);
+                    const AVDOVIDmData *l1=av_dovi_find_level(out->output_metadata,1);
+                    assert(l1 && l1->l1.max_pq==(i?1000:4093) && l1->l1.avg_pq==916);
+                }
+                assert(dvbridge_render_dv_policy_resolve(r,target,fbo,false));
+                assert(dvbridge_render_dv_policy_commit(r,&id,target,out->resolve_serial));
+                dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
+                assert(r->enhanced_has_committed==(i!=0));
+                if(i==1)plan=r->enhanced_committed;
+            }
+            if(profile==1){
+                /* A finite excursion must never mask invalid data elsewhere. */
+                r->dv.reference_adaptive=true;
+                r->enhanced_authored=r->enhanced_authored_curve=true;
+                assert(dve_allocate(r,2,1,false,true,-1));
+                const float invalid[]={NAN,INFINITY,-.01f,.5f};
+                for(unsigned j=0;j<4;j++){
+                    float pixels[]={1.01f,.5f,.5f,1,.5f,.5f,.5f,1};
+                    pixels[j==3?7:4]=invalid[j];
+                    pl_tex tex=reference_texture(r->gpu,2,1,pixels);assert(tex);
+                    assert(dve_run(r,&plan,tex,(unsigned[4]){0}));glFinish();
+                    assert(r->dv.mapped[3]==2 && !r->dv.mapped[10] && r->dv.mapped[11]);
+                    pl_tex_destroy(r->gpu,&tex);
+                }
+                dv_release(r);
+            }
+            dvbridge_renderer_destroy(r);assert(dvbridge_retirement_owner_destroy(&owner));
+        }
+        goto cleanup;
+    }
     if(black){
         /* A full-raster black BL with a paired, neutral FEL and authored L1=0. */
         *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1};

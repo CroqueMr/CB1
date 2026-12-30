@@ -5738,7 +5738,7 @@ static const char dv_analysis_shader[] =
     "layout(std430,binding=0)readonly buffer Input{uvec4 input_part[];};\n"
     "layout(std430,binding=1)writeonly buffer Output{uvec4 output_part[];};\n"
     "layout(std430,binding=2)coherent buffer Scalar{uint scalar[12];};\n"
-    "uniform uvec4 area;uniform uint count;uniform uint pass;uniform uint final_pass;uniform bool validate_alpha;\n"
+    "uniform uvec4 area;uniform uint count;uniform uint pass;uniform uint final_pass;uniform bool validate_alpha,reference_adaptive;\n"
     "uniform uvec2 stream_id,picture_id,revision_id;uniform float limit_pq;\n"
     "shared vec3 values[128];shared uint counts[128];\n"
     "float decode_pq(float q){if(q<=0.0)return 0.0;float z=log(q)/78.84375,y=z/16.0;"
@@ -5755,7 +5755,9 @@ static const char dv_analysis_shader[] =
     "uvec2 origin=area.xy+2u*uvec2(index%width,index/width);vec3 qv[4];uint pixels=0u,bad=0u;"
     "for(uint y=0u;y<2u;y++)for(uint x=0u;x<2u;x++){uvec2 p=origin+uvec2(x,y);"
     "if(p.x>=area.z||p.y>=area.w)continue;vec4 pixel=texelFetch(video,ivec2(p),0);vec3 q=pixel.rgb;"
-    "if((validate_alpha&&pixel.a!=1.0)||any(isnan(q))||any(isinf(q))||any(lessThan(q,vec3(0.0)))||any(greaterThan(q,vec3(1.0)))){bad=0x80000000u;q=vec3(0.0);}"
+    "if((validate_alpha&&pixel.a!=1.0)||any(isnan(q))||any(isinf(q))||any(lessThan(q,vec3(0.0)))){bad=0x80000000u;q=vec3(0.0);}"
+    /* Authored identity retains the source and never consumes these stats. */
+    "else if(any(greaterThan(q,vec3(1.0)))){if(!reference_adaptive)bad=0x80000000u;q=vec3(0.0);}"
     "if(any(greaterThan(q,vec3(limit_pq))))bad|=0x40000000u;qv[pixels++]=q;}"
     /* A channel that dominates at every pixel also dominates the summed
      * linear light. A one-code PQ12 gap avoids near-tie rounding; equal
@@ -6090,7 +6092,9 @@ static bool dv_analyze(struct dvbridge_renderer *r,pl_tex texture)
     glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(r->gpu,texture,NULL,NULL,NULL));
     glBindSampler(0,s->sampler);
     glUniform4ui(glGetUniformLocation(s->program,"area"),m[0],m[2],3840-m[1],2160-m[3]);
-    glUniform1i(glGetUniformLocation(s->program,"validate_alpha"),s->reference_curve && compact_reference_format(texture->params.format));
+    glUniform1i(glGetUniformLocation(s->program,"validate_alpha"),s->reference_adaptive ||
+        (s->reference_curve && compact_reference_format(texture->params.format)));
+    glUniform1i(glGetUniformLocation(s->program,"reference_adaptive"),s->reference_adaptive);
     const float limit=s->reference_ceiling?s->reference_ceiling/4095.0f:1.0f;
     glUniform1f(glGetUniformLocation(s->program,"limit_pq"),limit);
     const struct dvbridge_identity *id=&s->output.value.identity;
@@ -6369,6 +6373,8 @@ static bool dve_run(struct dvbridge_renderer *r,const struct cb1_dv_enhanced_pla
         glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_SIZE,i,&sizes[i]);
     }
     GLuint shader=r->enhanced_program;glUseProgram(shader);
+    if(s->reference_adaptive)
+        glUniform1i(glGetUniformLocation(shader,"compact_input"),compact_reference_format(texture->params.format));
     glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(r->gpu,texture,NULL,NULL,NULL));glBindSampler(0,s->sampler);
     if(s->ai_source && r->ai_enhanced_prepack){
         glSamplerParameteri(s->sampler,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
@@ -6736,22 +6742,26 @@ static bool reference_curve_planes(const struct pl_frame *frame)
 }
 
 /* Detect invalid results before the UNORM render target can clamp them. */
-static bool reference_curve_validity(pl_shader sh)
+static bool reference_curve_validity(pl_shader sh,bool authored)
 {
     return pl_shader_custom(sh,&(struct pl_custom_shader){.input=PL_SHADER_SIG_COLOR,
         .output=PL_SHADER_SIG_COLOR,
-        .body="if(any(isnan(color.rgb))||any(isinf(color.rgb))||any(lessThan(color.rgb,vec3(0.0)))||any(greaterThan(color.rgb,vec3(1.0))))color=vec4(0.0);else color.a=1.0;\n",
+        /* UNORM preserves invalidity in alpha. Authored Adaptive handles
+         * finite saturation as a source bound in the picture reduction. */
+        .body=authored?
+            "if(any(isnan(color.rgb))||any(isinf(color.rgb))||any(lessThan(color.rgb,vec3(0.0))))color=vec4(0.0);else color.a=1.0;\n":
+            "if(any(isnan(color.rgb))||any(isinf(color.rgb))||any(lessThan(color.rgb,vec3(0.0)))||any(greaterThan(color.rgb,vec3(1.0))))color=vec4(0.0);else color.a=1.0;\n",
         .description="Validate normalized PQ before storage"});
 }
 
 static struct pl_hook_res reference_curve_guard(void *priv,const struct pl_hook_params *p)
 {
-    (void)priv;
-    return (struct pl_hook_res){.failed=!reference_curve_validity(p->sh),.output=PL_HOOK_SIG_NONE};
+    const struct dvbridge_dv_slot *s=priv;
+    return (struct pl_hook_res){.failed=!reference_curve_validity(p->sh,s->reference_adaptive),.output=PL_HOOK_SIG_NONE};
 }
 
 struct master_curve_render {
-    bool compact;
+    bool compact,authored;
     struct pl_dovi_metadata dovi;
     unsigned depth;
     pl_shader_obj *state;
@@ -6786,7 +6796,7 @@ static struct pl_hook_res master_curve_map(void *priv,const struct pl_hook_param
         render->studio_peak->params.size == PL_CB1_SCOPE_WORDS * sizeof(uint32_t) ? render->area : NULL;
     pl_shader_color_map_cb1_curve_peak(p->sh,&params,pl_color_map_args(
         .src=render->pq,.dst=render->pq,.prelinearized=true,.state=render->state),render->curve,render->studio_peak,scope_area);
-    if(render->compact && !reference_curve_validity(p->sh))
+    if(render->compact && !reference_curve_validity(p->sh,render->authored))
         return (struct pl_hook_res){.failed=true};
     render->rendered=true;
     return (struct pl_hook_res){.output=PL_HOOK_SIG_NONE};
@@ -6808,7 +6818,8 @@ static bool render_master_curve(struct dvbridge_renderer *r,const struct pl_fram
     const int left=(int)margins[0]-g.x,top=(int)margins[2]-g.y;
     const int right=r->rgb->params.w-(int)margins[1]-g.x,bottom=r->rgb->params.h-(int)margins[3]-g.y;
     if(left<0||top<0||right>target->params.w||bottom>target->params.h||left>=right||top>=bottom)return false;
-    struct master_curve_render render={.compact=compact_reference_format(target->params.format),.dovi=mapped->dovi,.depth=av_dovi_get_header(metadata)->vdr_bit_depth,
+    struct master_curve_render render={.compact=compact_reference_format(target->params.format),
+        .authored=r->dv.reference_adaptive,.dovi=mapped->dovi,.depth=av_dovi_get_header(metadata)->vdr_bit_depth,
         .state=&r->creative_state,.curve=curve,.studio_peak=r->studio_peak,.pq=*pq,.area={left,top,right,bottom}};
     const struct pl_hook hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
         .priv=&render,.hook=master_curve_map,.signature=0x434231444d435631ULL};
@@ -7179,7 +7190,7 @@ static enum dvbridge_dv_policy_status reference_curve_prepare(
     r->reconstructed_color = pq;
     params.border = PL_CLEAR_SKIP;
     const struct pl_hook guard={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
-        .hook=reference_curve_guard,.signature=0x434231505156414cULL};
+        .priv=&r->dv,.hook=reference_curve_guard,.signature=0x434231505156414cULL};
     const struct pl_hook *guards[]={&guard};
     if(!master && compact){params.hooks=guards;params.num_hooks=1;}
     /* Master writes the whole raster, including black outside L5. Only
