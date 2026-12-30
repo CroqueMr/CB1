@@ -144,6 +144,46 @@ bool dvbridge_frame_area(unsigned margins[4], const void *metadata, size_t bytes
     return true;
 }
 
+/* Some TV-led receivers lose the picture when L5 accompanies L8 trims of
+ * different widths. Extend only absent fields in the validated wire blocks.
+ * Keep the original payload intact if all targets cannot fit together. */
+static void align_l8_targets(struct dvbridge_dv *state)
+{
+    if (!state->has_l5) return;
+    /* Mid contrast, clip trim (12-bit words), then six saturation and six hue offsets. */
+    static const uint8_t neutral[] = {
+        0x08, 0x00, 0x08, 0x00, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128
+    };
+    unsigned first = 0, width = 0, total = 0, count = 0;
+    for (unsigned i = 71; i < state->size; ) {
+        unsigned len = AV_RB32(state->payload + i);
+        if (state->payload[i + 4] == 8) {
+            if (len < 13 || len > 13 + sizeof(neutral)) return;
+            if (!count) first = i;
+            if (width < len) width = len;
+            total += len;
+            count++;
+        }
+        i += 5 + len;
+    }
+    const unsigned growth = count * width - total;
+    if (!growth || growth > sizeof(state->payload) - state->size) return;
+
+    /* L8 blocks are consecutive after sorting. Shift the suffix once, then
+     * consume the gap as each shorter block is extended. */
+    uint8_t *dst = state->payload + first, *src = dst + growth;
+    memmove(src, dst, state->size - first);
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned len = AV_RB32(src);
+        memmove(dst, src, 5 + len);
+        AV_WB32(dst, width);
+        memcpy(dst + 5 + len, neutral + (len - 13), width - len);
+        dst += 5 + width;
+        src += 5 + len;
+    }
+    state->size += growth;
+}
+
 static struct dvbridge_candidate *prepare_output(
     const struct dvbridge_context *context, const void *metadata, size_t bytes,
     double pts, struct dvbridge_geometry geometry, bool fel_reconstructed, bool force_refresh,
@@ -175,8 +215,13 @@ static struct dvbridge_candidate *prepare_output(
     candidate->state.source_w=geometry.source_width;candidate->state.source_h=geometry.source_height;
     candidate->state.dest_x=geometry.x;candidate->state.dest_y=geometry.y;
     candidate->state.dest_w=geometry.width;candidate->state.dest_h=geometry.height;
-    if (!dvbridge_dv_metadata_output(&candidate->state, metadata, pts,
+    if (!cb1_wire_payload(&candidate->state, metadata, pts,
             clear_l5 ? full_raster : margins, force_refresh || edge)) {
+        free(candidate);
+        return NULL;
+    }
+    align_l8_targets(&candidate->state);
+    if (!cb1_wire_packetize(&candidate->state, pts)) {
         free(candidate);
         return NULL;
     }

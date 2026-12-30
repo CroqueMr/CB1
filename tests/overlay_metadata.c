@@ -42,12 +42,13 @@ static unsigned payload(const struct dvbridge_candidate *candidate, uint8_t out[
 {
     unsigned count, size = 0, off = 0;
     const uint32_t *packets = dvbridge_packets(candidate, &count);
-    assert(packets && count >= 1 && count <= 4);
+    assert(packets && count >= 1 && count <= 5);
     for (unsigned i = 0; i < count; ++i) {
         uint8_t p[128];
         for (unsigned j = 0; j < 128; ++j) p[j] = (uint8_t)packets[i * 128 + j];
         assert(dvbridge_dv_crc(p, sizeof(p)) == 0);
         if (!i) size = (unsigned)p[3] << 8 | p[4];
+        assert(size <= 512);
         unsigned start = i ? 3 : 5, room = i ? 121 : 119, take = size - off;
         if (take > room) take = room;
         memcpy(out + off, p + start, take);
@@ -247,8 +248,116 @@ static void malformed(void)
     dvbridge_destroy(plain);
 }
 
+static AVDOVIDmData *add_cm4(AVDOVIMetadata *m, unsigned level, unsigned length)
+{
+    assert(m->num_ext_blocks < AV_DOVI_MAX_EXT_BLOCKS);
+    AVDOVIDmData *e = av_dovi_get_ext(m, m->num_ext_blocks);
+    m->num_ext_blocks++;
+    memset(e, 0, sizeof(*e));
+    e->level = level;
+    e->dvbridge_raw_magic = 0x41424456;
+    e->dvbridge_original_length = length;
+    return e;
+}
+
+/* Compare every transmitted field with the original, including any explicit zero. */
+static void check_l8(AVDOVIMetadata *m, size_t bytes, struct dvbridge_geometry geometry,
+                     bool overlay, unsigned width, unsigned expected_size)
+{
+    static const uint8_t neutral[] = {
+        8, 0, 8, 0, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128
+    };
+    void *saved = av_memdup(m, bytes);
+    struct dvbridge_context *ctx = dvbridge_create();
+    assert(ctx && saved);
+    dvbridge_set_overlay_visible(ctx, overlay);
+    struct dvbridge_candidate *a = dvbridge_prepare(ctx, m, bytes, 0., geometry, false);
+    assert(a && !memcmp(saved, m, bytes));
+    uint8_t p[512];
+    unsigned size = payload(a, p), found = 0;
+    assert(size == expected_size);
+    for (unsigned i = 71; i < size; ) {
+        assert(i + 5 <= size);
+        unsigned len = AV_RB32(p + i);
+        assert(len <= size - i - 5);
+        if (p[i + 4] == 8) {
+            assert(found < 2);
+            const AVDOVIDmData *e = av_dovi_get_ext(m, m->num_ext_blocks - 2 + found);
+            found++;
+            uint8_t original[32];
+            int n = dvbridge_cm4_wire(8, e->dvbridge_original_bytes, e->dvbridge_original_length, original);
+            assert(n >= 13 && len == (width ? width : (unsigned)n) && len >= (unsigned)n);
+            assert(!memcmp(p + i + 5, original, n));
+            assert(!memcmp(p + i + 5 + n, neutral + (n - 13), len - n));
+        }
+        i += len + 5;
+    }
+    assert(found == 2);
+    dvbridge_candidate_destroy(a);
+    dvbridge_destroy(ctx);
+    av_free(saved);
+}
+
+static void mixed_l8(void)
+{
+    static const unsigned raw[] = {10, 12, 13, 19, 25}, wire[] = {13, 15, 17, 23, 29};
+    size_t bytes;
+    AVDOVIMetadata *m = fixture(&bytes, 276, 276);
+    AVDOVIDmData *a = add_cm4(m, 8, 19), *b = add_cm4(m, 8, 10);
+    a->dvbridge_original_bytes[0] = 1;
+    b->dvbridge_original_bytes[0] = 2;
+    a->dvbridge_original_bytes[3] = 0x71;
+    b->dvbridge_original_bytes[7] = 0x5a;
+    /* L1 + L2 + L5 and two trims, with either target first. */
+    for (unsigned i = 0; i < 5; ++i) {
+        for (unsigned j = 0; j < 5; ++j) {
+            a->dvbridge_original_length = raw[i];
+            b->dvbridge_original_length = raw[j];
+            unsigned width = wire[i > j ? i : j];
+            check_l8(m, bytes, full, false, width, 124 + 2 * width);
+        }
+    }
+    a->dvbridge_original_length = 19;
+    b->dvbridge_original_length = 10;
+    a->dvbridge_original_bytes[18] = 39;
+    check_l8(m, bytes, full, true, 23, 170);
+    /* Remove authored L5. Only player-added borders trigger alignment now. */
+    *av_dovi_get_ext(m, 2) = *a;
+    *a = *b;
+    m->num_ext_blocks--;
+    check_l8(m, bytes, full, false, 0, 147);
+    const struct dvbridge_geometry bars = {3840, 1600, 0, 280, 3840, 1600};
+    check_l8(m, bytes, bars, false, 23, 170);
+    struct dvbridge_context *ctx = dvbridge_create();
+    a->dvbridge_original_length = 11;
+    assert(ctx && !dvbridge_prepare(ctx, m, bytes, 0., bars, false));
+    dvbridge_destroy(ctx);
+    av_free(m);
+
+    /* A late L5 must fit too. At 503 bytes the ten-byte growth is all or nothing. */
+    for (unsigned over = 0; over <= 1; ++over) {
+        m = fixture(&bytes, 0, 0);
+        m->num_ext_blocks = 1;
+        for (unsigned n = 0; n < 19 - over; ++n) {
+            AVDOVIDmData *e = av_dovi_get_ext(m, m->num_ext_blocks);
+            m->num_ext_blocks++;
+            e->level = 2;
+            e->l2.target_max_pq = 1500 + n;
+        }
+        if (over) {
+            add_cm4(m, 3, 5);
+            add_cm4(m, 4, 3);
+        }
+        add_cm4(m, 8, 19)->dvbridge_original_bytes[0] = 1;
+        add_cm4(m, 8, 10)->dvbridge_original_bytes[0] = 2;
+        check_l8(m, bytes, bars, false, over ? 0 : 23, over ? 503 : 512);
+        av_free(m);
+    }
+}
+
 int main(void)
 {
+    mixed_l8();
     transitions();
     missing_and_zero();
     disabled();
