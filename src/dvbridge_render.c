@@ -5422,7 +5422,7 @@ float dvbridge_sample_luminance_curve(const struct dvbridge_curve_config *c,
 
 static bool render_luminance_circuit(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy, const struct dvbridge_curve_config *c,
-    const struct dvbridge_identity *id, const struct pl_frame *source,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
     struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits)
 {
     if (!r || r->dv.active)
@@ -5504,7 +5504,7 @@ static bool render_luminance_circuit(struct dvbridge_renderer *r,
     }
     struct pl_cb1_luminance_curve curve = luminance_curve(c, c->source_hdr ? 1 : white / 100);
     resolve_hdr_base(&curve,&image,NULL,0);
-    resolve_dynamic_peak(r,&curve,&image,NULL,0,id->stream,id->picture);
+    resolve_dynamic_peak(r,&curve,&image,NULL,0,id->stream,pts);
     if (pl_cb1_processing_value(&c->processing,PL_CB1_TWEAK_MAPPING)) {
         curve.mastering_peak=source->color.hdr.max_luma;
         curve.reference_white_nits=c->sdr_white_nits;
@@ -5555,7 +5555,7 @@ bool dvbridge_render_curve(struct dvbridge_renderer *r, const struct dvbridge_cu
     const struct dvbridge_identity *id, const struct pl_frame *source,
     struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits)
 {
-    return render_luminance_circuit(r,NULL,c,id,source,geometry,output,flip,limited,bits);
+    return render_luminance_circuit(r,NULL,c,id,source,id ? id->picture : 0,geometry,output,flip,limited,bits);
 }
 
 /* Private Phase A. Eligibility is decided before drawing; failure after the
@@ -5706,7 +5706,7 @@ bool dvbridge_render_circuit_curve(struct dvbridge_renderer *r,
         policy->mode!=(c->output_hdr10 ? DVBRIDGE_MODE_HDR10_EXPERT : DVBRIDGE_MODE_SDR))
         return false;
     if (!c->source_hdr || c->output_hdr10)
-        return render_luminance_circuit(r,policy,c,id,source,geometry,output,flip,limited,bits);
+        return render_luminance_circuit(r,policy,c,id,source,pts,geometry,output,flip,limited,bits);
 
     // Use the same preparation and SDR transfer as HDR→SDR playback, with
     // the correction passed only to its final video color mapping stage.
@@ -6622,7 +6622,7 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
     enum cb1_dv_enhanced_status status=cb1_dv_enhanced_build(&plan,&guidance,policy);
     if(status==CB1_DVE_INVALID)return DVBRIDGE_DV_FAILED;
     bool reset=!r->enhanced_has_committed || r->enhanced_stream!=id->stream ||
-        pts<r->enhanced_pts || pts-r->enhanced_pts>1;
+        r->dv_committed.policy.mode!=policy->mode || pts<r->enhanced_pts || pts-r->enhanced_pts>1;
     cb1_dv_enhanced_transition(&plan,&r->enhanced_committed,pts-r->enhanced_pts,reset);
     bool pixels=plan.status==CB1_DVE_READY;
     r->enhanced_linear=pixels && (guided ||
@@ -7789,7 +7789,11 @@ bool dvbridge_render_dv_policy_commit(struct dvbridge_renderer *r,
     const struct dvbridge_dv_policy_output *out=dvbridge_render_dv_policy_output(r);
     if(!out || !out->value.resolved || !serial || serial!=out->resolve_serial || !target ||
        target!=out->value.final_target || !dvbridge_identity_equal(id,&out->value.identity) || !dvbridge_commit(r->context,r->pending))return false;
-    if(r->dv.enhanced_pixels && r->dv.enhanced_plan.status==CB1_DVE_READY){
+    /* A committed dark scene has a known zero curve. Keep it as the starting
+     * point for the next picture, unlike missing analysis or a rejected expansion. */
+    const bool dark=!r->dv.ai_source && r->dv.enhanced_plan.status==CB1_DVE_IDENTITY &&
+        out->value.expansion_reason==CB1_DVE_DARK_SCENE;
+    if(dark || (r->dv.enhanced_pixels && r->dv.enhanced_plan.status==CB1_DVE_READY)){
         r->enhanced_committed=r->dv.enhanced_plan;r->enhanced_pts=r->dv.pts;
         r->enhanced_stream=id->stream;r->enhanced_has_committed=true;
         r->enhanced_profile_id=r->dv.reference_profile_id;

@@ -6,7 +6,8 @@ set_tests_properties(processing_pixels PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFT
 add_executable(luminance_curve luminance_curve.c)
 target_link_libraries(luminance_curve PRIVATE dvbridge_core)
 target_link_options(luminance_curve PRIVATE "-Wl,--wrap=eglGetProcAddress"
-  "-Wl,--wrap=pl_render_image" "-Wl,--wrap=pl_render_image_cb1_curve_peak")
+  "-Wl,--wrap=pl_render_image" "-Wl,--wrap=pl_render_image_cb1_curve_peak"
+  "-Wl,--wrap=pl_cb1_adaptive_advance")
 add_test(NAME luminance_curve COMMAND luminance_curve)
 set_tests_properties(luminance_curve PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")

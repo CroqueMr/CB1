@@ -5,6 +5,13 @@
 /* Instrument the actual driver operations and renderer dispatches in the
  * standalone EGL test only. The linked production library is unmodified. */
 static unsigned uploads, readbacks, passes;
+static double adaptive_pts;
+extern bool __real_pl_cb1_adaptive_advance(struct pl_cb1_adaptive_curve *,struct pl_cb1_hdr_mapping,double);
+bool __wrap_pl_cb1_adaptive_advance(struct pl_cb1_adaptive_curve *curve,struct pl_cb1_hdr_mapping m,double pts)
+{
+    adaptive_pts=pts;
+    return __real_pl_cb1_adaptive_advance(curve,m,pts);
+}
 static PFNGLTEXSUBIMAGE2DPROC tex_sub_image;
 static PFNGLREADPIXELSPROC read_pixels;
 
@@ -245,6 +252,19 @@ static void check_hdr_variants(pl_gpu gpu, struct dvbridge_renderer *r)
             previous=pixel[0];
         }
     }
+    /* Only presentation time determines the slope, even across skipped picture IDs. */
+    struct dvbridge_identity timed={2,77,9};
+    const struct dvbridge_curve_config adaptive={.revision=9,.source_hdr=true,.output_hdr10=true,
+        .profile_id=1,.profile_revision=1,.target_nits=10000,.sdr_white_nits=203,
+        .hdr_mapping={.mode=PL_CB1_BASE_DYNAMIC_ADAPTIVE_HDR,.target_peak=2000,
+            .dynamic={.strength=1,.fallback_peak=1000,.adaptation_speed=1}}};
+    source.color.hdr.max_luma=1000;
+    assert(dvbridge_render_circuit_curve(r,&hdr10,&adaptive,&timed,&source,10,geo,output,false,false,16));
+    assert(adaptive_pts==10);
+    timed.picture=80;
+    const double pts=10+1001./24000;
+    assert(dvbridge_render_circuit_curve(r,&hdr10,&adaptive,&timed,&source,pts,geo,output,false,false,16));
+    assert(adaptive_pts==pts);
     pl_tex_destroy(gpu,&input);pl_tex_destroy(gpu,&output);
 }
 

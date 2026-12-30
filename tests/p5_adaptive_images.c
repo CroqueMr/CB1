@@ -75,7 +75,7 @@ int main(int argc,char **argv)
         pl_fmt f=pl_find_fmt(g.gl->gpu,PL_FMT_UNORM,components,16,16,PL_FMT_CAP_SAMPLEABLE|PL_FMT_CAP_RENDERABLE);
         source.planes[p]=(struct pl_plane){.components=components,.component_mapping={p,2},.shift_x=p?-.5f:0,
             .texture=pl_tex_create(g.gl->gpu,pl_tex_params(.w=w,.h=hh,.format=f,.sampleable=true,.renderable=true,
-                .host_writable=true,.initial_data=data))};
+                .host_writable=true,.blit_dst=black,.initial_data=data))};
         free(data);assert(source.planes[p].texture);
     }
     struct pl_frame enhancement=source;
@@ -134,6 +134,23 @@ int main(int argc,char **argv)
         puts("FEL black L1: native pixels and metadata retained; no highlight lift");
         assert(dvbridge_render_dv_policy_commit(r,&id,target,out->resolve_serial));
         dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
+        /* Authored black is a real zero-gain baseline for the next FEL picture. */
+        const double dt=1001.0/24000;
+        id.picture++;
+        pl_tex_clear(g.gl->gpu,source.planes[0].texture,(float[4]){32768.f/65535,0,0,1});
+        *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.max_pq=3079,.avg_pq=1200}};
+        assert(dvbridge_render_dv_policy_prepare(r,&policy,&id,&source,m,bytes,dt,dt,geometry)==DVBRIDGE_DV_PENDING);
+        assert(finish(r)==DVBRIDGE_DV_READY);
+        out=dvbridge_render_dv_policy_output(r);
+        assert(out && out->value.fel_reconstructed && out->value.expansion_reason==CB1_DVE_ACTIVE);
+        assert(out->value.raw_statistics[2]>0);
+        const struct cb1_dv_enhanced_plan *plan=&r->dv.enhanced_plan;
+        assert(plan->status==CB1_DVE_READY && plan->extra[256]>0);
+        for(unsigned k=0;k<257;k++)
+            assert(plan->extra[k]<=.5*dt*(plan->target-plan->master)+1e-8);
+        dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
+        assert(r->enhanced_has_committed && r->enhanced_pts==0);
+        assert(r->enhanced_committed.reason==CB1_DVE_DARK_SCENE);
         dvbridge_renderer_destroy(r);assert(dvbridge_retirement_owner_destroy(&owner));
         goto cleanup;
     }
