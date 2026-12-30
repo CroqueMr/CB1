@@ -134,6 +134,7 @@ int main(int argc,char **argv)
                 if(profile>=2 && compact_reference_format(compact))
                     assert(compact_reference_format(r->rgb->params.format));
                 const struct dvbridge_dv_policy_output*out=dvbridge_render_dv_policy_output(r);
+                assert(r->dv.source_bound_alpha==(!profile && i!=2));
                 assert(out && out->value.expansion_reason==(i==2?CB1_DVE_DARK_SCENE:i?CB1_DVE_ACTIVE:CB1_DVE_SOURCE_BOUND));
                 if(i!=1){
                     assert(out->value.output_generation==DVBRIDGE_SOURCE_METADATA);
@@ -145,6 +146,22 @@ int main(int argc,char **argv)
                 dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
                 assert(r->enhanced_has_committed==(i!=0));
                 if(i==1)plan=r->enhanced_committed;
+            }
+            if(!profile){
+                /* The same FP16 sample can come from either side of the
+                 * 4000-nit guard. Only the marked P5 frame must be held. */
+                r->enhanced_linear=r->enhanced_authored=r->enhanced_authored_curve=true;
+                r->enhanced_skip_aux=false;
+                assert(dve_allocate(r,2,1,false,true,-1));
+                for(unsigned j=0;j<3;j++){
+                    r->dv.source_bound_alpha=j!=2;
+                    float pixels[]={.39990234375f,.2f,.1f,j==1?1.f:.5f,0,0,0,1};
+                    pl_tex tex=reference_texture(r->gpu,2,1,pixels);assert(tex);
+                    assert(dve_run(r,&plan,tex,(unsigned[4]){0}));glFinish();
+                    assert(r->dv.mapped[3]==2 && r->dv.mapped[10] && r->dv.mapped[11]==(j==0));
+                    pl_tex_destroy(r->gpu,&tex);
+                }
+                dv_release(r);
             }
             if(profile==1){
                 /* A finite excursion must never mask invalid data elsewhere. */
