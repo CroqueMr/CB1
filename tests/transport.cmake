@@ -9,7 +9,7 @@ set(software "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
 set(quad "${software};GALLIUM_DRIVER=zink;MESA_LOADER_DRIVER_OVERRIDE=zink;VK_ICD_FILENAMES=${lavapipe};CB1_REQUIRE_QUAD=1")
 
 foreach(name task3_native metadata_transport enhanced_metadata enhanced_ai_plan
-             reference_transfer reference_sampler profile5_standard resolution_contract
+             reference_transfer reference_sampler profile5_standard p5_adaptive_images resolution_contract
              creative_cm4_images enhanced_dv_images master_reference master_ipt_gpu gui_quad gui_admission)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
@@ -52,6 +52,8 @@ transport_test(quad native_zoom master_reference --case native-zoom --implementa
 transport_test(quad paired master_reference --case paired --implementation master)
 foreach(path software quad)
   transport_test(${path} 1080 resolution_contract --case standard)
+  transport_test(${path} p5_adaptive_overrange p5_adaptive_images --overrange)
+  transport_test(${path} fel_adaptive_black_l1 p5_adaptive_images --fel-black)
   transport_test(${path} adaptive_2160 resolution_contract --case adaptive)
   transport_test(${path} gui_2160 resolution_contract --case standard)
   transport_test(${path} placed_fel resolution_contract --case standard)
