@@ -71,7 +71,8 @@ static void capacity_cases(AVDOVIMetadata *m)
         e->l2.target_max_pq=2000+i;e->l2.trim_slope=e->l2.trim_offset=e->l2.trim_power=2048;
         e->l2.trim_chroma_weight=e->l2.trim_saturation_gain=2048;e->l2.ms_weight=-1;
     }
-    const unsigned margins[4]={0};
+    /* The 494/512-byte cases include a 13-byte L5 from player placement. */
+    const unsigned margins[4]={0,0,276,276};
     for(unsigned fixture=0;fixture<6;fixture++){
         struct dvbridge_dv state={0};
         m->num_ext_blocks=fixture==0?22:fixture<3?23:fixture==5?AV_DOVI_MAX_EXT_BLOCKS+1:AV_DOVI_MAX_EXT_BLOCKS;
