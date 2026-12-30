@@ -195,8 +195,8 @@ static inline bool cb1_wire_append(struct dvbridge_dv *state,unsigned level,cons
 }
 
 /* Failed operations have no output payload. The owner commits only success. */
-static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const AVDOVIMetadata *metadata,
-                                              double pts,const unsigned margins[4],bool force_refresh)
+static inline bool cb1_wire_payload(struct dvbridge_dv *state,const AVDOVIMetadata *metadata,
+                                    double pts,const unsigned margins[4],bool force_refresh)
 {
     if(!metadata || !isfinite(pts))return false;
     const AVDOVIRpuDataHeader *header=av_dovi_get_header(metadata);
@@ -288,7 +288,11 @@ static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const A
         uint8_t bytes[8];for(unsigned i=0;i<4;i++)AV_WB16(bytes+i*2,margins[i]);
         if(!cb1_wire_append(state,5,bytes,sizeof(bytes)))return false;
     }
-    if(state->payload[70]>AV_DOVI_MAX_EXT_BLOCKS)return false;
+    return state->payload[70]<=AV_DOVI_MAX_EXT_BLOCKS;
+}
+
+static inline bool cb1_wire_packetize(struct dvbridge_dv *state,double pts)
+{
     if(state->frames && (state->previous_size!=state->size || memcmp(state->previous,state->payload,state->size))){
         state->id=(state->id+1)&15;state->changes++;
     }
@@ -311,6 +315,12 @@ static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const A
     }
     state->last_pts=pts;state->frames++;
     return true;
+}
+
+static inline bool dvbridge_dv_metadata_output(struct dvbridge_dv *state,const AVDOVIMetadata *metadata,
+                                              double pts,const unsigned margins[4],bool force_refresh)
+{
+    return cb1_wire_payload(state,metadata,pts,margins,force_refresh) && cb1_wire_packetize(state,pts);
 }
 
 static inline bool dvbridge_dv_metadata(struct dvbridge_dv *state,const AVDOVIMetadata *metadata,
