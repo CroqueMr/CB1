@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "cb1_transport_glsl.h"
+#define CB1_DVE_OUTSIDE_BOUNDS \
+    "y>bounds.x*1.0001+.001||max(rgb.r,max(rgb.g,rgb.b))>bounds.y*1.0001+.001"
 /* Expand and analyse all active pixels once. The retained native frame is
  * selected before presentation if any source-bound guard fails. */
 static const char dve_shader_uniforms[] =
 "precision highp float;precision highp int;\n"
+"#ifdef CB1_DVE_LINEAR_INPUT\nuniform bool source_bound_alpha;\n#endif\n"
 "#ifdef CB1_DVE_ANALYTIC_PQ\n#define CB1_DVE_LANES 64\n#else\n#define CB1_DVE_LANES 128\n#endif\n"
 "#if defined(CB1_DVE_AUTHORED) && !defined(CB1_DVE_ANALYTIC_PQ)\n#define CB1_DVE_SOURCE_STATS 1\n#endif\n"
 "layout(local_size_x=CB1_DVE_LANES)in;\n"
@@ -110,7 +113,9 @@ static const char dve_shader[] =
 "vec3 rgb=vec3(decode_pq(q.r),decode_pq(q.g),decode_pq(q.b));\n"
 "#endif\n"
 "float y=dot(rgb,vec3(.262700212,.677998072,.059301716));"
-"if(y>bounds.x*1.0001+.001||max(rgb.r,max(rgb.g,rgb.b))>bounds.y*1.0001+.001)n|=0x40000000u;"
+"bool outside=" CB1_DVE_OUTSIDE_BOUNDS ";\n"
+"#ifdef CB1_DVE_LINEAR_INPUT\nif(source_bound_alpha)outside=original.a!=1.0;\n#endif\n"
+"if(outside)n|=0x40000000u;"
 "\n#ifdef CB1_DVE_AUTHORED\nvec3 source_cone=lms*rgb;"
 "\n#ifdef CB1_DVE_ANALYTIC_PQ\nsource_sample=vec3(max(source_cone.r,max(source_cone.g,source_cone.b))/10000.0);\n"
 "#else\nsource_sample=vec3(encode_pq(max(source_cone.r,max(source_cone.g,source_cone.b))));\n#endif\n#endif\n"

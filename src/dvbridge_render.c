@@ -60,6 +60,7 @@ struct reference_source_key {
 struct dvbridge_dv_slot {
     bool active, retiring, ready, quarantined;
     bool borrowed_storage, ordered_handoff, reference_curve, reference_writable, reference_adaptive;
+    bool source_bound_alpha;
     uint16_t reference_ceiling;
     GLsync fence;
     PFNGLCLIENTWAITSYNCPROC wait_sync;
@@ -1680,6 +1681,9 @@ struct active_mask {
     const struct pl_dovi_metadata *peak_dovi;
     unsigned peak_depth;
     float peak_rect[4];
+    const struct pl_dovi_metadata *adaptive_codes;
+    unsigned adaptive_depth;
+    float adaptive_bounds[2];
     float scaled_rect[4];
     const struct dvbridge_native_overlay *overlay;
     float nonlinear[9], offset[3], linear[9];
@@ -2044,6 +2048,20 @@ static struct pl_hook_res mask_active_area(void *priv, const struct pl_hook_para
     if (p->stage == PL_HOOK_NATIVE)
         return skip_inactive_area(mask,p);
     mask->called = true;
+    if(mask->adaptive_codes){
+        /* Preserve the decision before the linear surface rounds RGB to FP16.
+         * Alpha is private to the reconstruction and never reaches transport. */
+        const struct pl_shader_var bounds={.var=pl_var_vec2("bounds"),
+            .data=mask->adaptive_bounds,.dynamic=true};
+        if(!decode_master_codes(p->sh,mask->adaptive_codes,mask->adaptive_depth) ||
+           !pl_shader_custom(p->sh,&(struct pl_custom_shader){
+                .input=PL_SHADER_SIG_COLOR,.output=PL_SHADER_SIG_COLOR,
+                .variables=&bounds,.num_variables=1,
+                .body="{vec3 rgb=color.rgb*203.0;float y=dot(rgb,vec3(.262700212,.677998072,.059301716));"
+                      "color.a=(" CB1_DVE_OUTSIDE_BOUNDS ")?0.5:1.0;}\n",
+                .description="Check P5 Adaptive bounds before storage"}))
+            return (struct pl_hook_res){.failed=mask->failed=true};
+    }
     /* A negative filter lobe can exceed a dynamic profile's maxRGB.
      * Reapply that constraint in its original space, before overlays. */
     if(mask->converted){
@@ -2834,10 +2852,24 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
     if((session || policy || enhanced_reconstruction || native_stage || (!packed && !direct)) &&
        !(enhanced_reconstruction && r->reuse_authored_storage && r->enhanced_authored && r->enhanced_input) &&
        !ensure_rgb(r))return false;
-    if(session || policy || r->sdr_reconstruction || enhanced_reconstruction)
-        map_display_codes(&mapped,source,metadata);
-    else
-        mapped.dovi.cb1_native_bounds=true;
+    struct pl_cb1_dovi_reference raw;
+    /* A single P5 highlight can veto expansion for the whole picture.
+     * Reconstruct its authored codes just as Master Reference does before
+     * either path measures RGB. Keep scaled pictures on the scaler path. */
+    const bool adaptive_p5=enhanced_reconstruction && r->enhanced_linear &&
+        !source->enhancement_layer && !cropped_source &&
+        !geometry.x && !geometry.y && geometry.width==target_width && geometry.height==target_height &&
+        geometry.source_width==target_width && geometry.source_height==target_height &&
+        dvbridge_dv_profile5_transport(metadata) &&
+        dvbridge_renderer_supports_mode(r,DVBRIDGE_MODE_MASTER_REFERENCE) &&
+        cb1_master_reference_map(&raw,metadata,bytes,false)==CB1_MASTER_READY && !raw.residual &&
+        pl_cb1_dovi_reference_frame_supported(source,raw.bl_depth);
+    if(!adaptive_p5){
+        if(session || policy || r->sdr_reconstruction || enhanced_reconstruction)
+            map_display_codes(&mapped,source,metadata);
+        else
+            mapped.dovi.cb1_native_bounds=true;
+    }
     if (policy && policy->mode == DVBRIDGE_MODE_HDR10_EXPERT) {
         /* Reconstructed FEL and decoder planes use different code origins. */
         expert.source.dovi.cb1_canonical_rgb = dvbridge_dv_source_matches_output(metadata);
@@ -3163,7 +3195,22 @@ static bool render_picture(struct dvbridge_renderer *r, const struct pl_frame *s
         target.crop=(struct pl_rect2df){0,0,target_width,target_height};
     }
     params.cb1_dovi_transport=mask.source_domain;
-    struct pl_cb1_dovi_reference raw;
+    if(adaptive_p5){
+        raw.contract=2;
+        params.cb1_dovi_reference=&raw;
+        params.cb1_dovi_transport=true;
+        params.cb1_fast_chroma=false;
+        params.disable_linear_scaling=true;
+        params.sigmoid_params=NULL;
+        processing=0;
+        mask.adaptive_codes=&mapped.dovi;
+        mask.adaptive_depth=raw.output_depth;
+        mask.adaptive_bounds[0]=r->dv.enhanced_plan.master;
+        mask.adaptive_bounds[1]=r->dv.enhanced_plan.envelope;
+        r->dv.source_bound_alpha=true;
+        image.repr=source->repr;
+        image.color=source->color;
+    }
     bool authored_fel=false;
     if(policy && policy->mode==DVBRIDGE_MODE_HDR10_EXPERT){
         /* Reconstruct FEL on its authored grids before decoding to linear RGB. */
@@ -6394,6 +6441,8 @@ static bool dve_run(struct dvbridge_renderer *r,const struct cb1_dv_enhanced_pla
     if(prepack)glUniform1ui(glGetUniformLocation(shader,"packed_y"),packed_y);
     glUniform1f(glGetUniformLocation(shader,"display_peak"),p->target);
     glUniform2f(glGetUniformLocation(shader,"bounds"),p->master,p->envelope);
+    if(r->enhanced_linear)
+        glUniform1i(glGetUniformLocation(shader,"source_bound_alpha"),s->source_bound_alpha);
     float curve[257],color[67],matrix[9];
     for(unsigned i=0;i<257;i++)curve[i]=p->extra[i];
     bool color_guidance=false,hue_guidance=false;
@@ -6672,6 +6721,7 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
     if(!(pixels?dve_allocate(r,reconstruction_width,reconstruction_height,false,analytic_pq,placed_y):
          dv_allocate_transport(r)))return DVBRIDGE_DV_UNSUPPORTED;
     struct dvbridge_dv_slot *s=&r->dv;
+    s->enhanced_plan=plan;
     s->output_metadata=av_memdup(metadata,bytes);s->output_bytes=bytes;
     if(!s->output_metadata){dv_release(r);return DVBRIDGE_DV_FAILED;}
     bool force=!r->dv_has_committed || r->dv_committed.identity.stream!=id->stream ||
@@ -6708,7 +6758,7 @@ static enum dvbridge_dv_policy_status dv_policy_prepare(struct dvbridge_renderer
     s->output.output_metadata=s->output_metadata;s->output.bytes=bytes;
     s->output.candidate=r->pending;s->output.intermediate=packed && !pixels?NULL:r->rgb;
     s->packed_target=pixels?NULL:packed;s->packed_flip=flip;
-    s->enhanced_plan=plan;s->enhanced_pixels=pixels;
+    s->enhanced_pixels=pixels;
     s->enhanced_overlay=overlay!=NULL;if(overlay)s->overlay=*overlay;
     r->policy_ready=false;
     if(pixels){
@@ -7310,6 +7360,7 @@ static bool dve_native_pq(struct dvbridge_renderer *r)
         .planes={{.texture=input,.components=4,.component_mapping={0,1,2,3}}},
         .repr=pl_color_repr_rgb,.color=r->reconstructed_color,.crop={0,0,input->params.w,input->params.h}};
     struct pl_frame target=image;target.planes[0].texture=r->enhanced_rgb;
+    if(r->dv.source_bound_alpha)image.planes[0].components=3;
     target.color.transfer=PL_COLOR_TRC_PQ;
     struct pl_render_params params=pl_render_default_params;
     const struct pl_hook hook={.stages=PL_HOOK_RGB,.input=PL_HOOK_SIG_COLOR,
@@ -7621,6 +7672,7 @@ static bool dve_pack_overlay(struct dvbridge_renderer *r,pl_tex input,pl_tex out
         .repr=pl_color_repr_rgb,.color=linear?r->reconstructed_color:r->dv.output.value.container,
         .crop={0,0,input->params.w,input->params.h}};
     struct pl_frame target=image;target.planes[0].texture=output;target.planes[0].flipped=flip;
+    if(linear && r->dv.source_bound_alpha)image.planes[0].components=3;
     struct dvbridge_geometry geometry=r->dv.output.value.geometry;
     int width,height;
     if(!dvbridge_geometry_raster(geometry,&width,&height))return false;
