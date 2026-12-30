@@ -123,9 +123,13 @@ int main(int argc,char **argv)
                 const double pts=i==2?3.:i*1001./24000;
                 enum dvbridge_dv_policy_status status=profile?
                     dvbridge_render_dv_reference_curve_prepare(r,&policy,&id,&source,m,bytes,pts,pts,geometry,&curve):
-                    i==2?dvbridge_render_dv_policy_prepare(r,&policy,&id,&source,m,bytes,pts,pts,geometry):
+                    i==2 && !r->fragment_quad?dvbridge_render_dv_policy_prepare(r,&policy,&id,&source,m,bytes,pts,pts,geometry):
                     dvbridge_render_dv_policy_prepare_packed(r,&policy,&id,&source,m,bytes,pts,pts,geometry,target,false,NULL);
+                const enum dvbridge_dv_policy_status prepared=status;
                 if(status==DVBRIDGE_DV_PENDING)status=finish(r);
+                if(status!=DVBRIDGE_DV_READY)
+                    fprintf(stderr,"P5 mode=%d step=%u prepared=%d completed=%d quad=%d\n",
+                            policy.mode,i,prepared,status,r->fragment_quad);
                 assert(status==DVBRIDGE_DV_READY);
                 if(profile>=2 && compact_reference_format(compact))
                     assert(compact_reference_format(r->rgb->params.format));
