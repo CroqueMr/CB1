@@ -164,6 +164,9 @@ bool dvbridge_pack_player_led_422(struct dvbridge_renderer *renderer,
     unsigned bits, bool flip_y);
 #define CB1_AI_OVERLAY_API 1
 #define CB1_HDR10_AI_RENDER_API 1
+/* Before requesting packed output, keep unsupported fits on the RGB route. */
+bool dvbridge_renderer_can_fit_hdr10_rows(const struct dvbridge_renderer *renderer,
+    const struct pl_frame *source,struct dvbridge_geometry geometry);
 /* Borrowed intermediate. DV preparation may still need its existing poll;
  * resolve and successful presentation remain separate from this call. */
 pl_tex dvbridge_render_hdr10_ai_rgb(struct dvbridge_renderer *renderer,

@@ -10,13 +10,14 @@ set(quad "${software};GALLIUM_DRIVER=zink;MESA_LOADER_DRIVER_OVERRIDE=zink;VK_IC
 
 foreach(name task3_native metadata_transport enhanced_metadata enhanced_ai_plan
              reference_transfer reference_sampler profile5_standard p5_adaptive_images resolution_contract
-             creative_cm4_images enhanced_dv_images master_reference master_ipt_gpu gui_quad gui_admission)
+             creative_cm4_images enhanced_dv_images master_reference master_ipt_gpu gui_quad gui_admission hdr10_fit_packed)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
 endforeach()
 target_link_libraries(master_ipt_gpu PRIVATE ${CMAKE_DL_LIBS})
 target_link_options(master_reference PRIVATE -Wl,--wrap=pl_render_image_cb1_active_rows)
 target_link_options(creative_cm4_images PRIVATE -Wl,--wrap=pl_shader_color_map)
+target_link_options(hdr10_fit_packed PRIVATE -Wl,--wrap=pl_render_image)
 
 set(software "${software};GALLIUM_DRIVER=llvmpipe")
 function(transport_test backend name)
@@ -44,6 +45,7 @@ transport_test(software enhanced_dv_gpu_images "${Python3_EXECUTABLE}" "${oracle
 
 # A missing subgroup must fail these tests rather than silently exercise RGB.
 transport_test(quad admission gui_admission)
+transport_test(quad hdr10_fit hdr10_fit_packed)
 transport_test(quad profile5 profile5_standard)
 transport_test(quad gui_master gui_quad stress)
 transport_test(quad gui_standard gui_quad stress standard)

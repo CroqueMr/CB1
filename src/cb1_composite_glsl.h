@@ -11,13 +11,13 @@
 "vec3 cb1_gui_pq(vec3 v){" \
 "\n#if defined(CB1_GUI_QUAD) && !defined(CB1_SOURCE_OVERLAY)\n" \
 "if(all(equal(v,vec3(0))))return vec3(pow(3424.0/4096.0,2523.0/32.0));\n#endif\n" \
-"#ifdef CB1_REFERENCE_TRANSPORT\n" \
+"#if defined(CB1_REFERENCE_TRANSPORT) || defined(CB1_FITTED_GUI)\n" \
 "// Match the texel centres used by Kodi when it merges the GUI over PGS.\n" \
 "float dw=float(textureSize(subtitle_degamma,0).x);" \
 "v=(v*(dw-1.0)+0.5)/dw;\n#endif\n" \
 "vec3 l=vec3(texture(subtitle_degamma,vec2(v.r,.5)).r,texture(subtitle_degamma,vec2(v.g,.5)).r,texture(subtitle_degamma,vec2(v.b,.5)).r);" \
 "l=mat3(.6274,.0691,.0164,.3293,.9195,.0880,.0433,.0114,.8956)*l;" \
-"\n#ifdef CB1_REFERENCE_TRANSPORT\n" \
+"\n#if defined(CB1_REFERENCE_TRANSPORT) || defined(CB1_FITTED_GUI)\n" \
 "float pw=float(textureSize(subtitle_pq,0).x);" \
 "l=(l*(pw-1.0)+0.5)/pw;\n#endif\n" \
 "return vec3(texture(subtitle_pq,vec2(l.r,.5)).r,texture(subtitle_pq,vec2(l.g,.5)).r,texture(subtitle_pq,vec2(l.b,.5)).r);}\n" \
@@ -81,7 +81,11 @@
 "#else\npeer=subgroupQuadSwapHorizontal(own);\n#endif\n#endif\n" \
 "compose=false;\n#endif\n" \
 "if(!compose)return cb1_carrier(cb1_packet(cb1_source_codes(own,peer,(p.x&1)!=0),uint(p.y*raster_size.x+p.x)));\n#endif\n" \
-"#ifndef CB1_REFERENCE_TRANSPORT\n#ifdef CB1_NATIVE_OVERLAY\nif(compose){\n" \
+"#ifndef CB1_REFERENCE_TRANSPORT\n#ifdef CB1_NATIVE_OVERLAY\n" \
+"#ifdef CB1_FITTED_GUI\n" \
+"// Match Kodi's float framebuffer: discard transparent GUI, blend before clipping.\n" \
+"compose=compose && gui.a>0.0; if(compose && !inactive)rgb=color.rgb;\n#endif\n" \
+"if(compose){\n" \
 "#ifdef CB1_SOURCE_DOMAIN\n" \
 "if(!inactive)rgb=cb1_matrix_pq(overlay_decode*color.rgb+overlay_offset);\n#endif\n" \
 "#ifdef CB1_OVERLAY_PQ\nrgb=clamp(gui.rgb+rgb*(1.0-gui.a),0.0,1.0);\n#else\n" \
