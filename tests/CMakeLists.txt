@@ -57,6 +57,12 @@ target_compile_options(generated_processing PRIVATE -UNDEBUG)
 add_test(NAME generated_processing COMMAND generated_processing)
 set_tests_properties(generated_processing PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+add_executable(hdr10_vertical_fit hdr10_vertical_fit.c)
+target_link_libraries(hdr10_vertical_fit PRIVATE dvbridge_core)
+target_compile_options(hdr10_vertical_fit PRIVATE -UNDEBUG)
+add_test(NAME hdr10_vertical_fit COMMAND hdr10_vertical_fit)
+set_tests_properties(hdr10_vertical_fit PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
 add_executable(hdr10plus_analysis hdr10plus_analysis.c)
 target_link_libraries(hdr10plus_analysis PRIVATE dvbridge_core)
 target_compile_options(hdr10plus_analysis PRIVATE -UNDEBUG)
