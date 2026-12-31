@@ -591,6 +591,22 @@ int main(void)
     assert(wanted_count==actual_count && !memcmp(wanted_packets,actual_packets,wanted_count*sizeof(*wanted_packets)));
     dvbridge_candidate_destroy(expected_overlay);
     dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
+    /* Late composition must not change an explicit L5 choice in either direction. */
+    for(int clear=0;clear<2;++clear){
+        dvbridge_renderer_set_overlay_visibility(r,clear,clear);
+        id.picture++;
+        assert(dvbridge_render_dv_policy_prepare_packed(r,&p,&id,&frame,m,bytes,.25,.25,geometry,target,false,NULL)==DVBRIDGE_DV_PENDING);
+        assert(dvbridge_render_dv_policy_update_overlay(r,NULL,!clear));
+        assert(finish(r)==DVBRIDGE_DV_READY);
+        assert(r->overlay_visible==!clear);
+        dvbridge_set_overlay_visible(r->context,clear);
+        expected_overlay=dvbridge_prepare_output(r->context,m,bytes,.25,geometry,false,false);assert(expected_overlay);
+        wanted_packets=dvbridge_packets(expected_overlay,&wanted_count);actual_packets=dvbridge_packets(r->pending,&actual_count);
+        assert(wanted_count==actual_count && !memcmp(wanted_packets,actual_packets,wanted_count*sizeof(*wanted_packets)));
+        dvbridge_candidate_destroy(expected_overlay);
+        dvbridge_render_dv_policy_cancel(r);assert(finish(r)==DVBRIDGE_DV_IDLE);
+    }
+    dvbridge_renderer_set_overlay_visible(r,false);
     /* Full-raster reconstruction stays linear until expansion. Compare its PQ
      * output and guarded identity against the canonical native renderer. */
     m->num_ext_blocks=2;av_dovi_get_color(m)->source_max_pq=3079;
