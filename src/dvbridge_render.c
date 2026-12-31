@@ -183,7 +183,7 @@ struct dvbridge_renderer {
     pl_tex ipt_pq[2];
     struct dvbridge_context *context;
     struct dvbridge_candidate *pending;
-    bool ready, direct_output, overlay_visible;
+    bool ready, direct_output, overlay_visible, explicit_l5;
     bool sdr_reconstruction; /* Call-scoped: no DV transport candidate for SDR. */
     pl_rect2df sdr_picture;
     float sdr_mastering_peak; /* Active rectangle of the staged video surface. */
@@ -2216,6 +2216,7 @@ void dvbridge_renderer_set_overlay_visibility(struct dvbridge_renderer *r, bool 
                                                bool requires_full_raster)
 {
     if (!r) return;
+    r->explicit_l5=true;
     r->overlay_visible=visible;
     dvbridge_set_overlay_visible(r->context, requires_full_raster);
 }
@@ -2223,6 +2224,7 @@ void dvbridge_renderer_set_overlay_visibility(struct dvbridge_renderer *r, bool 
 void dvbridge_renderer_set_overlay_visible(struct dvbridge_renderer *r, bool visible)
 {
     dvbridge_renderer_set_overlay_visibility(r,visible,visible);
+    if (r) r->explicit_l5=false;
 }
 
 void dvbridge_renderer_destroy(struct dvbridge_renderer *r)
@@ -7332,7 +7334,8 @@ bool dvbridge_render_dv_policy_update_overlay(struct dvbridge_renderer *r,
     }
     bool changed=visible!=r->overlay_visible;
     /* Master keeps the L5 reservation selected for this frame at prepare time. */
-    if(s->output.value.policy.mode!=DVBRIDGE_MODE_MASTER_REFERENCE){
+    /* A late redraw cannot override an explicit transport decision. */
+    if(!r->explicit_l5 && s->output.value.policy.mode!=DVBRIDGE_MODE_MASTER_REFERENCE){
         dvbridge_set_overlay_visible(r->context,visible);
         if(changed && s->ready && !dve_refresh_candidate(r)){
             dvbridge_set_overlay_visible(r->context,r->overlay_visible);return false;

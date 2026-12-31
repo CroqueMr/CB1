@@ -36,7 +36,7 @@
   "src/dvbridge_placebo.h": "7a6d76fc157288b296128a6eea352c8eaa0754a2b08333cace4f7f7ded170d33",
   "src/dvbridge_policy.c": "500e75ee956dd61c63f40a9f0f57e4fb99b31b2b08043e1519092960b56fe926",
   "src/dvbridge_policy.h": "bdb0787a2bd1a68536ea5150bab66dfbb9246aab49edb87c53486eaa5bb3a743",
-  "src/dvbridge_render.c": "f5346e2a0cb26180527dbd26ad6d9abdd24783ea49130f28ff8bf60c0e365ca1",
+  "src/dvbridge_render.c": "623735e3dbc857ec00d97c6ee22f0e89b73fe52ce1b38b4098787014ab8f06b1",
   "src/dvbridge_fel_seek.h": "8738a4495c7716ff73257db6dce6066eb2ab7fdc68da544dedea688df044df3b",
   "src/dvbridge_mel_packet.h": "7438c5d4a8911ff265025614caa877defa2bcf45932811ad8521212d063af7c1",
   "src/dvbridge_render.h": "0cd965728fb6dc1fbc9b20f6b128221bed303b5cfe22d4d5917767840f79e2fb",
