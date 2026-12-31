@@ -11,8 +11,15 @@
 "vec3 cb1_gui_pq(vec3 v){" \
 "\n#if defined(CB1_GUI_QUAD) && !defined(CB1_SOURCE_OVERLAY)\n" \
 "if(all(equal(v,vec3(0))))return vec3(pow(3424.0/4096.0,2523.0/32.0));\n#endif\n" \
+"#ifdef CB1_REFERENCE_TRANSPORT\n" \
+"// Match the texel centres used by Kodi when it merges the GUI over PGS.\n" \
+"float dw=float(textureSize(subtitle_degamma,0).x);" \
+"v=(v*(dw-1.0)+0.5)/dw;\n#endif\n" \
 "vec3 l=vec3(texture(subtitle_degamma,vec2(v.r,.5)).r,texture(subtitle_degamma,vec2(v.g,.5)).r,texture(subtitle_degamma,vec2(v.b,.5)).r);" \
 "l=mat3(.6274,.0691,.0164,.3293,.9195,.0880,.0433,.0114,.8956)*l;" \
+"\n#ifdef CB1_REFERENCE_TRANSPORT\n" \
+"float pw=float(textureSize(subtitle_pq,0).x);" \
+"l=(l*(pw-1.0)+0.5)/pw;\n#endif\n" \
 "return vec3(texture(subtitle_pq,vec2(l.r,.5)).r,texture(subtitle_pq,vec2(l.g,.5)).r,texture(subtitle_pq,vec2(l.b,.5)).r);}\n" \
 "vec3 cb1_matrix_pq(vec3 q){" \
 "q=pow(max(q,0.0),vec3(1.0/(2523.0/32.0)));" \
