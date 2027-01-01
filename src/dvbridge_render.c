@@ -5473,16 +5473,24 @@ float dvbridge_sample_luminance_curve(const struct dvbridge_curve_config *c,
 static bool render_luminance_circuit(struct dvbridge_renderer *r,
     const struct dvbridge_policy *policy, const struct dvbridge_curve_config *c,
     const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
-    struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits)
+    struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits,
+    unsigned packed_bits)
 {
     if (!r || r->dv.active)
         return false;
     dvbridge_render_policy_cancel(r);
+    // Packed 4:2:2 is quantized once, by pack_hdmi_422 after GUI composition.
+    // Its XRGB8888 carrier must never serve as the RGB rendering target.
+    if (packed_bits) {
+        if (!configure_target(r,geometry) || (r->target_width & 1) || !ensure_rgb(r))
+            return false;
+        output = r->rgb;
+    }
     int width, height;
     float crop[4], dest[4];
     if (!raw_processing_supported(c,source) || !dvbridge_curve_controls_validate(c) || !id || id->revision != c->revision ||
         !curve_source_valid(source, c->source_hdr) ||
-        !direct_target_valid_min(r, output, bits, c->output_hdr10 ? 10 : 8) ||
+        (!packed_bits && !direct_target_valid_min(r, output, bits, c->output_hdr10 ? 10 : 8)) ||
         !dvbridge_geometry_source(geometry, crop) || !dvbridge_geometry_destination(geometry, dest) ||
         !dvbridge_geometry_raster(geometry, &width, &height) ||
         width != output->params.w || height != output->params.h ||
@@ -5582,7 +5590,7 @@ static bool render_luminance_circuit(struct dvbridge_renderer *r,
         .nominal_target=target.color,.container=target.color,.geometry=geometry,
         .hdr10={.max_luminance=c->output_hdr10 ? (unsigned)ceilf(c->target_nits) : 0,
                 .min_luminance=c->output_hdr10 ? (unsigned)lroundf(10000*c->black_nits) : 0},
-        .resolved=true,.final_target=output,
+        .resolved=!packed_bits,.final_target=packed_bits ? NULL : output,
     };
     r->policy_pending.policy.revision = c->revision;
     r->policy_pending.nominal_target.primaries = map_primaries;
@@ -5590,22 +5598,38 @@ static bool render_luminance_circuit(struct dvbridge_renderer *r,
         r->policy_pending.policy.tv = (struct dvbridge_tv_profile){.peak_nits=c->target_nits,
             .gamut=gamut ? gamut : DVBRIDGE_GAMUT_BT2020};
         r->policy_pending.policy.expert_black_nits = c->black_nits;
-        r->policy_pending.policy.expert_output_bits = bits;
-        r->policy_pending.policy.expert_output_limited = limited;
+        r->policy_pending.policy.expert_output_bits = packed_bits ? packed_bits : bits;
+        r->policy_pending.policy.expert_output_limited = packed_bits || limited;
     } else {
         r->policy_pending.policy.sdr = (struct dvbridge_sdr_profile){.preset=DVBRIDGE_SDR_CUSTOM,
             .peak_nits=c->target_nits,.gamma=gamma,.black_nits=c->black_nits,
             .gamut=gamut ? gamut : DVBRIDGE_GAMUT_BT709};
     }
-    r->policy_ready = r->ready = r->direct_output = true;
+    if (packed_bits) {
+        r->reconstructed_color = target.color;
+        r->packed = false;
+    }
+    r->policy_ready = r->ready = true;
+    r->direct_output = !packed_bits;
     return true;
+}
+
+bool dvbridge_render_sdr_hdr10_422_prepare(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy, const struct dvbridge_curve_config *c,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
+    struct dvbridge_geometry geometry, unsigned bits)
+{
+    if (!policy || policy->mode != DVBRIDGE_MODE_HDR10_EXPERT || !c ||
+        c->source_hdr || !c->output_hdr10 || (bits != 10 && bits != 12))
+        return false;
+    return render_luminance_circuit(r,policy,c,id,source,pts,geometry,NULL,false,false,16,bits);
 }
 
 bool dvbridge_render_curve(struct dvbridge_renderer *r, const struct dvbridge_curve_config *c,
     const struct dvbridge_identity *id, const struct pl_frame *source,
     struct dvbridge_geometry geometry, pl_tex output, bool flip, bool limited, unsigned bits)
 {
-    return render_luminance_circuit(r,NULL,c,id,source,id ? id->picture : 0,geometry,output,flip,limited,bits);
+    return render_luminance_circuit(r,NULL,c,id,source,id ? id->picture : 0,geometry,output,flip,limited,bits,0);
 }
 
 /* Private Phase A. Eligibility is decided before drawing; failure after the
@@ -5756,7 +5780,7 @@ bool dvbridge_render_circuit_curve(struct dvbridge_renderer *r,
         policy->mode!=(c->output_hdr10 ? DVBRIDGE_MODE_HDR10_EXPERT : DVBRIDGE_MODE_SDR))
         return false;
     if (!c->source_hdr || c->output_hdr10)
-        return render_luminance_circuit(r,policy,c,id,source,pts,geometry,output,flip,limited,bits);
+        return render_luminance_circuit(r,policy,c,id,source,pts,geometry,output,flip,limited,bits,0);
 
     // Use the same preparation and SDR transfer as HDR→SDR playback, with
     // the correction passed only to its final video color mapping stage.

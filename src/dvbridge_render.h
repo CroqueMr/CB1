@@ -355,6 +355,11 @@ bool dvbridge_render_curve(struct dvbridge_renderer *renderer,
     const struct dvbridge_curve_config *config, const struct dvbridge_identity *identity,
     const struct pl_frame *source, struct dvbridge_geometry geometry, pl_tex target,
     bool flip_y, bool limited, unsigned bits);
+/* Stage full-range PQ for the guarded HDMI packer. Commit only the packed carrier. */
+bool dvbridge_render_sdr_hdr10_422_prepare(struct dvbridge_renderer *r,
+    const struct dvbridge_policy *policy, const struct dvbridge_curve_config *c,
+    const struct dvbridge_identity *id, const struct pl_frame *source, double pts,
+    struct dvbridge_geometry geometry, unsigned bits);
 /* Apply an optional correction while retaining the selected circuit's policy. */
 bool dvbridge_render_circuit_curve(struct dvbridge_renderer *renderer,
     const struct dvbridge_policy *policy, const struct dvbridge_curve_config *config,
