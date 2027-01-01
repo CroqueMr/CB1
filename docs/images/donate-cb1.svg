@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="834" height="192" viewBox="0 0 834 192" role="img" aria-labelledby="title">
+  <title id="title">Donate to CB1 via Ko-fi</title>
+  <rect x="1.5" y="1.5" width="831" height="189" rx="28.5" fill="#0d1117" stroke="#395748" stroke-width="3"/>
+  <g transform="translate(51 51)">
+    <circle cx="45" cy="45" r="45" fill="#29abe0"/>
+    <path d="M56 27h10a13 13 0 0 1 0 26H56" fill="none" stroke="#fff" stroke-width="7"/>
+    <path d="M15 24h48v31q0 12-12 12H27q-12 0-12-12Z" fill="#fff"/>
+    <path d="M39 59 25 45C16 35 30 25 39 35 48 25 62 35 53 45Z" fill="#ff5e5b"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="175" y="87" font-size="55" font-weight="700" fill="#edf3f8">Donate to CB1</text>
+    <text x="175" y="138" font-size="37" fill="#bac9d8">Via Ko-fi</text>
+  </g>
+</svg>

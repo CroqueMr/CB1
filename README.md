@@ -2,6 +2,15 @@
 
 # CB1 v2.6
 
+<p>
+  <a href="https://ko-fi.com/croquemr">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/donate-cb1.svg">
+      <img src="docs/images/donate-cb1-light.svg" alt="Donate to CB1 via Ko-fi" width="278" align="middle">
+    </picture>
+  </a>
+</p>
+
 CB1 reconstructs Dolby Vision pictures, converts between SDR and HDR formats
 and prepares output metadata. The player links `dvbridge_core`, a C11 static
 library, directly into its render path.
