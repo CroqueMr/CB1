@@ -512,12 +512,58 @@ static void check_mastered_highlights(pl_gpu gpu, struct dvbridge_renderer *r)
     pl_tex_destroy(gpu,&in);
 }
 
+static void check_packed_sdr_expansion(pl_gpu gpu,struct dvbridge_renderer *r)
+{
+    float pixels[8][8][4];
+    for (int y=0;y<8;y++) for (int x=0;x<8;x++)
+        for (int k=0;k<4;k++) pixels[y][x][k]=k==3 ? 1 : y<4 ? 0 : 1;
+    pl_tex input=reference_texture(gpu,8,8,&pixels[0][0][0]);
+    pl_tex carrier=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.renderable=true,
+        .format=pl_find_fmt(gpu,PL_FMT_UNORM,4,8,8,PL_FMT_CAP_RENDERABLE)));
+    struct pl_frame src=reference_frame(input,8,8);
+    src.repr=pl_color_repr_rgb;
+    src.repr.alpha=PL_ALPHA_NONE;
+    src.color=(struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_709,.transfer=PL_COLOR_TRC_GAMMA24};
+    const struct dvbridge_geometry geo={8,8,0,0,8,8,8,8};
+    struct dvbridge_identity id={5,1,4};
+    const struct dvbridge_policy policy={.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={.peak_nits=1000,.gamut=DVBRIDGE_GAMUT_BT2020}};
+    struct dvbridge_curve_config c={.revision=4,.sdr_white_nits=203,.num_points=3,
+        .output_hdr10=true,.target_nits=1000,.points={{0,0},{50,20},{100,1000}}};
+    assert(!dvbridge_render_sdr_hdr10_422_prepare(r,&policy,&c,&id,&src,0,geo,8));
+    for (unsigned bits=10;bits<=12;bits+=2) {
+        id.picture++;
+        assert(dvbridge_render_sdr_hdr10_422_prepare(r,&policy,&c,&id,&src,0,geo,bits));
+        assert(!dvbridge_render_policy_commit(r,&id,carrier));
+        assert(!dvbridge_render_hdr10_policy_pack422_depth(r,carrier,22-bits));
+        assert(dvbridge_render_hdr10_policy_pack422_depth(r,carrier,bits));
+        assert(dvbridge_render_policy_commit(r,&id,carrier));
+        GLuint fbo=0;
+        pl_opengl_unwrap(gpu,carrier,NULL,NULL,&fbo);
+        assert(fbo);
+        uint8_t bytes[8][32];
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glReadPixels(0,0,8,8,GL_RGBA,GL_UNSIGNED_BYTE,bytes);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        assert(glGetError()==GL_NO_ERROR);
+        const int step=1<<(12-bits);
+        for (int y=0;y<8;y++) for (int x=0;x<8;x++) {
+            const int luma=16*bytes[y][4*x+1]+(bytes[y][4*x+2]&15);
+            assert(luma%step==0);
+            assert(abs(luma-256-(y<4 ? lround(pq_code(1000)*3504/step)*step : 0))<=step);
+        }
+    }
+    pl_tex_destroy(gpu,&input);
+    pl_tex_destroy(gpu,&carrier);
+}
+
 int main(void)
 {
     check_config();
     struct reference_gpu g=reference_gpu_create();
     struct dvbridge_renderer *r=dvbridge_renderer_create(g.gl->gpu);
     assert(r);
+    check_packed_sdr_expansion(g.gl->gpu,r);
     check_mastered_highlights(g.gl->gpu,r);
     for (unsigned hdr=0; hdr<2; hdr++) for(unsigned out=0; out<2; out++) {
         struct dvbridge_curve_config c={.revision=7,.source_hdr=hdr,.output_hdr10=out,
